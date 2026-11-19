@@ -8,23 +8,41 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Docking
 
+- Dragging a dock tab is an ordinary drag whose payload is
+  `DockPanelId::drag_payload()`, and a `DockWorkspace` docks any drag with
+  that payload dropped on it. `DockWorkspace::drag_scope` shares the scope
+  with other widgets: a `Draggable` with the payload drags a panel in, such as
+  one that is not shown, and a `DropTarget` receives a tab dragged out.
+  `on_tab_drag_start` and `on_tab_drag_end` report the workspace's own tab
+  drags, and `drag_preview(false)` leaves the preview to a `DragDropHost`.
+- A tab dropped on another widget's drop target leaves the workspace's layout
+  as it was. Escape cancels a tab drag.
 - `DockWorkspace::lone_tab_header(false)` hides the tab header while the
   workspace shows exactly one docked panel and no floating group.
-- `DockWorkspaceState::observe_tab_drag` and `tab_drag` report the tab being
-  dragged and the pointer position. A drag continues when the application
-  applies another snapshot, and the release docks the panel into the layout
-  shown at that moment.
-- `DOCK_BEGIN_TAB_DRAG` starts a tab drag from a widget outside the workspace,
-  such as a list of panels that are not shown.
 - `DockWorkspaceState::observe_snapshot` reports each change of the layout.
-- The Python and JavaScript bindings take `lone_tab_header` / `loneTabHeader`
-  in `dock_workspace` / `dockWorkspace`, and `DockState.tab_drag()` /
-  `tabDrag()` returns the `DockTabDrag` in progress, with its `panel` id and
-  pointer `position`.
+- Bindings: `dock_workspace` / `dockWorkspace` take `lone_tab_header` /
+  `loneTabHeader` and `drag_scope` / `dragScope`, the `DragScope` its tab
+  drags run in. In that scope, `draggable` with `dock_panel` / `dockPanel`
+  drags a panel into the workspace, and `drop_target` / `dropTarget` with
+  `on_dock_panel_drop` / `onDockPanelDrop` receives the id of a tab dragged
+  out. A drop target without that callback refuses dock panel drags.
 
-### Widgets
+### Drag and drop
 
-- `BrowserTabBar::tab_bounds` reports where a tab sits in the arranged bar.
+- `DropTarget::on_hover_dwell` reports a drag that has rested on the target,
+  once per visit, for targets that open while something is held over them.
+  Bindings: `drop_target` / `dropTarget` take `dwell_seconds` /
+  `dwellSeconds` and `on_dwell` / `onDwell`.
+- `BrowserTabBar` takes part in drag and drop: `drag_scope`, `tab_drag` to
+  give tabs a payload so they can be dragged, `tab_drop` to let tabs take
+  drops, and `on_tab_drop_dwell` for a drag resting on one tab.
+
+### Focus
+
+- `Widget::focus_within_changed` reports keyboard focus entering or leaving a
+  widget's subtree.
+- `Popover` stays open while focus is anywhere in its surface and closes when
+  focus leaves it. Escape from its content returns focus to the trigger.
 
 ## [0.7.0] - 2026-11-18
 

@@ -543,48 +543,53 @@ error. Without the feature, map the snapshot's public fields into the
 application's own format.
 
 An application that keeps several named layouts shows one at a time by
-applying its snapshot, and three more pieces let those layouts work together.
-`DockWorkspace::lone_tab_header(false)` gives a layout of one docked panel the
-whole workspace without a tab header, for when a tab outside the workspace
-already names it; the header returns with a second panel.
-`DockWorkspaceState::observe_snapshot` reports each rearrangement, so the
-application can store the layout that is on screen.
+applying its snapshot. `DockWorkspace::lone_tab_header(false)` gives a layout
+of one docked panel the whole workspace without a tab header, for when a tab
+outside the workspace already names it; the header returns with a second
+panel. `DockWorkspaceState::observe_snapshot` reports each rearrangement, so
+the application can store the layout that is on screen.
 
-The workspace captures the pointer while a tab is dragged, so widgets outside
-it see nothing of the drag. `DockWorkspaceState::observe_tab_drag` reports the
-dragged panel and the pointer position on every move. A row of layout tabs can
-follow it and apply another layout's snapshot when the pointer rests on its
-tab; the drag carries on, and the release docks the panel into the layout
-shown at that moment:
+Dragging a tab is an ordinary drag (see
+[Drag and Drop](overlays-and-desktop.md#drag-and-drop)). Its payload is
+`DockPanelId::drag_payload()`, and the workspace docks any drag with that
+payload dropped on it. Give the workspace a `DragDropScope` it shares with
+other widgets and panels travel between them:
 
 ```rust
-let drag = state.observe_tab_drag();
-// In the layout tab row's measure pass:
-if let Some(DockTabDrag { position, .. }) = ctx.observe(&drag)
-    && let Some(layout) = layout_tab_at(position)
-{
-    state.apply_snapshot(saved_layout(layout))?;
-}
+let scope = DragDropScope::new();
+let workspace = DockWorkspace::new(state.clone())
+    .drag_scope(scope.clone())
+    .with_panel(SCENE, "Scene", scene)
+    .with_panel(LOG, "Log", log);
+
+// A row in a list of panels that are not shown: dragging it into the
+// workspace docks the panel where it is dropped.
+let log_row = Draggable::new(Label::new("Log"))
+    .scope(scope.clone())
+    .payload(|| LOG.drag_payload());
+
+// A tab for another saved layout: a panel held over it brings that layout
+// forward, and the drag carries on into it.
+let layout_tab = DropTarget::new(Label::new("Review"))
+    .scope(scope)
+    .accept(|drag| match DockPanelId::from_drag_payload(&drag.payload) {
+        Some(_) => DropEffect::Move,
+        None => DropEffect::None,
+    })
+    .on_hover_dwell(0.4, move |_, _| {
+        let _ = state.apply_snapshot(review_layout());
+    });
 ```
 
-A drag can also begin outside the workspace, for example on a list of panels
-that are not shown. While the pointer is down, post `DOCK_BEGIN_TAB_DRAG` to
-the workspace widget. It captures the pointer and takes over as if the drag
-had started on a tab:
+A panel dragged in must be registered; it may be hidden. A tab dropped on
+another widget's `DropTarget` leaves the workspace's layout as it was: the
+target decides what the drop means. A tab released where nothing takes it
+floats, and Escape leaves it where it was. `on_tab_drag_start` and
+`on_tab_drag_end` report the workspace's own tab drags.
 
-```rust
-ctx.post_command(
-    workspace_id,
-    DOCK_BEGIN_TAB_DRAG,
-    DockTabDragRequest {
-        panel: LOG,
-        pointer_id: pointer.pointer_id,
-        position: pointer.position,
-    },
-);
-```
-
-The panel must be registered; it may be hidden.
+The workspace draws the dragged tab under the pointer while a panel is over
+it. If a `DragDropHost` in the same scope already draws a preview, turn that
+off with `drag_preview(false)`.
 
 Floating panels are overlays in the current SUI window. Native operating-system
 tear-off windows are not part of `DockWorkspace`. `FloatingWorkspace` remains

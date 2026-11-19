@@ -29,6 +29,11 @@ manager still coordinates focus, dismissal, and modality. Overlay surfaces use
 retained stack layers and are not clipped by ordinary ancestor widgets; they
 retain their own paint-bounds clip and remain subject to the window viewport.
 
+A `Popover` stays open while keyboard focus is on its trigger or anywhere in
+its surface, so its content can hold fields and lists the user moves through,
+and closes once focus goes elsewhere. Escape from the content closes it and
+returns focus to the trigger.
+
 ## Collision-Aware Placement
 
 `Popover`, `ContextMenu`, and `Select` use the shared placement solver. Custom
@@ -364,6 +369,48 @@ user gesture, so open URLs while handling the click or key press that asked
 for them. Runtimes without a platform, such as headless tests, open nothing;
 install a `LocalUrlOpenerBackend` with `Runtime::set_url_opener_backend` and
 read its `opened()` list to check what a test asked to open.
+
+## Drag and Drop
+
+`Draggable` starts a drag of a `DragPayload` and `DropTarget` takes one. Both
+belong to a `DragDropScope`, and a target only hears drags of its own scope.
+The runtime owns the drag once it starts: it finds the target under the
+pointer on every move, wherever in the window that is, so a drag is not
+confined to the widget it started in.
+
+```rust,ignore
+let scope = DragDropScope::new();
+let card = Draggable::new(card_view)
+    .scope(scope.clone())
+    .payload(|| DragPayload::custom("board.card", card_id))
+    .effect(DropEffect::Move);
+let column = DropTarget::new(column_view)
+    .scope(scope)
+    .accept(|drag| match drag.payload.custom_data::<CardId>() {
+        Some(_) => drag.preferred_effect(),
+        None => DropEffect::None,
+    })
+    .on_drop(|ctx, drag| {
+        move_card(drag.payload.custom_data::<CardId>().copied());
+        ctx.request_measure();
+    });
+```
+
+`DropTarget::on_hover_dwell(seconds, callback)` fires once a drag the target
+accepts has rested on it, for targets that open while something is held over
+them: a folder that expands, a tab that comes forward. It fires once per
+visit, and the target still takes the drop.
+
+`BrowserTabBar` joins a scope with `drag_scope`. `tab_drag` gives each tab a
+payload, so a press that travels drags the tab instead of selecting it.
+`tab_drop` lets tabs take drops, and `on_tab_drop_dwell` reports a drag
+resting on one tab. `DockWorkspace` drags its tabs the same way; see
+[Dock Workspaces](widgets-and-layout.md#dock-workspaces).
+
+A widget that needs more than these wrappers handles `Event::Drag` itself:
+call `ctx.begin_drag` to start a drag, and `ctx.accept_drop` on `Enter` and
+`Over` to take one. A drag ends with the widget that started it, so that
+widget must stay mounted until its `End` event.
 
 ## Platform File Drag and Drop
 

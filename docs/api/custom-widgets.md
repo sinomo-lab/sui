@@ -20,6 +20,7 @@ cooperation with the scene and text systems.
 | `semantics(&self, SemanticsCtx)` | Emit accessible roles, names, values, state, and actions |
 | `accepts_focus()` | Opt into keyboard focus |
 | `focus_changed(...)` | Invalidate presentation or semantics after focus changes |
+| `focus_within_changed(...)` | React when focus enters or leaves the widget's subtree, such as closing a surface the user has moved on from |
 | `visit_children(_mut)` | Expose retained child pods to runtime traversal |
 
 The runtime owns phase ordering and caching. Widget methods must stay
