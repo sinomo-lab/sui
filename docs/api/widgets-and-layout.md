@@ -542,6 +542,50 @@ deserializing validates the layout, so a malformed file is a deserialization
 error. Without the feature, map the snapshot's public fields into the
 application's own format.
 
+An application that keeps several named layouts shows one at a time by
+applying its snapshot, and three more pieces let those layouts work together.
+`DockWorkspace::lone_tab_header(false)` gives a layout of one docked panel the
+whole workspace without a tab header, for when a tab outside the workspace
+already names it; the header returns with a second panel.
+`DockWorkspaceState::observe_snapshot` reports each rearrangement, so the
+application can store the layout that is on screen.
+
+The workspace captures the pointer while a tab is dragged, so widgets outside
+it see nothing of the drag. `DockWorkspaceState::observe_tab_drag` reports the
+dragged panel and the pointer position on every move. A row of layout tabs can
+follow it and apply another layout's snapshot when the pointer rests on its
+tab; the drag carries on, and the release docks the panel into the layout
+shown at that moment:
+
+```rust
+let drag = state.observe_tab_drag();
+// In the layout tab row's measure pass:
+if let Some(DockTabDrag { position, .. }) = ctx.observe(&drag)
+    && let Some(layout) = layout_tab_at(position)
+{
+    state.apply_snapshot(saved_layout(layout))?;
+}
+```
+
+A drag can also begin outside the workspace, for example on a list of panels
+that are not shown. While the pointer is down, post `DOCK_BEGIN_TAB_DRAG` to
+the workspace widget. It captures the pointer and takes over as if the drag
+had started on a tab:
+
+```rust
+ctx.post_command(
+    workspace_id,
+    DOCK_BEGIN_TAB_DRAG,
+    DockTabDragRequest {
+        panel: LOG,
+        pointer_id: pointer.pointer_id,
+        position: pointer.position,
+    },
+);
+```
+
+The panel must be registered; it may be hidden.
+
 Floating panels are overlays in the current SUI window. Native operating-system
 tear-off windows are not part of `DockWorkspace`. `FloatingWorkspace` remains
 available for simpler independent overlays that do not need dock/reparent

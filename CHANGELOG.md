@@ -6,6 +6,18 @@ Versioning, with the usual expectation that the API may change during the
 
 ## [Unreleased]
 
+### Docking
+
+- `DockWorkspace::lone_tab_header(false)` hides the tab header while the
+  workspace shows exactly one docked panel and no floating group.
+- `DockWorkspaceState::observe_tab_drag` and `tab_drag` report the tab being
+  dragged and the pointer position. A drag continues when the application
+  applies another snapshot, and the release docks the panel into the layout
+  shown at that moment.
+- `DOCK_BEGIN_TAB_DRAG` starts a tab drag from a widget outside the workspace,
+  such as a list of panels that are not shown.
+- `DockWorkspaceState::observe_snapshot` reports each change of the layout.
+
 ## [0.7.0] - 2026-11-18
 
 This release lets docking workspaces add, close, and reorder panels at

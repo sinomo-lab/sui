@@ -95,8 +95,9 @@ pub use data::{
     VirtualTableState, paint_leading_label_cell, paint_text_block, paint_text_cell,
 };
 pub use docking::{
-    DockCloseAction, DockFloatingGroup, DockLayoutError, DockNode, DockPanelId, DockPanelOptions,
-    DockPlacement, DockWorkspace, DockWorkspaceSnapshot, DockWorkspaceState, DockZone,
+    DOCK_BEGIN_TAB_DRAG, DockCloseAction, DockFloatingGroup, DockLayoutError, DockNode,
+    DockPanelId, DockPanelOptions, DockPlacement, DockTabDrag, DockTabDragRequest, DockWorkspace,
+    DockWorkspaceSnapshot, DockWorkspaceState, DockZone,
 };
 pub use drag_drop::{DragDropHost, Draggable, DropHover, DropTarget};
 pub use hdr_theme::{
