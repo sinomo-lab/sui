@@ -3422,6 +3422,20 @@ impl WindowState {
 
         let mut effects = EventEffects::default();
 
+        // The widgets whose subtree gains or loses focus: everything on one
+        // focus path and not on the other.
+        let previous_path = previous_focus
+            .and_then(|widget_id| self.graph.path_to(widget_id))
+            .unwrap_or_default();
+        let next_path = next_focus
+            .and_then(|widget_id| self.graph.path_to(widget_id))
+            .unwrap_or_default();
+        let shared = previous_path
+            .iter()
+            .zip(next_path.iter())
+            .take_while(|(left, right)| left == right)
+            .count();
+
         if let Some(widget_id) = previous_focus {
             effects
                 .invalidations
@@ -3458,6 +3472,21 @@ impl WindowState {
             }
         }
 
+        for depth in (shared..previous_path.len()).rev() {
+            if let Some(extra) = self.root.notify_focus_within_change_for_path(
+                &previous_path[..=depth],
+                self.id,
+                dpi_info,
+                self.last_tick_time,
+                self.focus.focused_widget,
+                &self.services,
+                &self.command_sender,
+                false,
+            ) {
+                effects.extend(extra);
+            }
+        }
+
         if let Some(widget_id) = next_focus {
             effects
                 .invalidations
@@ -3490,6 +3519,21 @@ impl WindowState {
                     )
                 });
             if let Some(extra) = extra {
+                effects.extend(extra);
+            }
+        }
+
+        for depth in shared..next_path.len() {
+            if let Some(extra) = self.root.notify_focus_within_change_for_path(
+                &next_path[..=depth],
+                self.id,
+                dpi_info,
+                self.last_tick_time,
+                self.focus.focused_widget,
+                &self.services,
+                &self.command_sender,
+                true,
+            ) {
                 effects.extend(extra);
             }
         }

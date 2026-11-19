@@ -284,6 +284,16 @@ pub trait Widget {
 
     fn focus_changed(&mut self, _ctx: &mut EventCtx, _focused: bool) {}
 
+    /// Keyboard focus entered or left this widget's subtree.
+    ///
+    /// `within` is `true` once this widget or one of its descendants holds
+    /// focus, and `false` once none does. Focus moving between two widgets
+    /// of the subtree does not call it. A container that should stay open
+    /// while its content is used, and close when the user moves on, follows
+    /// this rather than [`Self::focus_changed`], which only reports the
+    /// container's own focus.
+    fn focus_within_changed(&mut self, _ctx: &mut EventCtx, _within: bool) {}
+
     /// Visit this widget's logical children.
     ///
     /// The children do not need to correspond to every piece of state or every
@@ -1913,6 +1923,31 @@ impl WidgetPod {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn notify_focus_within_change_for_path(
+        &mut self,
+        path: &[WidgetId],
+        window_id: WindowId,
+        dpi_info: DpiInfo,
+        current_time: f64,
+        focused_widget: Option<WidgetId>,
+        services: &HostServices,
+        command_sender: &CommandSender,
+        within: bool,
+    ) -> Option<EventDispatch> {
+        self.find_mut_path(path, &mut |pod| {
+            pod.focus_within_changed(
+                window_id,
+                dpi_info,
+                current_time,
+                focused_widget,
+                services,
+                command_sender,
+                within,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_event(
         &mut self,
         window_id: WindowId,
@@ -2017,6 +2052,43 @@ impl WidgetPod {
             command_sender.clone(),
         );
         self.widget.focus_changed(&mut ctx, focused);
+        EventDispatch {
+            handled: ctx.is_handled(),
+            invalidations: ctx.take_invalidations(),
+            focus_request: ctx.take_focus_request(),
+            wake_requests: ctx.take_wake_requests(),
+            pointer_capture_requests: ctx.take_pointer_capture_requests(),
+            cursor_requests: ctx.take_cursor_requests(),
+            drag_requests: ctx.take_drag_requests(),
+            drop_acceptances: ctx.take_drop_acceptances(),
+            posted_events: ctx.take_posted_events(),
+            posted_commands: ctx.take_posted_commands(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn focus_within_changed(
+        &mut self,
+        window_id: WindowId,
+        dpi_info: DpiInfo,
+        current_time: f64,
+        focused_widget: Option<WidgetId>,
+        services: &HostServices,
+        command_sender: &CommandSender,
+        within: bool,
+    ) -> EventDispatch {
+        let mut ctx = EventCtx::new(
+            window_id,
+            self.id,
+            self.layout_state.arranged_bounds,
+            dpi_info,
+            current_time,
+            EventPhase::Target,
+            focused_widget,
+            services.clone(),
+            command_sender.clone(),
+        );
+        self.widget.focus_within_changed(&mut ctx, within);
         EventDispatch {
             handled: ctx.is_handled(),
             invalidations: ctx.take_invalidations(),

@@ -703,6 +703,88 @@ fn density_modes_resize_overlay_widgets() {
 }
 
 #[test]
+fn popover_stays_open_while_focus_is_in_its_content() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let on_open_change = Rc::clone(&changes);
+    let (mut runtime, window_id) = build_runtime(
+        crate::Stack::vertical()
+            .with_child(
+                Popover::new(
+                    "Filter",
+                    crate::Label::new("Open"),
+                    crate::Button::new("Inside"),
+                )
+                .on_open_change(move |open| on_open_change.borrow_mut().push(open)),
+            )
+            .with_child(crate::Button::new("Elsewhere")),
+    );
+    let id_of = |runtime: &mut Runtime, name: &str| {
+        runtime
+            .render(window_id)
+            .unwrap()
+            .semantics
+            .iter()
+            .find(|node| node.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name} is present"))
+            .id
+    };
+    let popover_id = runtime
+        .render(window_id)
+        .unwrap()
+        .semantics
+        .iter()
+        .find(|node| node.role == SemanticsRole::Popover)
+        .expect("popover semantics present")
+        .id;
+    let focus = |runtime: &mut Runtime, id| {
+        assert!(
+            runtime
+                .handle_semantics_action(window_id, id, SemanticsActionRequest::Focus)
+                .unwrap()
+        );
+    };
+
+    focus(&mut runtime, popover_id);
+    runtime
+        .handle_event(
+            window_id,
+            Event::Keyboard(KeyboardEvent::new("Enter", KeyState::Pressed)),
+        )
+        .unwrap();
+    assert_eq!(changes.borrow().as_slice(), &[true]);
+
+    // Focus moving to a control inside the surface is not leaving the popover.
+    let inside = id_of(&mut runtime, "Inside");
+    focus(&mut runtime, inside);
+    assert_eq!(runtime.focused_widget(window_id).unwrap(), Some(inside));
+    assert_eq!(changes.borrow().as_slice(), &[true]);
+
+    // Escape from the content closes it and returns focus to the popover.
+    runtime
+        .handle_event(
+            window_id,
+            Event::Keyboard(KeyboardEvent::new("Escape", KeyState::Pressed)),
+        )
+        .unwrap();
+    assert_eq!(changes.borrow().as_slice(), &[true, false]);
+    assert_eq!(runtime.focused_widget(window_id).unwrap(), Some(popover_id));
+
+    // Focus leaving for another widget closes it.
+    runtime
+        .handle_event(
+            window_id,
+            Event::Keyboard(KeyboardEvent::new("Enter", KeyState::Pressed)),
+        )
+        .unwrap();
+    let inside = id_of(&mut runtime, "Inside");
+    focus(&mut runtime, inside);
+    assert_eq!(changes.borrow().as_slice(), &[true, false, true]);
+    let elsewhere = id_of(&mut runtime, "Elsewhere");
+    focus(&mut runtime, elsewhere);
+    assert_eq!(changes.borrow().as_slice(), &[true, false, true, false]);
+}
+
+#[test]
 fn popover_keyboard_and_semantic_actions_share_open_contract() {
     let changes = Rc::new(RefCell::new(Vec::new()));
     let on_open_change = Rc::clone(&changes);

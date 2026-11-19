@@ -1491,6 +1491,8 @@ pub struct Popover {
     pub(super) gap: f32,
     pub(super) arrival_timer: Option<TimerToken>,
     pub(super) state: Rc<RefCell<PopoverSurfaceState>>,
+    /// Whether the popover or something in its surface holds focus.
+    pub(super) focus_within: bool,
 }
 
 impl Popover {
@@ -1513,6 +1515,7 @@ impl Popover {
             alignment: PopoverAlignment::Start,
             gap: DefaultTheme::default().metrics.popover_gap,
             arrival_timer: None,
+            focus_within: false,
             state,
         }
     }
@@ -1717,6 +1720,11 @@ impl Popover {
 impl Widget for Popover {
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         if command.get(OVERLAY_DISMISS_REQUEST).is_some() && self.open {
+            // Focus in the surface's content returns to the trigger rather
+            // than staying on a control that is no longer shown.
+            if self.focus_within && !ctx.is_focused() {
+                ctx.request_focus();
+            }
             self.set_open(ctx, false);
             ctx.set_handled();
         }
@@ -1973,10 +1981,16 @@ impl Widget for Popover {
         if was_focus_presented != is_focus_presented {
             request_child_invalidation(ctx, focus_surface_id, InvalidationKind::Visibility);
         }
-        if !focused && self.open {
+        ctx.request_semantics();
+    }
+
+    fn focus_within_changed(&mut self, ctx: &mut EventCtx, within: bool) {
+        // Focus moving into the surface's own content keeps the popover
+        // open; it closes once focus is somewhere else altogether.
+        self.focus_within = within;
+        if !within && self.open {
             self.set_open(ctx, false);
         }
-        ctx.request_semantics();
     }
 
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
