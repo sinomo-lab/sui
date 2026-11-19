@@ -18,6 +18,10 @@ Versioning, with the usual expectation that the API may change during the
   such as a list of panels that are not shown.
 - `DockWorkspaceState::observe_snapshot` reports each change of the layout.
 
+### Widgets
+
+- `BrowserTabBar::tab_bounds` reports where a tab sits in the arranged bar.
+
 ## [0.7.0] - 2026-11-18
 
 This release lets docking workspaces add, close, and reorder panels at

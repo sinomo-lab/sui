@@ -960,6 +960,14 @@ impl BrowserTabBar {
         self
     }
 
+    /// Where tab `index` sits when the bar is arranged in `bounds`, or `None`
+    /// for a tab that is out of range, not measured yet, or cut off entirely.
+    /// A widget that follows a pointer the bar does not receive, such as a
+    /// drag captured elsewhere, uses it to tell which tab the pointer is over.
+    pub fn tab_bounds(&self, bounds: Rect, index: usize) -> Option<Rect> {
+        self.tab_rect(bounds, index)
+    }
+
     /// Selected tab's measured bounds in content coordinates, for a containing viewport.
     pub fn selected_tab_bounds(&self) -> Option<Rect> {
         let width = self.widths.iter().sum::<f32>()

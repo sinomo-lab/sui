@@ -2508,6 +2508,13 @@ impl Widget for DockWorkspace {
 
         let layout = self.layout_at(ctx.bounds());
         for group in &layout.groups {
+            // A lone panel without a header has no tab bar to announce.
+            if group.tabs.is_empty() {
+                if let Some(panel) = self.panel(group.active) {
+                    panel.child.semantics(ctx);
+                }
+                continue;
+            }
             let group_id = dock_group_semantics_id(ctx.widget_id(), &group.location);
             let mut tabs = SemanticsNode::new(group_id, SemanticsRole::TabBar, group.header);
             tabs.parent = Some(ctx.widget_id());
@@ -4017,6 +4024,10 @@ mod tests {
         assert!(
             named(&frame.semantics, "Scene").is_none(),
             "a hidden header announces no tab"
+        );
+        assert!(
+            named(&frame.semantics, "Docked panel tabs").is_none(),
+            "a hidden header announces no tab bar"
         );
         let body = named(&frame.semantics, "Scene body").expect("scene body");
         assert!(
