@@ -2560,6 +2560,23 @@ impl WindowState {
         font_registry: Arc<FontRegistry>,
         image_registry: Arc<ImageRegistry>,
     ) {
+        // A move of a captured pointer goes to the widget holding it, whatever is
+        // under the pointer, so it needs no fresh layout to find its target. A
+        // drag that changes layout on every move, such as a splitter, would
+        // otherwise lay the window out once per pointer event instead of once
+        // per frame. A drag-and-drop session is hit tested on each move, so it
+        // keeps the layout current.
+        if let Event::Pointer(pointer) = event
+            && pointer.kind == PointerEventKind::Move
+            && self.viewport.is_some()
+            && self.active_drag.is_none()
+            && self
+                .pointer_capture
+                .get(&pointer.pointer_id)
+                .is_some_and(|widget_id| self.graph.is_live(*widget_id))
+        {
+            return;
+        }
         if self.schedule.measure || self.schedule.arrange || self.viewport.is_none() {
             let scope_source = self.pending_invalidations.clone();
             let invalidations = self.run_measure_arrange_pass(

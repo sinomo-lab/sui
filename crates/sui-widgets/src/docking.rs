@@ -4459,6 +4459,88 @@ mod tests {
         assert_eq!(state.snapshot(), before);
     }
 
+    /// Counts how often it is measured.
+    struct CountedPanel(Rc<std::cell::Cell<usize>>);
+
+    impl Widget for CountedPanel {
+        fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            self.0.set(self.0.get() + 1);
+            constraints.max
+        }
+
+        fn arrange(&mut self, _ctx: &mut ArrangeCtx, _bounds: Rect) {}
+
+        fn paint(&self, _ctx: &mut PaintCtx) {}
+
+        fn semantics(&self, _ctx: &mut SemanticsCtx) {}
+    }
+
+    #[test]
+    fn dragging_a_splitter_lays_out_once_per_frame_not_once_per_pointer_move() {
+        let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::split(
+            Axis::Horizontal,
+            0.5,
+            DockNode::tabs([SCENE], SCENE),
+            DockNode::tabs([VIEWPORT], VIEWPORT),
+        )))
+        .expect("valid split");
+        let measured = Rc::new(std::cell::Cell::new(0));
+        let workspace = DockWorkspace::new(state.clone())
+            .with_panel(SCENE, "Scene", CountedPanel(Rc::clone(&measured)))
+            .with_panel(VIEWPORT, "Viewport", panel("Viewport"));
+        let (mut runtime, window_id) = build_runtime(workspace);
+        resize(&mut runtime, window_id, 800.0, 600.0);
+        let frame = runtime.render(window_id).expect("initial frame");
+        let divider = named(&frame.semantics, "Dock divider")
+            .expect("divider")
+            .bounds;
+        let start = center(divider);
+
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, start, true),
+            )
+            .expect("press the divider");
+        runtime.render(window_id).expect("pressed frame");
+        let before = measured.get();
+        // Several pointer events arrive between two frames.
+        for step in 1..=8 {
+            runtime
+                .handle_event(
+                    window_id,
+                    primary_pointer(
+                        PointerEventKind::Move,
+                        Point::new(start.x + step as f32 * 10.0, start.y),
+                        true,
+                    ),
+                )
+                .expect("drag the divider");
+        }
+        assert_eq!(measured.get(), before, "no layout between frames");
+        runtime.render(window_id).expect("dragged frame");
+        assert_eq!(measured.get(), before + 1, "one layout for the frame");
+
+        // The last move is the one that counts.
+        let DockNode::Split { fraction, .. } = state.snapshot().root else {
+            panic!("still a split");
+        };
+        assert!(
+            (fraction - 0.6).abs() < 0.02,
+            "the divider followed the pointer: {fraction}"
+        );
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(
+                    PointerEventKind::Up,
+                    Point::new(start.x + 80.0, start.y),
+                    false,
+                ),
+            )
+            .expect("release");
+    }
+
     #[test]
     fn dragging_a_tab_along_its_header_reorders_the_group() {
         let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::tabs(

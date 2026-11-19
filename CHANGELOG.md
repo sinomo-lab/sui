@@ -37,6 +37,13 @@ Versioning, with the usual expectation that the API may change during the
   give tabs a payload so they can be dragged, `tab_drop` to let tabs take
   drops, and `on_tab_drop_dwell` for a drag resting on one tab.
 
+### Performance
+
+- A move of a captured pointer no longer lays the window out before it is
+  routed. A drag that changes layout on every move, such as a dock or split
+  view divider, is laid out once per frame however many pointer events arrive
+  in between.
+
 ### Focus
 
 - `Widget::focus_within_changed` reports keyboard focus entering or leaving a
