@@ -1363,6 +1363,11 @@ impl Widget for PopoverSurface {
         }
     }
 
+    fn layer_hit_test(&self, bounds: Rect, point: Point) -> bool {
+        // The surface is its frame; the shadow around it is not.
+        bounds.contains(point)
+    }
+
     fn layer_properties_at(&self, frame_time: f64) -> LayerProperties {
         self.state.borrow().layer_properties_at(frame_time)
     }

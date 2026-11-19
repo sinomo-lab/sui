@@ -44,6 +44,13 @@ Versioning, with the usual expectation that the API may change during the
   view divider, is laid out once per frame however many pointer events arrive
   in between.
 
+### Overlays
+
+- A press in the margin around an open `Popover`, where its shadow is drawn,
+  reaches the control it lands on instead of being taken by the popover.
+  `Widget::layer_hit_test` lets any widget with a floating layer say which of
+  its painted area takes the pointer.
+
 ### Focus
 
 - `Widget::focus_within_changed` reports keyboard focus entering or leaving a

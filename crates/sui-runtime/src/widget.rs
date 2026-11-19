@@ -284,6 +284,20 @@ pub trait Widget {
 
     fn focus_changed(&mut self, _ctx: &mut EventCtx, _focused: bool) {}
 
+    /// Whether a point this widget's floating layer painted, and none of its
+    /// children claimed, belongs to the widget.
+    ///
+    /// A layer drawn over other content takes the pointer wherever it
+    /// painted, so that a widget that draws a menu or a list outside its own
+    /// bounds is hit there. That area also holds what the layer draws around
+    /// itself, such as a shadow. A widget whose surface is its arranged
+    /// `bounds` returns whether the point is inside them, and a point in the
+    /// margin then goes to whatever is behind the layer. The default takes
+    /// every point.
+    fn layer_hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        true
+    }
+
     /// Keyboard focus entered or left this widget's subtree.
     ///
     /// `within` is `true` once this widget or one of its descendants holds
@@ -2236,6 +2250,15 @@ impl WidgetPod {
 
     pub(crate) fn current_overlay_options(&self) -> Option<OverlayOptions> {
         self.widget.overlay_options()
+    }
+
+    /// Whether `target`'s widget takes `point` in its floating layer. `None` if
+    /// the widget is gone.
+    pub(crate) fn layer_hit_test_for(&mut self, target: WidgetId, point: Point) -> Option<bool> {
+        self.find_mut(target, &mut |pod| {
+            pod.widget
+                .layer_hit_test(pod.layout_state.arranged_bounds, point)
+        })
     }
 
     pub(crate) fn layer_composition_mode_for(

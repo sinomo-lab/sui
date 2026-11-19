@@ -2222,11 +2222,9 @@ impl WindowState {
         if let Some(widget_id) = effect_hit
             && self
                 .current_widget_matches_hit_test_phase(widget_id, HitTestCompositionPhase::Effect)
+            && let Some(target) = self.floating_layer_target(widget_id, point)
         {
-            return self
-                .graph
-                .hit_test_within(widget_id, point)
-                .or(Some(widget_id));
+            return Some(target);
         }
 
         let overlay_hit = {
@@ -2240,12 +2238,23 @@ impl WindowState {
         };
         overlay_hit.and_then(|widget_id| {
             self.current_widget_matches_hit_test_phase(widget_id, HitTestCompositionPhase::Overlay)
-                .then(|| {
-                    self.graph
-                        .hit_test_within(widget_id, point)
-                        .unwrap_or(widget_id)
-                })
+                .then(|| self.floating_layer_target(widget_id, point))
+                .flatten()
         })
+    }
+
+    /// What a floating layer's widget takes at `point`: the descendant under
+    /// it, or the widget itself where it says the point is its own. A press
+    /// in the margin a popover's shadow paints into reaches the control it
+    /// lands on.
+    fn floating_layer_target(&mut self, widget_id: WidgetId, point: Point) -> Option<WidgetId> {
+        if let Some(descendant) = self.graph.hit_test_within(widget_id, point) {
+            return Some(descendant);
+        }
+        self.root
+            .layer_hit_test_for(widget_id, point)
+            .unwrap_or(true)
+            .then_some(widget_id)
     }
 
     fn focused_floating_layer_hit_test(&mut self, point: Point) -> Option<WidgetId> {

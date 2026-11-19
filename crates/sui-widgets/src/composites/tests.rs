@@ -785,6 +785,68 @@ fn popover_stays_open_while_focus_is_in_its_content() {
 }
 
 #[test]
+fn a_press_beside_an_open_popover_closes_it_and_still_reaches_what_was_pressed() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let on_open_change = Rc::clone(&changes);
+    let presses = Rc::new(RefCell::new(0));
+    let on_press = Rc::clone(&presses);
+    // The button sits just above where the surface opens, inside the margin
+    // the surface's shadow paints into.
+    let (mut runtime, window_id) = build_runtime(
+        crate::Stack::horizontal()
+            .with_child(
+                Popover::new(
+                    "Filter",
+                    crate::SizedBox::new().width(40.0).height(30.0),
+                    crate::SizedBox::new().width(240.0).height(120.0),
+                )
+                .on_open_change(move |open| on_open_change.borrow_mut().push(open)),
+            )
+            .with_child(crate::Button::new("Elsewhere").on_press(move || {
+                *on_press.borrow_mut() += 1;
+            })),
+    );
+    runtime
+        .handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(640.0, 480.0))),
+        )
+        .unwrap();
+    runtime.tick(0.0);
+    let frame = runtime.render(window_id).unwrap();
+    let button = frame
+        .semantics
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Elsewhere"))
+        .expect("the other button")
+        .bounds;
+    // Near the button's lower edge, a few pixels above the surface.
+    let elsewhere = Point::new(button.x() + button.width() / 2.0, button.max_y() - 3.0);
+    let click = |runtime: &mut Runtime, position: Point| {
+        for (kind, pressed) in [
+            (PointerEventKind::Move, false),
+            (PointerEventKind::Down, true),
+            (PointerEventKind::Up, false),
+        ] {
+            runtime
+                .handle_event(window_id, primary_pointer(kind, position, pressed))
+                .unwrap();
+        }
+    };
+
+    click(&mut runtime, Point::new(20.0, 15.0));
+    assert_eq!(changes.borrow().as_slice(), &[true]);
+    // The popover has finished opening by the time anything else is pressed.
+    runtime.tick(2.0);
+    handle_ready_events(&mut runtime).unwrap();
+    runtime.render(window_id).unwrap();
+
+    click(&mut runtime, elsewhere);
+    assert_eq!(changes.borrow().as_slice(), &[true, false]);
+    assert_eq!(*presses.borrow(), 1, "the press was not swallowed");
+}
+
+#[test]
 fn popover_keyboard_and_semantic_actions_share_open_contract() {
     let changes = Rc::new(RefCell::new(Vec::new()));
     let on_open_change = Rc::clone(&changes);
