@@ -1131,30 +1131,6 @@ impl JsDockState {
             .inner
             .is_registered(parse_u64_string(&panel, "dock panel id")?))
     }
-
-    #[napi(js_name = "tabDrag")]
-    pub fn tab_drag(&self) -> Option<JsDockTabDrag> {
-        self.inner.tab_drag().map(|inner| JsDockTabDrag { inner })
-    }
-}
-
-#[napi(js_name = "DockTabDrag")]
-#[derive(Debug, Clone)]
-pub struct JsDockTabDrag {
-    inner: BindingDockTabDrag,
-}
-
-#[napi]
-impl JsDockTabDrag {
-    #[napi(getter)]
-    pub fn panel(&self) -> String {
-        self.inner.panel.to_string()
-    }
-
-    #[napi(getter)]
-    pub fn position(&self) -> JsPoint {
-        self.inner.position.into()
-    }
 }
 
 #[napi(js_name = "DockPanelSpec")]
@@ -3737,7 +3713,11 @@ pub fn js_draggable(
     threshold: Option<f64>,
     on_start: Option<Function<'_, FnArgs<(String,)>, ()>>,
     on_end: Option<Function<'_, FnArgs<(String,)>, ()>>,
+    dock_panel: Option<String>,
 ) -> Result<JsWidget> {
+    let dock_panel = dock_panel
+        .map(|panel| parse_u64_string(&panel, "dock panel id"))
+        .transpose()?;
     BindingWidget::draggable(
         scope.inner.clone(),
         child.binding_widget()?,
@@ -3747,12 +3727,14 @@ pub fn js_draggable(
         threshold.unwrap_or(4.0) as f32,
         binding_string_action_from_js_callback(env, on_start)?,
         binding_string_action_from_js_callback(env, on_end)?,
+        dock_panel,
     )
     .map(JsWidget::from_binding)
     .map_err(napi_invalid_arg)
 }
 
 #[napi(js_name = "DropTarget")]
+#[allow(clippy::too_many_arguments)]
 pub fn js_drop_target(
     env: Env,
     scope: &JsDragScope,
@@ -3760,6 +3742,9 @@ pub fn js_drop_target(
     effect: Option<String>,
     on_drop: Option<Function<'_, FnArgs<(String,)>, ()>>,
     on_hover_change: Option<Function<'_, FnArgs<(bool,)>, ()>>,
+    on_dock_panel_drop: Option<Function<'_, FnArgs<(String,)>, ()>>,
+    dwell_seconds: Option<f64>,
+    on_dwell: Option<Function<'_, (), ()>>,
 ) -> Result<JsWidget> {
     let hover = on_hover_change
         .map(|callback| {
@@ -3782,6 +3767,9 @@ pub fn js_drop_target(
         effect.as_deref().unwrap_or("copy"),
         binding_string_action_from_js_callback(env, on_drop)?,
         hover,
+        js_id_action(env, on_dock_panel_drop)?,
+        dwell_seconds.unwrap_or(0.5),
+        binding_action_from_js_callback(env, on_dwell)?,
     )
     .map(JsWidget::from_binding)
     .map_err(napi_invalid_arg)
@@ -5116,6 +5104,7 @@ pub fn js_dock_workspace(
     panel_builder: Option<Function<'_, FnArgs<(String,)>, ClassInstance<'static, JsWidget>>>,
     on_close_request: Option<Function<'_, FnArgs<(String,)>, Option<String>>>,
     lone_tab_header: Option<bool>,
+    drag_scope: Option<&JsDragScope>,
 ) -> Result<JsWidget> {
     let panel_builder = panel_builder
         .map(|build| {
@@ -5151,6 +5140,7 @@ pub fn js_dock_workspace(
         panel_builder,
         on_close_request,
         lone_tab_header.unwrap_or(true),
+        drag_scope.map(|scope| scope.inner.clone()),
     )
     .map(JsWidget::from_binding)
     .map_err(napi_invalid_arg)

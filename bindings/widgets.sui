@@ -998,7 +998,7 @@ widget Draggable
   core_constructor draggable
   python function py_draggable
   js function js_draggable
-  api function Draggable(scope: DragScope, child: Widget, payload: string, effect?: "copy" | "move" | "link", previewLabel?: string, threshold?: number, onStart?: (payload: string) => void, onEnd?: (payload: string) => void): Widget;
+  api function Draggable(scope: DragScope, child: Widget, payload: string, effect?: "copy" | "move" | "link", previewLabel?: string, threshold?: number, onStart?: (payload: string) => void, onEnd?: (payload: string) => void, dockPanel?: id): Widget;
   docs Draggable
   compat
 end
@@ -1008,7 +1008,7 @@ widget DropTarget
   core_constructor drop_target
   python function py_drop_target
   js function js_drop_target
-  api function DropTarget(scope: DragScope, child: Widget, effect?: "none" | "copy" | "move" | "link", onDrop?: (payload: string) => void, onHoverChange?: (hovered: boolean) => void): Widget;
+  api function DropTarget(scope: DragScope, child: Widget, effect?: "none" | "copy" | "move" | "link", onDrop?: (payload: string) => void, onHoverChange?: (hovered: boolean) => void, onDockPanelDrop?: (panel: id) => void, dwellSeconds?: number, onDwell?: () => void): Widget;
   docs DropTarget
   compat
 end
@@ -1722,21 +1722,8 @@ descriptor DockState
     removePanel(panel: string): boolean;
     updatePanel(panel: string, options: DockPanelOptions): void;
     isRegistered(panel: string): boolean;
-    tabDrag(): DockTabDrag | null;
   endapi
   docs DockState
-end
-
-descriptor DockTabDrag
-  core_descriptor BindingDockTabDrag
-  python class
-  python_stub manual
-  js class
-  api class
-    readonly panel: string;
-    readonly position: Point;
-  endapi
-  docs DockTabDrag
 end
 
 descriptor DockPanelSpec
@@ -1758,7 +1745,7 @@ widget DockWorkspace
   core_constructor dock_workspace
   python function py_dock_workspace
   js function js_dock_workspace
-  api function DockWorkspace(state: DockState, panels: DockPanelSpec[], name?: string, panelBuilder?: (panel: id) => Widget, onCloseRequest?: (panel: id) => "hide" | "remove" | "keep", loneTabHeader?: boolean): Widget;
+  api function DockWorkspace(state: DockState, panels: DockPanelSpec[], name?: string, panelBuilder?: (panel: id) => Widget, onCloseRequest?: (panel: id) => "hide" | "remove" | "keep", loneTabHeader?: boolean, dragScope?: DragScope): Widget;
   docs DockWorkspace
   compat
 end

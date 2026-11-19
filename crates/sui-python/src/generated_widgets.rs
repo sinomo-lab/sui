@@ -1027,29 +1027,6 @@ impl PyDockState {
     pub fn is_registered(&self, panel: u64) -> bool {
         self.inner.is_registered(panel)
     }
-
-    pub fn tab_drag(&self) -> Option<PyDockTabDrag> {
-        self.inner.tab_drag().map(|inner| PyDockTabDrag { inner })
-    }
-}
-
-#[pyclass(name = "DockTabDrag", frozen, module = "sinomo_ui")]
-#[derive(Debug, Clone)]
-pub struct PyDockTabDrag {
-    inner: BindingDockTabDrag,
-}
-
-#[pymethods]
-impl PyDockTabDrag {
-    #[getter]
-    pub fn panel(&self) -> u64 {
-        self.inner.panel
-    }
-
-    #[getter]
-    pub fn position(&self) -> PyPoint {
-        self.inner.position.into()
-    }
 }
 
 #[pyclass(name = "DockPanelSpec", module = "sinomo_ui")]
@@ -3125,8 +3102,9 @@ pub fn py_floating_workspace(
 #[pyfunction(name = "dock_workspace")]
 #[pyo3(signature = (
     state, panels, name="Dock workspace", panel_builder=None, on_close_request=None,
-    lone_tab_header=true
+    lone_tab_header=true, drag_scope=None
 ))]
+#[allow(clippy::too_many_arguments)]
 pub fn py_dock_workspace(
     state: PyRef<'_, PyDockState>,
     panels: &Bound<'_, PyAny>,
@@ -3134,6 +3112,7 @@ pub fn py_dock_workspace(
     panel_builder: Option<Py<PyAny>>,
     on_close_request: Option<Py<PyAny>>,
     lone_tab_header: bool,
+    drag_scope: Option<PyRef<'_, PyDragScope>>,
 ) -> PyResult<PyWidget> {
     let panel_builder = panel_builder.map(|build| {
         BindingDockPanelBuilder::new(move |panel| {
@@ -3167,6 +3146,7 @@ pub fn py_dock_workspace(
         panel_builder,
         on_close_request,
         lone_tab_header,
+        drag_scope.map(|scope| scope.inner.clone()),
     )
     .map(PyWidget::from_binding)
     .map_err(PyValueError::new_err)
@@ -4211,7 +4191,7 @@ pub fn py_drag_drop_host(
 #[pyfunction(name = "draggable")]
 #[pyo3(signature = (
     scope, child, payload, effect="move", preview_label=None, threshold=4.0,
-    on_start=None, on_end=None
+    on_start=None, on_end=None, dock_panel=None
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn py_draggable(
@@ -4223,6 +4203,7 @@ pub fn py_draggable(
     threshold: f32,
     on_start: Option<Py<PyAny>>,
     on_end: Option<Py<PyAny>>,
+    dock_panel: Option<u64>,
 ) -> PyResult<PyWidget> {
     let action = |callback: Py<PyAny>| {
         BindingStringAction::new(move |payload| {
@@ -4243,20 +4224,48 @@ pub fn py_draggable(
         threshold,
         on_start.map(action),
         on_end.map(action),
+        dock_panel,
     )
     .map(PyWidget::from_binding)
     .map_err(PyValueError::new_err)
 }
 
 #[pyfunction(name = "drop_target")]
-#[pyo3(signature = (scope, child, effect="copy", on_drop=None, on_hover_change=None))]
+#[pyo3(signature = (
+    scope, child, effect="copy", on_drop=None, on_hover_change=None,
+    on_dock_panel_drop=None, dwell_seconds=0.5, on_dwell=None
+))]
+#[allow(clippy::too_many_arguments)]
 pub fn py_drop_target(
     scope: PyRef<'_, PyDragScope>,
     child: PyRef<'_, PyWidget>,
     effect: &str,
     on_drop: Option<Py<PyAny>>,
     on_hover_change: Option<Py<PyAny>>,
+    on_dock_panel_drop: Option<Py<PyAny>>,
+    dwell_seconds: f64,
+    on_dwell: Option<Py<PyAny>>,
 ) -> PyResult<PyWidget> {
+    let dock_panel_drop = on_dock_panel_drop.map(|callback| {
+        BindingIdAction::new(move |panel| {
+            Python::attach(|py| {
+                callback
+                    .call1(py, (panel,))
+                    .map(|_| ())
+                    .map_err(|error| foreign_py_error(py, error))
+            })
+        })
+    });
+    let dwell = on_dwell.map(|callback| {
+        BindingAction::new(move || {
+            Python::attach(|py| {
+                callback
+                    .call0(py)
+                    .map(|_| ())
+                    .map_err(|error| foreign_py_error(py, error))
+            })
+        })
+    });
     let drop = on_drop.map(|callback| {
         BindingStringAction::new(move |payload| {
             Python::attach(|py| {
@@ -4283,6 +4292,9 @@ pub fn py_drop_target(
         effect,
         drop,
         hover,
+        dock_panel_drop,
+        dwell_seconds,
+        dwell,
     )
     .map(PyWidget::from_binding)
     .map_err(PyValueError::new_err)
@@ -5212,7 +5224,6 @@ pub fn register_generated_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDockPanelOptions>()?;
     m.add_class::<PyDockPlacement>()?;
     m.add_class::<PyDockState>()?;
-    m.add_class::<PyDockTabDrag>()?;
     m.add_class::<PyDockPanelSpec>()?;
     m.add_function(wrap_pyfunction!(py_dock_workspace, m)?)?;
     m.add_function(wrap_pyfunction!(py_floating_stack, m)?)?;

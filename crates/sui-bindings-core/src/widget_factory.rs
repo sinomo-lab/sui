@@ -1508,6 +1508,13 @@ impl BindingWidget {
         })
     }
 
+    /// A drag source carrying the text `payload`, which `on_start` and
+    /// `on_end` receive.
+    ///
+    /// With `dock_panel`, the drag carries that dock panel instead: a dock
+    /// workspace sharing `scope` docks it where it is dropped, and a drop
+    /// target reports it through its dock panel callback. `on_start` and
+    /// `on_end` still receive `payload`.
     #[allow(clippy::too_many_arguments)]
     pub fn draggable(
         scope: BindingDragScope,
@@ -1518,6 +1525,7 @@ impl BindingWidget {
         threshold: f32,
         on_start: Option<BindingStringAction>,
         on_end: Option<BindingStringAction>,
+        dock_panel: Option<u64>,
     ) -> Result<Self, String> {
         Ok(Self::from_kind(BindingWidgetKind::Draggable {
             scope,
@@ -1528,22 +1536,44 @@ impl BindingWidget {
             threshold: threshold.max(0.0),
             on_start,
             on_end,
+            dock_panel,
         }))
     }
 
+    /// A drop target for the drags of `scope`.
+    ///
+    /// `on_drop` receives the text of every dropped payload except a dock
+    /// panel. A dragged dock panel, whether a tab dragged out of a dock
+    /// workspace or a draggable carrying one, is accepted only when
+    /// `on_dock_panel_drop` is given, and that callback receives the panel
+    /// id; without it the target refuses the drag. `on_dwell` runs once per
+    /// visit after an accepted drag has rested on the target for
+    /// `dwell_seconds`.
+    #[allow(clippy::too_many_arguments)]
     pub fn drop_target(
         scope: BindingDragScope,
         child: BindingWidget,
         effect: &str,
         on_drop: Option<BindingStringAction>,
         on_hover_change: Option<BindingBoolAction>,
+        on_dock_panel_drop: Option<BindingIdAction>,
+        dwell_seconds: f64,
+        on_dwell: Option<BindingAction>,
     ) -> Result<Self, String> {
+        if !dwell_seconds.is_finite() || dwell_seconds < 0.0 {
+            return Err(format!(
+                "dwell seconds must be finite and not negative, got {dwell_seconds}"
+            ));
+        }
         Ok(Self::from_kind(BindingWidgetKind::DropTarget {
             scope,
             child,
             effect: binding_drop_effect(effect)?,
             on_drop,
             on_hover_change,
+            on_dock_panel_drop,
+            dwell_seconds,
+            on_dwell,
         }))
     }
 
@@ -1773,6 +1803,10 @@ impl BindingWidget {
     /// [`BindingDockState::add_panel`]; `on_close_request` decides what a
     /// tab's close button does. Without `lone_tab_header`, a workspace showing
     /// exactly one docked panel and no floating group draws no tab header.
+    /// Tab drags run in `drag_scope`: draggables and drop targets sharing it
+    /// drag panels into the workspace and receive tabs dragged out. Without
+    /// one, the workspace keeps its tab drags to itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn dock_workspace(
         state: BindingDockState,
         panels: impl IntoIterator<Item = BindingDockPanel>,
@@ -1780,6 +1814,7 @@ impl BindingWidget {
         panel_builder: Option<BindingDockPanelBuilder>,
         on_close_request: Option<BindingDockCloseHandler>,
         lone_tab_header: bool,
+        drag_scope: Option<BindingDragScope>,
     ) -> Result<Self, String> {
         let panels = panels.into_iter().collect::<Vec<_>>();
         let mut ids = std::collections::BTreeSet::new();
@@ -1798,6 +1833,7 @@ impl BindingWidget {
             panel_builder,
             on_close_request,
             lone_tab_header,
+            drag_scope,
             ui_handle: Arc::new(Mutex::new(None)),
         }))
     }

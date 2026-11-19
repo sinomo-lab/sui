@@ -139,26 +139,128 @@ test("a lone panel can go without its tab header", () => {
   assert.equal(snapshot.find({ role: "button", name: "Two" }).length, 1);
 });
 
-test("the tab drag in progress is reported", () => {
-  const state = tabsState("1", "2");
+// A dock workspace beside a "Shelf" drag source and a "Tray" drop target, all
+// in one drag scope.
+function workspaceWithNeighbors(state, { shelf = {}, tray = {} } = {}) {
+  const scope = new sui.DragScope();
+  const tile = (name) => sui.sizedBox({ child: sui.label(name), width: 120, height: 120 });
   const panels = [
     new sui.DockPanelSpec("1", "One", sui.label("One panel")),
     new sui.DockPanelSpec("2", "Two", sui.label("Two panel")),
   ];
-  const running = start(sui.dockWorkspace(state, panels));
-  const tab = running.render().getOne({ role: "button", name: "One" }).center;
-  assert.equal(state.tabDrag(), null);
+  const workspace = sui.dockWorkspace(state, panels, { dragScope: scope });
+  const running = start(
+    sui.row([
+      sui.column([
+        sui.draggable(scope, tile("Shelf"), "shelf-entry", shelf),
+        sui.dropTarget(scope, tile("Tray"), { effect: "move", ...tray }),
+      ]),
+      sui.sizedBox({ child: workspace, width: 700, height: 500 }),
+    ]),
+  );
+  const center = (query) => running.render().getOne(query).center;
+  return { running, center };
+}
 
-  const held = new sui.Point(tab.x + 120, tab.y + 90);
-  running.handleEvent(sui.Event.pointer("down", tab, undefined, undefined, "primary", 1));
-  running.handleEvent(sui.Event.pointer("move", held, undefined, undefined, undefined, 1));
-  const drag = state.tabDrag();
-  assert.equal(drag.panel, "1");
-  assert.equal(drag.position.x, held.x);
-  assert.equal(drag.position.y, held.y);
+// Presses at `from`, drags to `to`, and leaves the pointer held there.
+function dragTo(running, from, to) {
+  running.handleEvent(sui.Event.pointer("down", from, undefined, undefined, "primary", 1));
+  // The first moves start the drag; the repeated ones settle on the target.
+  for (const position of [new sui.Point(from.x + 20, from.y + 20), to, to]) {
+    running.handleEvent(sui.Event.pointer("move", position, undefined, undefined, undefined, 1));
+  }
+}
 
-  running.handleEvent(sui.Event.pointer("up", held, undefined, undefined, "primary"));
-  assert.equal(state.tabDrag(), null);
+function release(running, position) {
+  running.handleEvent(sui.Event.pointer("up", position, undefined, undefined, "primary"));
+}
+
+test("a draggable carrying a dock panel docks it in the workspace", () => {
+  const state = new sui.DockState(new sui.DockLayout(sui.DockNode.tabs(["1"]), [], ["2"]));
+  const started = [];
+  const ended = [];
+  const { running, center } = workspaceWithNeighbors(state, {
+    shelf: {
+      dockPanel: "2",
+      onStart: (payload) => started.push(payload),
+      onEnd: (payload) => ended.push(payload),
+    },
+  });
+  const panel = center({ name: "One panel" });
+  dragTo(running, center({ name: "Shelf" }), panel);
+  release(running, panel);
+
+  assert.deepEqual(state.snapshot().hidden, []);
+  assert.equal(running.render().find({ role: "button", name: "Two" }).length, 1);
+  assert.deepEqual(started, ["shelf-entry"]);
+  assert.deepEqual(ended, ["shelf-entry"]);
+  assert.throws(() => sui.draggable(new sui.DragScope(), sui.label("Bad"), "bad", { dockPanel: "two" }));
+});
+
+test("a drop target receives a tab dragged out of the workspace", () => {
+  const state = tabsState("1", "2");
+  const panels = [];
+  const texts = [];
+  const { running, center } = workspaceWithNeighbors(state, {
+    tray: {
+      onDrop: (payload) => texts.push(payload),
+      onDockPanelDrop: (panel) => panels.push(panel),
+    },
+  });
+  const tray = center({ name: "Tray" });
+  dragTo(running, center({ role: "button", name: "Two" }), tray);
+  release(running, tray);
+  assert.deepEqual(panels, ["2"]);
+  assert.deepEqual(texts, []);
+
+  // A text drag in the same scope still reaches the text callback.
+  dragTo(running, center({ name: "Shelf" }), tray);
+  release(running, tray);
+  assert.deepEqual(texts, ["shelf-entry"]);
+  assert.deepEqual(panels, ["2"]);
+});
+
+test("a drop target without a dock panel callback refuses a dragged tab", () => {
+  const state = tabsState("1", "2");
+  const texts = [];
+  const hovers = [];
+  const { running, center } = workspaceWithNeighbors(state, {
+    tray: {
+      onDrop: (payload) => texts.push(payload),
+      onHoverChange: (hovered) => hovers.push(hovered),
+    },
+  });
+  const tray = center({ name: "Tray" });
+  dragTo(running, center({ role: "button", name: "Two" }), tray);
+  release(running, tray);
+  assert.deepEqual(texts, []);
+  assert.deepEqual(hovers, []);
+});
+
+test("a drop target reports a drag that rests on it", () => {
+  const state = tabsState("1", "2");
+  let dwells = 0;
+  const texts = [];
+  const { running, center } = workspaceWithNeighbors(state, {
+    tray: {
+      dwellSeconds: 0.4,
+      onDwell: () => (dwells += 1),
+      onDrop: (payload) => texts.push(payload),
+    },
+  });
+  const tray = center({ name: "Tray" });
+  dragTo(running, center({ name: "Shelf" }), tray);
+  running.advanceTime(0.2);
+  assert.equal(dwells, 0);
+  running.advanceTime(0.3);
+  assert.equal(dwells, 1);
+  running.advanceTime(2);
+  assert.equal(dwells, 1);
+
+  // The drag goes on: the target still takes the drop.
+  release(running, tray);
+  assert.deepEqual(texts, ["shelf-entry"]);
+  assert.throws(() => sui.dropTarget(new sui.DragScope(), sui.label("Bad"), { dwellSeconds: -1 }));
 });
 
 test("retainPanels prunes a saved layout", () => {

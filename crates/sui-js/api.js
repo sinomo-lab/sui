@@ -177,10 +177,10 @@ export function createFactories(native, { action, guard }) {
       return native.DragDropHost(scope, child, action(options.onExternalHover), action(options.onExternalDrop), action(options.onExternalCancel));
     },
     draggable(scope, child, payload, options = {}) {
-      return native.Draggable(scope, child, payload, options.effect, options.previewLabel, options.threshold, action(options.onStart), action(options.onEnd));
+      return native.Draggable(scope, child, payload, options.effect, options.previewLabel, options.threshold, action(options.onStart), action(options.onEnd), options.dockPanel);
     },
     dropTarget(scope, child, options = {}) {
-      return native.DropTarget(scope, child, options.effect, action(options.onDrop), action(options.onHoverChange));
+      return native.DropTarget(scope, child, options.effect, action(options.onDrop), action(options.onHoverChange), action(options.onDockPanelDrop), options.dwellSeconds, action(options.onDwell));
     },
     virtualList(name, model, options = {}) {
       return native.VirtualList(name, model, options.estimatedRowHeight, options.gap, options.padding, options.rowPadding, options.overscanViewports, options.cacheCapacity, options.selectable, options.transparent, options.stickToEnd, options.overlayScrollBars, action(options.onChange), action(options.onNearStart), action(options.onNearEnd));
@@ -336,7 +336,7 @@ export function createFactories(native, { action, guard }) {
       return native.FloatingWorkspace(state, views, options.name);
     },
     dockWorkspace(state, panels, options = {}) {
-      return native.DockWorkspace(state, panels, options.name, guard(options.panelBuilder), guard(options.onCloseRequest), options.loneTabHeader);
+      return native.DockWorkspace(state, panels, options.name, guard(options.panelBuilder), guard(options.onCloseRequest), options.loneTabHeader, options.dragScope);
     },
     floatingStack(windows, options = {}) {
       return native.FloatingStack(windows, options.name);
@@ -378,7 +378,6 @@ export const EXPORTS = [
   "DockPanelSpec",
   "DockPlacement",
   "DockState",
-  "DockTabDrag",
   "DragScope",
   "Event",
   "EventContext",

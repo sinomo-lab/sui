@@ -64,12 +64,14 @@ fn high_level_app_renders_extended_compatibility_signature() {
                 4.0,
                 None,
                 None,
+                None,
             )
             .unwrap(),
         ),
         (
             "DropTarget",
-            BindingWidget::drop_target(scope, child(), "copy", None, None).unwrap(),
+            BindingWidget::drop_target(scope, child(), "copy", None, None, None, 0.5, None)
+                .unwrap(),
         ),
         (
             "VirtualList",

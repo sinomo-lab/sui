@@ -31,6 +31,16 @@ type HoverCallback = Box<dyn FnMut(bool)>;
 type HoverCallbackWithCtx = Box<dyn FnMut(&mut EventCtx, bool)>;
 type HoverStateCallback = Box<dyn FnMut(DropHover)>;
 type HoverStateCallbackWithCtx = Box<dyn FnMut(&mut EventCtx, DropHover)>;
+type DwellCallback = Box<dyn FnMut(&mut EventCtx, &DragEvent)>;
+
+/// A drag resting on a [`DropTarget`] that asked to hear about it.
+struct DropDwell {
+    seconds: f64,
+    callback: DwellCallback,
+    /// The timer running for the drag over the target, and that drag as
+    /// last seen.
+    pending: Option<(sui_core::TimerToken, DragEvent)>,
+}
 type ThemeReader = Rc<dyn Fn() -> DefaultTheme>;
 type PreviewBuilder = Box<dyn FnMut(&DragPreview) -> Option<Box<dyn Widget>>>;
 
@@ -747,6 +757,7 @@ pub struct DropTarget {
     on_hover_change_with_ctx: Option<HoverCallbackWithCtx>,
     on_hover_state: Option<HoverStateCallback>,
     on_hover_state_with_ctx: Option<HoverStateCallbackWithCtx>,
+    dwell: Option<DropDwell>,
 }
 
 impl DropTarget {
@@ -768,6 +779,7 @@ impl DropTarget {
             on_hover_change_with_ctx: None,
             on_hover_state: None,
             on_hover_state_with_ctx: None,
+            dwell: None,
         }
     }
 
@@ -829,8 +841,36 @@ impl DropTarget {
         self
     }
 
+    /// Calls `callback` once a drag the target accepts has rested on it for
+    /// `seconds`, with the drag as last seen. It fires once per visit: the
+    /// drag has to leave and come back to fire it again.
+    ///
+    /// Use it for targets that open while something is held over them, so
+    /// the user can carry on and drop inside: a folder that expands, a tab
+    /// that comes forward. The drag is not ended; the target still takes
+    /// the drop if the pointer is released on it.
+    pub fn on_hover_dwell<F>(mut self, seconds: f64, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, &DragEvent) + 'static,
+    {
+        self.dwell = Some(DropDwell {
+            seconds: seconds.max(0.0),
+            callback: Box::new(callback),
+            pending: None,
+        });
+        self
+    }
+
     pub fn is_hovered(&self) -> bool {
         self.hover.is_accepting()
+    }
+
+    fn cancel_dwell(&mut self, ctx: &mut EventCtx) {
+        if let Some(dwell) = &mut self.dwell
+            && let Some((timer, _)) = dwell.pending.take()
+        {
+            ctx.cancel_timer(timer);
+        }
     }
 
     pub fn hover_state(&self) -> DropHover {
@@ -875,6 +915,18 @@ impl DropTarget {
 
 impl Widget for DropTarget {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let Event::Wake(sui_core::WakeEvent::Timer { token, .. }) = event {
+            if let Some(dwell) = &mut self.dwell
+                && dwell
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(timer, _)| timer == token)
+                && let Some((_, drag)) = dwell.pending.take()
+            {
+                (dwell.callback)(ctx, &drag);
+            }
+            return;
+        }
         let Event::Drag(drag) = event else {
             return;
         };
@@ -887,15 +939,30 @@ impl Widget for DropTarget {
                 let effect = (self.accept)(drag);
                 if effect.is_some() {
                     ctx.accept_drop(effect);
+                    let arrived = !self.hover.is_accepting();
                     self.set_hover(ctx, DropHover::Accepting(effect));
+                    if let Some(dwell) = &mut self.dwell {
+                        match &mut dwell.pending {
+                            // The visit's one timer is running: keep the drag current.
+                            Some((_, last)) => *last = drag.clone(),
+                            None if arrived => {
+                                let timer = ctx.schedule_timer_after(dwell.seconds);
+                                dwell.pending = Some((timer, drag.clone()));
+                            }
+                            None => {}
+                        }
+                    }
                 } else {
+                    self.cancel_dwell(ctx);
                     self.set_hover(ctx, DropHover::Refusing);
                 }
             }
             DragEventKind::Leave => {
+                self.cancel_dwell(ctx);
                 self.set_hover(ctx, DropHover::Idle);
             }
             DragEventKind::Drop if drag.target == Some(ctx.widget_id()) => {
+                self.cancel_dwell(ctx);
                 if let Some(callback) = &mut self.on_drop {
                     callback(ctx, drag);
                 }
@@ -1895,6 +1962,239 @@ mod tests {
             !runtime.has_pending_animation_frames(window_id)?,
             "scrolling stops at the end"
         );
+        Ok(())
+    }
+
+    /// Move the clock to `time` and deliver the timers that came due.
+    fn advance(runtime: &mut Runtime, time: f64) -> Result<()> {
+        runtime.tick(time);
+        for (window_id, event) in runtime.drain_ready_events() {
+            runtime.handle_event(window_id, event)?;
+        }
+        Ok(())
+    }
+
+    fn text_target(scope: &DragDropScope) -> DropTarget {
+        DropTarget::new(SizedBox::new().width(80.0).height(40.0))
+            .scope(scope.clone())
+            .accept(|_| DropEffect::Move)
+    }
+
+    fn text_source(scope: &DragDropScope) -> Draggable {
+        Draggable::new(SizedBox::new().width(80.0).height(40.0))
+            .scope(scope.clone())
+            .payload(|| DragPayload::text("card"))
+            .effect(DropEffect::Move)
+    }
+
+    fn pointer_to(runtime: &mut Runtime, window_id: WindowId, position: Point) -> Result<()> {
+        // Twice: the first move may be the one that starts the drag.
+        for _ in 0..2 {
+            runtime.handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Move, position, true),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn drop_target_reports_a_drag_that_rests_on_it() -> Result<()> {
+        let scope = DragDropScope::new();
+        let dwells = Rc::new(RefCell::new(0));
+        let counted = Rc::clone(&dwells);
+        let (mut runtime, window_id) = build_runtime(
+            Stack::horizontal()
+                .with_child(text_source(&scope))
+                .with_child(text_target(&scope).on_hover_dwell(0.4, move |_, drag| {
+                    assert_eq!(drag.payload.as_text(), Some("card"));
+                    *counted.borrow_mut() += 1;
+                }))
+                .with_child(SizedBox::new().width(80.0).height(40.0)),
+        );
+        runtime.tick(0.0);
+        runtime.render(window_id)?;
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, Point::new(10.0, 20.0), true),
+        )?;
+        pointer_to(&mut runtime, window_id, Point::new(100.0, 20.0))?;
+
+        // Passing over is not resting.
+        advance(&mut runtime, 0.2)?;
+        assert_eq!(*dwells.borrow(), 0);
+        advance(&mut runtime, 0.5)?;
+        assert_eq!(*dwells.borrow(), 1);
+
+        // Once per visit, however long the drag stays or moves about.
+        pointer_to(&mut runtime, window_id, Point::new(120.0, 25.0))?;
+        advance(&mut runtime, 2.0)?;
+        assert_eq!(*dwells.borrow(), 1);
+
+        // Leaving and coming back is a new visit.
+        pointer_to(&mut runtime, window_id, Point::new(200.0, 20.0))?;
+        advance(&mut runtime, 3.0)?;
+        assert_eq!(*dwells.borrow(), 1);
+        pointer_to(&mut runtime, window_id, Point::new(100.0, 20.0))?;
+        advance(&mut runtime, 3.2)?;
+        assert_eq!(*dwells.borrow(), 1);
+        advance(&mut runtime, 3.6)?;
+        assert_eq!(*dwells.borrow(), 2);
+
+        // A drag that is dropped first never dwells.
+        pointer_to(&mut runtime, window_id, Point::new(200.0, 20.0))?;
+        pointer_to(&mut runtime, window_id, Point::new(100.0, 20.0))?;
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Up, Point::new(100.0, 20.0), false),
+        )?;
+        advance(&mut runtime, 10.0)?;
+        assert_eq!(*dwells.borrow(), 2);
+        Ok(())
+    }
+
+    fn tab_center(runtime: &mut Runtime, window_id: WindowId, name: &str) -> Result<Point> {
+        let bounds = runtime
+            .render(window_id)?
+            .semantics
+            .iter()
+            .find(|node| node.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("tab {name} is present"))
+            .bounds;
+        Ok(Point::new(
+            bounds.x() + bounds.width() / 2.0,
+            bounds.y() + bounds.height() / 2.0,
+        ))
+    }
+
+    #[test]
+    fn browser_tabs_take_drops_and_report_a_drag_resting_on_one() -> Result<()> {
+        let scope = DragDropScope::new();
+        let dwells = Rc::new(RefCell::new(Vec::new()));
+        let drops = Rc::new(RefCell::new(Vec::new()));
+        let dwelt = Rc::clone(&dwells);
+        let dropped = Rc::clone(&drops);
+        let tabs = crate::BrowserTabBar::new("Documents")
+            .tabs(["One", "Two", "Three"])
+            .selected(0)
+            .drag_scope(scope.clone())
+            .tab_drop(
+                // The last tab takes nothing.
+                |index, _| {
+                    if index == 2 {
+                        DropEffect::None
+                    } else {
+                        DropEffect::Move
+                    }
+                },
+                move |_, index, drag| {
+                    dropped
+                        .borrow_mut()
+                        .push((index, drag.payload.as_text().map(str::to_string)));
+                },
+            )
+            .on_tab_drop_dwell(0.4, move |_, index, _| dwelt.borrow_mut().push(index));
+        let (mut runtime, window_id) = build_runtime(
+            Stack::vertical()
+                .with_child(text_source(&scope))
+                .with_child(SizedBox::new().width(600.0).height(48.0).child(tabs)),
+        );
+        runtime.tick(0.0);
+        let two = tab_center(&mut runtime, window_id, "Two")?;
+        let three = tab_center(&mut runtime, window_id, "Three")?;
+
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, Point::new(10.0, 20.0), true),
+        )?;
+        // Resting on a tab that refuses the drag reports nothing.
+        pointer_to(&mut runtime, window_id, three)?;
+        advance(&mut runtime, 1.0)?;
+        assert!(dwells.borrow().is_empty());
+
+        pointer_to(&mut runtime, window_id, two)?;
+        advance(&mut runtime, 1.2)?;
+        assert!(dwells.borrow().is_empty());
+        advance(&mut runtime, 1.5)?;
+        assert_eq!(dwells.borrow().as_slice(), &[1]);
+
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, two, false))?;
+        assert_eq!(drops.borrow().as_slice(), &[(1, Some("card".to_string()))]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_browser_tab_with_a_payload_drags_instead_of_selecting() -> Result<()> {
+        let scope = DragDropScope::new();
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let on_select = Rc::clone(&selected);
+        let on_start = Rc::clone(&started);
+        let on_end = Rc::clone(&ended);
+        let on_receive = Rc::clone(&received);
+        let tabs = crate::BrowserTabBar::new("Documents")
+            .tabs(["One", "Two"])
+            .selected(0)
+            .on_change(move |index, _| on_select.borrow_mut().push(index))
+            .drag_scope(scope.clone())
+            // Only the second tab can be dragged.
+            .tab_drag(|index| (index == 1).then(|| DragPayload::text("second")))
+            .on_tab_drag_start(move |_, index| on_start.borrow_mut().push(index))
+            .on_tab_drag_end(move |_, index, drag| {
+                on_end.borrow_mut().push((index, drag.outcome.is_some()));
+            });
+        let target = text_target(&scope).on_drop(move |_, drag| {
+            on_receive
+                .borrow_mut()
+                .push(drag.payload.as_text().map(str::to_string));
+        });
+        let (mut runtime, window_id) = build_runtime(
+            Stack::vertical()
+                .with_child(target)
+                .with_child(SizedBox::new().width(600.0).height(48.0).child(tabs)),
+        );
+        runtime.tick(0.0);
+        let one = tab_center(&mut runtime, window_id, "One")?;
+        let two = tab_center(&mut runtime, window_id, "Two")?;
+        let over_target = Point::new(40.0, 20.0);
+
+        // A tab without a payload is pressed as usual, however far the
+        // pointer travels before it comes back.
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, one, true),
+        )?;
+        pointer_to(&mut runtime, window_id, over_target)?;
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Up, over_target, false),
+        )?;
+        assert!(started.borrow().is_empty());
+        assert!(received.borrow().is_empty());
+
+        // A click on the draggable tab still selects it.
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, two, true),
+        )?;
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, two, false))?;
+        assert_eq!(selected.borrow().as_slice(), &[1]);
+
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, two, true),
+        )?;
+        pointer_to(&mut runtime, window_id, over_target)?;
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Up, over_target, false),
+        )?;
+        assert_eq!(started.borrow().as_slice(), &[1]);
+        assert_eq!(received.borrow().as_slice(), &[Some("second".to_string())]);
+        assert_eq!(ended.borrow().as_slice(), &[(1, true)]);
+        assert_eq!(selected.borrow().as_slice(), &[1]);
         Ok(())
     }
 

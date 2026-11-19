@@ -16,14 +16,15 @@ use std::{
 use sui_text::TextAlign;
 
 use sui_core::{
+    DragDropScope, DragEvent, DragEventKind, DragPayload, DragPreview, DragSessionId, DropEffect,
     Event, KeyState, Point, PointerButton, PointerEventKind, Rect, SemanticsAction,
     SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Size, Vector, WidgetId,
 };
 use sui_layout::{Axis, Constraints};
 use sui_reactive::{Observable, Signal};
 use sui_runtime::{
-    ArrangeCtx, Command, CommandKey, EventCtx, MeasureCtx, PaintCtx, SemanticsCtx,
-    StackHostOptions, StackOrderPolicy, Widget, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
+    ArrangeCtx, EventCtx, MeasureCtx, PaintCtx, SemanticsCtx, StackHostOptions, StackOrderPolicy,
+    Widget, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 
 use crate::controls::draw_icon_glyph;
@@ -306,37 +307,30 @@ pub enum DockPlacement {
     Hidden,
 }
 
-/// A tab being dragged in a [`DockWorkspace`], as reported by
-/// [`DockWorkspaceState::observe_tab_drag`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DockTabDrag {
-    /// The panel whose tab is being dragged.
-    pub panel: DockPanelId,
-    /// The pointer position, in the coordinates of the workspace's window.
-    pub position: Point,
-}
+/// The kind of the [`DragPayload`] a dragged dock panel carries.
+pub const DOCK_PANEL_DRAG_KIND: &str = "sui.dock-panel";
 
-/// Asks a [`DockWorkspace`] to continue a drag that began outside it, sent
-/// with [`DOCK_BEGIN_TAB_DRAG`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DockTabDragRequest {
-    /// A registered panel. It may be hidden or already shown.
-    pub panel: DockPanelId,
-    /// The pointer that is down. The workspace captures it.
-    pub pointer_id: u64,
-    /// The pointer position, in the coordinates of the workspace's window.
-    pub position: Point,
-}
+impl DockPanelId {
+    /// The payload of a drag that carries this panel.
+    ///
+    /// A [`DockWorkspace`] starts a drag with this payload when one of its
+    /// tabs is dragged, and takes any drag of it in its
+    /// [`DockWorkspace::drag_scope`] as a panel to dock. So a widget outside
+    /// the workspace offers a panel by being a [`Draggable`](crate::Draggable)
+    /// with this payload, and one receives a dragged panel by being a
+    /// [`DropTarget`](crate::DropTarget) that reads it back with
+    /// [`Self::from_drag_payload`].
+    pub fn drag_payload(self) -> DragPayload {
+        DragPayload::custom(DOCK_PANEL_DRAG_KIND, self)
+    }
 
-/// Starts dragging a panel's tab from a widget outside the workspace, such as
-/// a list of available panels.
-///
-/// Post it to the workspace widget while the pointer is down. The workspace
-/// captures the pointer and shows its drop zones, and releasing the pointer
-/// docks or floats the panel like any tab drag. A request that names an
-/// unregistered panel is ignored.
-pub const DOCK_BEGIN_TAB_DRAG: CommandKey<DockTabDragRequest> =
-    CommandKey::new("sui.dock-begin-tab-drag");
+    /// The panel a drag carries, if it is a dock panel drag.
+    pub fn from_drag_payload(payload: &DragPayload) -> Option<Self> {
+        (payload.custom_kind() == Some(DOCK_PANEL_DRAG_KIND))
+            .then(|| payload.custom_data::<Self>().copied())
+            .flatten()
+    }
+}
 
 /// What the workspace does after a tab's close button is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -379,7 +373,6 @@ pub struct DockWorkspaceState {
     snapshot: Signal<DockWorkspaceSnapshot>,
     registry: Arc<Mutex<DockRegistryQueue>>,
     registry_revision: Signal<u64>,
-    tab_drag: Signal<Option<DockTabDrag>>,
 }
 
 impl fmt::Debug for DockWorkspaceState {
@@ -422,7 +415,6 @@ impl DockWorkspaceState {
             snapshot: Signal::named("Dock workspace state", snapshot),
             registry: Arc::new(Mutex::new(DockRegistryQueue::default())),
             registry_revision: Signal::named("Dock workspace panel registry", 0),
-            tab_drag: Signal::named("Dock workspace tab drag", None),
         })
     }
 
@@ -441,26 +433,6 @@ impl DockWorkspaceState {
         &self,
     ) -> impl Observable<DockWorkspaceSnapshot> + Clone + Send + Sync + 'static {
         self.snapshot.clone()
-    }
-
-    /// The tab drag in progress, if any.
-    pub fn tab_drag(&self) -> Option<DockTabDrag> {
-        self.tab_drag.get()
-    }
-
-    /// The tab drag in progress as an observable. It changes when a drag
-    /// starts, on each pointer move, and when the drag ends.
-    ///
-    /// The workspace captures the pointer while a tab is dragged, so widgets
-    /// outside it see no pointer events. An application that lets a drag
-    /// reach beyond the workspace, for example to switch to another saved
-    /// layout while the tab is held, follows the pointer through this value.
-    /// Applying another snapshot during a drag keeps the drag going: the
-    /// release docks the panel into the layout shown at that moment.
-    pub fn observe_tab_drag(
-        &self,
-    ) -> impl Observable<Option<DockTabDrag>> + Clone + Send + Sync + 'static {
-        self.tab_drag.clone()
     }
 
     /// Applies a structurally valid dock graph.
@@ -1398,12 +1370,11 @@ enum DockWorkspaceGesture {
         start_position: Point,
         floating_size: Size,
     },
+    /// A tab of this workspace is being dragged. The runtime routes the
+    /// drag; the workspace keeps the pointer to follow it.
     TabDrag {
         pointer_id: u64,
-        panel: DockPanelId,
-        position: Point,
-        floating_size: Size,
-        candidate: Option<DockDropCandidate>,
+        session: DragSessionId,
     },
     Split {
         pointer_id: u64,
@@ -1424,6 +1395,30 @@ enum DockWorkspaceGesture {
         initial_bounds: Rect,
     },
 }
+
+/// A dock panel being dragged over the workspace, from one of its own tabs
+/// or from another widget in its drag scope.
+#[derive(Debug, Clone)]
+struct DockIncomingDrag {
+    panel: DockPanelId,
+    position: Point,
+    candidate: Option<DockDropCandidate>,
+}
+
+/// A drag this workspace started from one of its tabs.
+#[derive(Debug, Clone, Copy)]
+struct DockSourceDrag {
+    session: DragSessionId,
+    panel: DockPanelId,
+    /// The size the panel takes if it is dropped as a floating group.
+    floating_size: Size,
+    /// Where the pointer was released, as opposed to the drag being
+    /// cancelled.
+    released: Option<Point>,
+}
+
+type DockDragStart = Box<dyn FnMut(&mut EventCtx, DockPanelId)>;
+type DockDragEnd = Box<dyn FnMut(&mut EventCtx, DockPanelId, &DragEvent)>;
 
 impl DockWorkspaceGesture {
     fn pointer_id(&self) -> u64 {
@@ -1486,6 +1481,12 @@ pub struct DockWorkspace {
     on_close_request: Option<DockCloseRequest>,
     panel_builder: Option<DockPanelBuilder>,
     lone_tab_header: bool,
+    drag_scope: DragDropScope,
+    source_drag: Option<DockSourceDrag>,
+    incoming: Option<DockIncomingDrag>,
+    drag_preview: bool,
+    on_tab_drag_start: Option<DockDragStart>,
+    on_tab_drag_end: Option<DockDragEnd>,
 }
 
 impl DockWorkspace {
@@ -1503,7 +1504,56 @@ impl DockWorkspace {
             on_close_request: None,
             panel_builder: None,
             lone_tab_header: true,
+            drag_scope: DragDropScope::new(),
+            source_drag: None,
+            incoming: None,
+            drag_preview: true,
+            on_tab_drag_start: None,
+            on_tab_drag_end: None,
         }
+    }
+
+    /// The drag scope tab drags run in.
+    ///
+    /// Dragging a tab starts an ordinary drag whose payload is
+    /// [`DockPanelId::drag_payload`], and the workspace docks any such drag
+    /// dropped on it. Share the scope with other widgets to let panels travel
+    /// between them and the workspace: a [`Draggable`](crate::Draggable) with
+    /// that payload drags a panel in, for example from a list of panels that
+    /// are not shown, and a [`DropTarget`](crate::DropTarget) receives a tab
+    /// dragged out. The default is a scope of the workspace's own.
+    pub fn drag_scope(mut self, scope: DragDropScope) -> Self {
+        self.drag_scope = scope;
+        self
+    }
+
+    /// Whether the workspace draws the dragged tab under the pointer while a
+    /// panel is dragged over it. Turn it off when a
+    /// [`DragDropHost`](crate::DragDropHost) in the same scope already draws
+    /// a preview. Defaults to `true`.
+    pub fn drag_preview(mut self, show: bool) -> Self {
+        self.drag_preview = show;
+        self
+    }
+
+    /// Called when one of this workspace's tabs starts being dragged.
+    pub fn on_tab_drag_start<F>(mut self, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, DockPanelId) + 'static,
+    {
+        self.on_tab_drag_start = Some(Box::new(callback));
+        self
+    }
+
+    /// Called when a drag of one of this workspace's tabs ends, with the
+    /// drag's last event: its [`DragEvent::outcome`] says whether the panel
+    /// was dropped, and on which widget.
+    pub fn on_tab_drag_end<F>(mut self, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, DockPanelId, &DragEvent) + 'static,
+    {
+        self.on_tab_drag_end = Some(Box::new(callback));
+        self
     }
 
     /// Whether a workspace that shows exactly one panel draws its tab header.
@@ -1512,8 +1562,8 @@ impl DockWorkspace {
     /// the panel the whole workspace, and the header returns as soon as a
     /// second panel is shown. Use it where something outside the workspace
     /// already names the panel, such as a tab for the whole layout. The lone
-    /// panel then has no tab to drag or close; a tab dragged in from elsewhere
-    /// still finds its drop zones. Defaults to `true`.
+    /// panel then has no tab to drag or close; a panel dragged in from
+    /// elsewhere still finds its drop zones. Defaults to `true`.
     pub fn lone_tab_header(mut self, show: bool) -> Self {
         self.lone_tab_header = show;
         self
@@ -2031,36 +2081,22 @@ impl DockWorkspace {
                 let pointer_id = *pointer_id;
                 let panel = *panel;
                 let floating_size = *floating_size;
-                let candidate = self.drop_candidate_at(position, panel);
-                self.gesture = Some(DockWorkspaceGesture::TabDrag {
+                let start_position = *start_position;
+                self.begin_tab_drag(
+                    ctx,
                     pointer_id,
                     panel,
+                    start_position,
                     position,
                     floating_size,
-                    candidate,
-                });
+                );
             }
         }
 
-        let dragged_panel = match &self.gesture {
-            Some(DockWorkspaceGesture::TabDrag { panel, .. }) => Some(*panel),
-            _ => None,
-        };
-        let next_candidate =
-            dragged_panel.and_then(|panel| self.drop_candidate_at(position, panel));
-        if let Some(DockWorkspaceGesture::TabDrag {
-            panel,
-            position: current,
-            candidate,
-            ..
-        }) = &mut self.gesture
-        {
-            *current = position;
-            *candidate = next_candidate;
-            self.state.tab_drag.set(Some(DockTabDrag {
-                panel: *panel,
-                position,
-            }));
+        if let Some(DockWorkspaceGesture::TabDrag { session, .. }) = &self.gesture {
+            // The runtime routes the drag to whatever is under the pointer;
+            // the scope's position is what previews follow.
+            self.drag_scope.update_drag_position(*session, position);
             ctx.request_paint();
             return;
         }
@@ -2142,11 +2178,197 @@ impl DockWorkspace {
         ctx.request_semantics();
     }
 
+    /// Turn a tab press into a drag the runtime routes.
+    fn begin_tab_drag(
+        &mut self,
+        ctx: &mut EventCtx,
+        pointer_id: u64,
+        panel: DockPanelId,
+        start_position: Point,
+        position: Point,
+        floating_size: Size,
+    ) {
+        let label = self.panel(panel).map(|entry| entry.options.title.clone());
+        let payload = panel.drag_payload();
+        let session = ctx.begin_drag(
+            self.drag_scope.id(),
+            pointer_id,
+            start_position,
+            payload.clone(),
+            DropEffect::Move,
+            label.clone(),
+        );
+        self.drag_scope.set_active_drag(DragPreview {
+            session_id: session,
+            scope_id: self.drag_scope.id(),
+            pointer_id,
+            source: ctx.widget_id(),
+            position,
+            start_position,
+            payload,
+            allowed_effect: DropEffect::Move,
+            allowed_effects: DropEffect::Move.into(),
+            preview_label: label.map(Arc::from),
+        });
+        self.gesture = Some(DockWorkspaceGesture::TabDrag {
+            pointer_id,
+            session,
+        });
+        self.source_drag = Some(DockSourceDrag {
+            session,
+            panel,
+            floating_size,
+            released: None,
+        });
+        if let Some(callback) = &mut self.on_tab_drag_start {
+            callback(ctx, panel);
+        }
+    }
+
+    /// The size a dragged panel takes if it is dropped as a floating group.
+    fn floating_size_for(&self, panel: DockPanelId, host: Rect) -> Size {
+        if let Some(source) = self.source_drag
+            && source.panel == panel
+        {
+            return source.floating_size;
+        }
+        // A panel dragged in has no group to take a size from.
+        Size::new(
+            (host.width() * 0.4).max(MIN_FLOATING_WIDTH),
+            (host.height() * 0.5).max(MIN_FLOATING_HEIGHT),
+        )
+    }
+
+    /// Follow a drag in this workspace's scope: a dock panel over the
+    /// workspace shows where it would go, and one dropped here goes there.
+    fn drag_event(&mut self, ctx: &mut EventCtx, drag: &DragEvent) {
+        if drag.scope_id != self.drag_scope.id() {
+            return;
+        }
+        if drag.kind == DragEventKind::End {
+            if let Some(source) = self.source_drag
+                && source.session == drag.session_id
+            {
+                self.drag_scope.finish_drag(source.session);
+                self.source_drag = None;
+                if matches!(self.gesture, Some(DockWorkspaceGesture::TabDrag { .. })) {
+                    self.gesture = None;
+                }
+                // A tab released where nothing takes it floats, as near the
+                // release as the workspace allows. Escape leaves it in place.
+                if let Some(release) = source.released
+                    && matches!(drag.outcome, Some(sui_core::DragOutcome::Cancelled))
+                {
+                    self.drop_panel(ctx, source.panel, release, source.floating_size, None);
+                }
+                if let Some(callback) = &mut self.on_tab_drag_end {
+                    callback(ctx, source.panel, drag);
+                }
+            }
+            if self.incoming.take().is_some() {
+                ctx.request_paint();
+            }
+            return;
+        }
+        let Some(panel) = DockPanelId::from_drag_payload(&drag.payload)
+            .filter(|panel| self.panel(*panel).is_some())
+        else {
+            return;
+        };
+        match drag.kind {
+            DragEventKind::Enter | DragEventKind::Over => {
+                // An Over travels down to the widget under the pointer and
+                // back; answering on the way back is enough.
+                if drag.kind == DragEventKind::Over
+                    && ctx.phase() == sui_runtime::EventPhase::Capture
+                {
+                    return;
+                }
+                let effect = drag.preferred_effect();
+                ctx.accept_drop(if effect.is_some() {
+                    effect
+                } else {
+                    DropEffect::Move
+                });
+                self.incoming = Some(DockIncomingDrag {
+                    panel,
+                    position: drag.position,
+                    candidate: self.drop_candidate_at(drag.position, panel),
+                });
+                ctx.request_paint();
+            }
+            DragEventKind::Leave => {
+                if self.incoming.take().is_some() {
+                    ctx.request_paint();
+                }
+            }
+            DragEventKind::Drop if drag.target == Some(ctx.widget_id()) => {
+                self.incoming = None;
+                let candidate = self.drop_candidate_at(drag.position, panel);
+                let floating_size = self.floating_size_for(panel, ctx.bounds());
+                self.drop_panel(ctx, panel, drag.position, floating_size, candidate);
+                ctx.set_handled();
+            }
+            _ => {}
+        }
+    }
+
+    /// Dock or float a panel where it was dropped.
+    fn drop_panel(
+        &mut self,
+        ctx: &mut EventCtx,
+        panel: DockPanelId,
+        position: Point,
+        floating_size: Size,
+        candidate: Option<DockDropCandidate>,
+    ) {
+        if let Some(insert) = candidate.as_ref().and_then(|candidate| candidate.insert) {
+            let _ = self.state.dock_tab(panel, insert.anchor, insert.after);
+        } else if let Some(candidate) = candidate {
+            match candidate.target {
+                Some(target) if target != panel => {
+                    let _ = self.state.dock(panel, target, candidate.zone);
+                }
+                Some(_) => {
+                    let _ = self.state.activate(panel);
+                }
+                None => {
+                    let _ = self.state.dock_to_root(panel, DockZone::Center);
+                }
+            }
+        } else {
+            let bounds = floating_bounds_from_host(
+                ctx.bounds(),
+                Rect::new(
+                    position.x - floating_size.width * 0.5,
+                    position.y - 18.0,
+                    floating_size.width,
+                    floating_size.height,
+                ),
+                floating_min_size(&[panel], self.header_height(), &self.options_map()),
+            );
+            let _ = self.state.float_panel(panel, bounds);
+        }
+        self.focused_group = panel_location(&self.state.snapshot(), panel);
+        ctx.request_ordering();
+        ctx.request_hit_test();
+        ctx.request_measure();
+        ctx.request_semantics();
+        ctx.request_paint();
+    }
+
     fn finish_pointer_gesture(&mut self, ctx: &mut EventCtx, release: Point, cancelled: bool) {
+        // A tab drag ends with the drag's own End event, which follows the
+        // pointer's release.
+        if matches!(self.gesture, Some(DockWorkspaceGesture::TabDrag { .. })) {
+            if !cancelled && let Some(source) = &mut self.source_drag {
+                source.released = Some(release);
+            }
+            return;
+        }
         let Some(gesture) = self.gesture.take() else {
             return;
         };
-        self.state.tab_drag.set(None);
         if cancelled {
             ctx.request_paint();
             return;
@@ -2162,47 +2384,6 @@ impl DockWorkspace {
             return;
         }
 
-        if let DockWorkspaceGesture::TabDrag {
-            panel,
-            position,
-            floating_size,
-            candidate,
-            ..
-        } = gesture
-        {
-            if let Some(insert) = candidate.as_ref().and_then(|candidate| candidate.insert) {
-                let _ = self.state.dock_tab(panel, insert.anchor, insert.after);
-            } else if let Some(candidate) = candidate {
-                match candidate.target {
-                    Some(target) if target != panel => {
-                        let _ = self.state.dock(panel, target, candidate.zone);
-                    }
-                    Some(_) => {
-                        let _ = self.state.activate(panel);
-                    }
-                    None => {
-                        let _ = self.state.dock_to_root(panel, DockZone::Center);
-                    }
-                }
-            } else {
-                let bounds = floating_bounds_from_host(
-                    ctx.bounds(),
-                    Rect::new(
-                        position.x - floating_size.width * 0.5,
-                        position.y - 18.0,
-                        floating_size.width,
-                        floating_size.height,
-                    ),
-                    floating_min_size(&[panel], self.header_height(), &self.options_map()),
-                );
-                let _ = self.state.float_panel(panel, bounds);
-            }
-            self.focused_group = panel_location(&self.state.snapshot(), panel);
-            ctx.request_ordering();
-            ctx.request_hit_test();
-            ctx.request_measure();
-            ctx.request_semantics();
-        }
         ctx.request_paint();
     }
 
@@ -2227,40 +2408,10 @@ impl DockWorkspace {
 }
 
 impl Widget for DockWorkspace {
-    fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
-        let Some(request) = command.get(DOCK_BEGIN_TAB_DRAG) else {
-            return;
-        };
-        if self.gesture.is_some() || self.panel(request.panel).is_none() {
-            return;
-        }
-        self.sync_layout_origin(ctx.bounds());
-        // A panel dragged in has no group to take its floating size from.
-        let bounds = ctx.bounds();
-        let floating_size = Size::new(
-            (bounds.width() * 0.4).max(MIN_FLOATING_WIDTH),
-            (bounds.height() * 0.5).max(MIN_FLOATING_HEIGHT),
-        );
-        let candidate = self.drop_candidate_at(request.position, request.panel);
-        self.gesture = Some(DockWorkspaceGesture::TabDrag {
-            pointer_id: request.pointer_id,
-            panel: request.panel,
-            position: request.position,
-            floating_size,
-            candidate,
-        });
-        self.state.tab_drag.set(Some(DockTabDrag {
-            panel: request.panel,
-            position: request.position,
-        }));
-        ctx.request_pointer_capture(request.pointer_id);
-        ctx.request_paint();
-        ctx.set_handled();
-    }
-
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.sync_layout_origin(ctx.bounds());
         match event {
+            Event::Drag(drag) => self.drag_event(ctx, drag),
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Down
                     && pointer.button == Some(PointerButton::Primary) =>
@@ -2476,12 +2627,11 @@ impl Widget for DockWorkspace {
         for group in layout.groups.iter().filter(|group| group.is_floating()) {
             self.paint_group(ctx, group, &theme);
         }
-        if let Some(DockWorkspaceGesture::TabDrag {
+        if let Some(DockIncomingDrag {
             panel,
             position,
             candidate,
-            ..
-        }) = &self.gesture
+        }) = &self.incoming
         {
             match candidate {
                 Some(DockDropCandidate {
@@ -2491,7 +2641,9 @@ impl Widget for DockWorkspace {
                 Some(candidate) => paint_drop_targets(ctx, candidate, &theme),
                 None => {}
             }
-            self.paint_drag_preview(ctx, *panel, *position, &theme);
+            if self.drag_preview {
+                self.paint_drag_preview(ctx, *panel, *position, &theme);
+            }
         }
     }
 
@@ -3377,6 +3529,7 @@ fn dock_splitter_semantics_id(parent: WidgetId, path: &[DockBranch]) -> WidgetId
 mod tests {
     use super::*;
     use crate::{Label, SizedBox};
+    use std::{cell::RefCell, rc::Rc};
     use sui_core::{
         Event, KeyboardEvent, Modifiers, PointerButtons, PointerEvent, PointerKind, Vector,
         WindowEvent,
@@ -4048,22 +4201,29 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_drag_is_reported_and_survives_a_layout_swap() {
+    fn a_tab_drag_survives_a_layout_swap() {
         let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::tabs(
             [SCENE, VIEWPORT],
             SCENE,
         )))
         .expect("valid tabs")
         .tap_hidden(DETAILS);
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let on_start = Rc::clone(&started);
+        let on_end = Rc::clone(&ended);
         let workspace = DockWorkspace::new(state.clone())
             .with_panel(SCENE, "Scene", panel("Scene"))
             .with_panel(VIEWPORT, "Viewport", panel("Viewport"))
-            .with_panel(DETAILS, "Details", panel("Details"));
+            .with_panel(DETAILS, "Details", panel("Details"))
+            .on_tab_drag_start(move |_, panel| on_start.borrow_mut().push(panel))
+            .on_tab_drag_end(move |_, panel, drag| {
+                on_end.borrow_mut().push((panel, drag.outcome));
+            });
         let (mut runtime, window_id) = build_runtime(workspace);
         resize(&mut runtime, window_id, 800.0, 600.0);
         let frame = runtime.render(window_id).expect("initial frame");
         let scene_tab = named(&frame.semantics, "Scene").expect("scene tab").bounds;
-        assert_eq!(state.tab_drag(), None);
 
         let held = Point::new(400.0, 300.0);
         runtime
@@ -4078,13 +4238,7 @@ mod tests {
                 primary_pointer(PointerEventKind::Move, held, true),
             )
             .expect("drag it away");
-        assert_eq!(
-            state.tab_drag(),
-            Some(DockTabDrag {
-                panel: SCENE,
-                position: held
-            })
-        );
+        assert_eq!(started.borrow().as_slice(), &[SCENE]);
 
         // The application shows another layout while the tab is held.
         state
@@ -4102,7 +4256,6 @@ mod tests {
                 primary_pointer(PointerEventKind::Move, right_edge, true),
             )
             .expect("carry it to the right edge");
-        assert_eq!(state.tab_drag().map(|drag| drag.panel), Some(SCENE));
         runtime
             .handle_event(
                 window_id,
@@ -4110,7 +4263,6 @@ mod tests {
             )
             .expect("drop");
 
-        assert_eq!(state.tab_drag(), None);
         let snapshot = state.snapshot();
         let DockNode::Split { first, second, .. } = &snapshot.root else {
             panic!("the drop split the new layout: {:?}", snapshot.root);
@@ -4118,110 +4270,80 @@ mod tests {
         assert_eq!(**first, DockNode::tabs([DETAILS], DETAILS));
         assert_eq!(**second, DockNode::tabs([SCENE], SCENE));
         assert_eq!(snapshot.hidden, vec![VIEWPORT]);
+        let ended = ended.borrow();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].0, SCENE);
+        assert!(matches!(
+            ended[0].1,
+            Some(sui_core::DragOutcome::Dropped { .. })
+        ));
     }
 
-    /// A strip at the left that starts dragging a hidden panel into the
-    /// workspace beside it, the way a list of available panels would.
-    struct DragSource {
-        workspace: WidgetPod,
-        panel: DockPanelId,
-    }
-
-    impl Widget for DragSource {
-        fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-            if let Event::Pointer(pointer) = event
-                && pointer.kind == PointerEventKind::Down
-                && pointer.position.x < 100.0
-            {
-                ctx.post_command(
-                    self.workspace.id(),
-                    DOCK_BEGIN_TAB_DRAG,
-                    DockTabDragRequest {
-                        panel: self.panel,
-                        pointer_id: pointer.pointer_id,
-                        position: pointer.position,
-                    },
-                );
-                ctx.set_handled();
-            }
-        }
-
-        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-            let size = constraints.max;
-            self.workspace.measure(
-                ctx,
-                Constraints::tight(Size::new((size.width - 100.0).max(0.0), size.height)),
-            );
-            size
-        }
-
-        fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-            self.workspace.arrange(
-                ctx,
-                Rect::new(
-                    bounds.x() + 100.0,
-                    bounds.y(),
-                    (bounds.width() - 100.0).max(0.0),
-                    bounds.height(),
-                ),
-            );
-        }
-
-        fn paint(&self, ctx: &mut PaintCtx) {
-            self.workspace.paint(ctx);
-        }
-
-        fn semantics(&self, ctx: &mut SemanticsCtx) {
-            self.workspace.semantics(ctx);
-        }
-
-        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
-            visitor.visit(&self.workspace);
-        }
-
-        fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
-            visitor.visit(&mut self.workspace);
-        }
+    /// A strip at the left that offers a hidden panel, beside the workspace
+    /// and a place to drop a tab dragged out of it.
+    fn workspace_with_neighbors(
+        state: &DockWorkspaceState,
+        received: &Rc<RefCell<Vec<DockPanelId>>>,
+    ) -> impl Widget + use<> {
+        let scope = sui_core::DragDropScope::new();
+        let workspace = DockWorkspace::new(state.clone())
+            .drag_scope(scope.clone())
+            .with_panel(SCENE, "Scene", panel("Scene"))
+            .with_panel(DETAILS, "Details", panel("Details"));
+        let source = crate::Draggable::new(SizedBox::new().width(100.0).height(300.0))
+            .scope(scope.clone())
+            .payload(|| DETAILS.drag_payload());
+        let received = Rc::clone(received);
+        let target = crate::DropTarget::new(SizedBox::new().width(100.0).height(300.0))
+            .scope(scope)
+            .accept(|drag| {
+                if DockPanelId::from_drag_payload(&drag.payload).is_some() {
+                    sui_core::DropEffect::Move
+                } else {
+                    sui_core::DropEffect::None
+                }
+            })
+            .on_drop(move |_, drag| {
+                received
+                    .borrow_mut()
+                    .extend(DockPanelId::from_drag_payload(&drag.payload));
+            });
+        crate::Stack::horizontal()
+            .with_child(
+                crate::Stack::vertical()
+                    .with_child(source)
+                    .with_child(target),
+            )
+            .with_child(SizedBox::new().width(800.0).height(600.0).child(workspace))
     }
 
     #[test]
-    fn a_drag_that_starts_outside_the_workspace_docks_a_hidden_panel() {
+    fn a_drag_from_another_widget_docks_a_hidden_panel() {
         let state =
             DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::tabs([SCENE], SCENE)))
                 .expect("valid tabs")
                 .tap_hidden(DETAILS);
-        let workspace = DockWorkspace::new(state.clone())
-            .with_panel(SCENE, "Scene", panel("Scene"))
-            .with_panel(DETAILS, "Details", panel("Details"));
-        let (mut runtime, window_id) = build_runtime(DragSource {
-            workspace: WidgetPod::new(workspace),
-            panel: DETAILS,
-        });
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let (mut runtime, window_id) = build_runtime(workspace_with_neighbors(&state, &received));
         resize(&mut runtime, window_id, 900.0, 600.0);
         runtime.render(window_id).expect("initial frame");
 
-        let source = Point::new(50.0, 300.0);
+        let source = Point::new(50.0, 150.0);
         runtime
             .handle_event(
                 window_id,
                 primary_pointer(PointerEventKind::Down, source, true),
             )
             .expect("press in the source strip");
-        assert_eq!(
-            state.tab_drag(),
-            Some(DockTabDrag {
-                panel: DETAILS,
-                position: source
-            })
-        );
-        // The workspace holds the pointer now: moves and the release reach it.
         let bottom_edge = Point::new(500.0, 590.0);
-        runtime
-            .handle_event(
-                window_id,
-                primary_pointer(PointerEventKind::Move, bottom_edge, true),
-            )
-            .expect("drag to the bottom edge");
+        for position in [Point::new(70.0, 160.0), bottom_edge, bottom_edge] {
+            runtime
+                .handle_event(
+                    window_id,
+                    primary_pointer(PointerEventKind::Move, position, true),
+                )
+                .expect("drag toward the bottom edge");
+        }
         runtime
             .handle_event(
                 window_id,
@@ -4229,7 +4351,6 @@ mod tests {
             )
             .expect("drop");
 
-        assert_eq!(state.tab_drag(), None);
         let snapshot = state.snapshot();
         let DockNode::Split {
             axis,
@@ -4244,6 +4365,98 @@ mod tests {
         assert_eq!(**first, DockNode::tabs([SCENE], SCENE));
         assert_eq!(**second, DockNode::tabs([DETAILS], DETAILS));
         assert!(snapshot.hidden.is_empty());
+        assert!(received.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_tab_dragged_onto_another_widget_is_that_widgets_to_take() {
+        let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::tabs(
+            [SCENE, DETAILS],
+            SCENE,
+        )))
+        .expect("valid tabs");
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let (mut runtime, window_id) = build_runtime(workspace_with_neighbors(&state, &received));
+        resize(&mut runtime, window_id, 900.0, 600.0);
+        let frame = runtime.render(window_id).expect("initial frame");
+        let scene_tab = named(&frame.semantics, "Scene").expect("scene tab").bounds;
+        let before = state.snapshot();
+
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, center(scene_tab), true),
+            )
+            .expect("press the scene tab");
+        let target = Point::new(50.0, 450.0);
+        for position in [Point::new(300.0, 300.0), target, target] {
+            runtime
+                .handle_event(
+                    window_id,
+                    primary_pointer(PointerEventKind::Move, position, true),
+                )
+                .expect("drag to the drop target");
+        }
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Up, target, false),
+            )
+            .expect("drop");
+
+        // The workspace leaves its layout alone: the receiver decides what
+        // the drop means.
+        assert_eq!(received.borrow().as_slice(), &[SCENE]);
+        assert_eq!(state.snapshot(), before);
+    }
+
+    #[test]
+    fn escape_leaves_a_dragged_tab_where_it_was() {
+        let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::tabs(
+            [SCENE, DETAILS],
+            SCENE,
+        )))
+        .expect("valid tabs");
+        let workspace = DockWorkspace::new(state.clone())
+            .with_panel(SCENE, "Scene", panel("Scene"))
+            .with_panel(DETAILS, "Details", panel("Details"));
+        let page = crate::Stack::vertical()
+            .with_child(SizedBox::new().width(800.0).height(100.0))
+            .with_child(SizedBox::new().width(800.0).height(500.0).child(workspace));
+        let (mut runtime, window_id) = build_runtime(page);
+        resize(&mut runtime, window_id, 800.0, 600.0);
+        let frame = runtime.render(window_id).expect("initial frame");
+        let scene_tab = named(&frame.semantics, "Scene").expect("scene tab").bounds;
+        let before = state.snapshot();
+
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, center(scene_tab), true),
+            )
+            .expect("press the scene tab");
+        let above = Point::new(400.0, 40.0);
+        for position in [Point::new(400.0, 300.0), above, above] {
+            runtime
+                .handle_event(
+                    window_id,
+                    primary_pointer(PointerEventKind::Move, position, true),
+                )
+                .expect("drag above the workspace");
+        }
+        runtime
+            .handle_event(
+                window_id,
+                Event::Keyboard(KeyboardEvent::new("Escape", KeyState::Pressed)),
+            )
+            .expect("cancel");
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Up, above, false),
+            )
+            .expect("release");
+        assert_eq!(state.snapshot(), before);
     }
 
     #[test]

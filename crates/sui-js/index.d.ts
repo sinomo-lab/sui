@@ -1775,6 +1775,7 @@ export interface DraggableOptions {
   threshold?: number;
   onStart?: (payload: string) => void | Promise<void>;
   onEnd?: (payload: string) => void | Promise<void>;
+  dockPanel?: string;
 }
 
 export function draggable(scope: DragScope, child: Widget, payload: string, options?: DraggableOptions): Widget;
@@ -1783,6 +1784,9 @@ export interface DropTargetOptions {
   effect?: "none" | "copy" | "move" | "link";
   onDrop?: (payload: string) => void | Promise<void>;
   onHoverChange?: (hovered: boolean) => void | Promise<void>;
+  onDockPanelDrop?: (panel: string) => void | Promise<void>;
+  dwellSeconds?: number;
+  onDwell?: () => void | Promise<void>;
 }
 
 export function dropTarget(scope: DragScope, child: Widget, options?: DropTargetOptions): Widget;
@@ -2376,12 +2380,6 @@ export class DockState {
   removePanel(panel: string): boolean;
   updatePanel(panel: string, options: DockPanelOptions): void;
   isRegistered(panel: string): boolean;
-  tabDrag(): DockTabDrag | null;
-}
-
-export class DockTabDrag {
-  readonly panel: string;
-  readonly position: Point;
 }
 
 export class DockPanelSpec {
@@ -2396,6 +2394,7 @@ export interface DockWorkspaceOptions {
   panelBuilder?: (panel: string) => Widget;
   onCloseRequest?: (panel: string) => "hide" | "remove" | "keep";
   loneTabHeader?: boolean;
+  dragScope?: DragScope;
 }
 
 export function dockWorkspace(state: DockState, panels: DockPanelSpec[], options?: DockWorkspaceOptions): Widget;

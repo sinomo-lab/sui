@@ -60,6 +60,7 @@ use sui::DockWorkspace;
 use sui::DragDropHost;
 use sui::DragPayload;
 use sui::Draggable;
+use sui::DropEffect;
 use sui::DropTarget;
 use sui::EmptyState;
 use sui::FieldGroup;
@@ -2595,11 +2596,16 @@ impl BindingWidget {
                 threshold,
                 on_start,
                 on_end,
+                dock_panel,
             } => {
                 let payload_value = payload.clone();
+                let dock_panel = dock_panel.map(DockPanelId::new);
                 let mut draggable = Draggable::new(child.into_runtime_widget(errors.clone()))
                     .scope(scope.inner.clone())
-                    .payload(move || DragPayload::text(payload_value.clone()))
+                    .payload(move || match dock_panel {
+                        Some(panel) => panel.drag_payload(),
+                        None => DragPayload::text(payload_value.clone()),
+                    })
                     .effect(*effect)
                     .threshold(*threshold);
                 if let Some(preview_label) = preview_label {
@@ -2607,13 +2613,9 @@ impl BindingWidget {
                 }
                 if let Some(action) = on_start.clone() {
                     let callback_errors = errors.clone();
-                    draggable = draggable.on_drag_start(move |_ctx, preview| {
-                        let value = match &preview.payload {
-                            DragPayload::Text(text) => text.clone(),
-                            DragPayload::Image { handle, .. } => format!("image:{}", handle.get()),
-                            DragPayload::Custom { kind, .. } => kind.to_string(),
-                        };
-                        if let Err(error) = action.run(value) {
+                    let payload = payload.clone();
+                    draggable = draggable.on_drag_start(move |_ctx, _preview| {
+                        if let Err(error) = action.run(payload.clone()) {
                             callback_errors.push(ForeignCallbackError::new(
                                 ForeignWidgetId::new(0),
                                 ForeignCallbackPhase::Event,
@@ -2624,8 +2626,9 @@ impl BindingWidget {
                 }
                 if let Some(action) = on_end.clone() {
                     let callback_errors = errors.clone();
-                    draggable = draggable.on_drag_end(move |_ctx, event| {
-                        if let Err(error) = action.run(binding_drag_payload_text(event)) {
+                    let payload = payload.clone();
+                    draggable = draggable.on_drag_end(move |_ctx, _event| {
+                        if let Err(error) = action.run(payload.clone()) {
                             callback_errors.push(ForeignCallbackError::new(
                                 ForeignWidgetId::new(0),
                                 ForeignCallbackPhase::Event,
@@ -2642,15 +2645,51 @@ impl BindingWidget {
                 effect,
                 on_drop,
                 on_hover_change,
+                on_dock_panel_drop,
+                dwell_seconds,
+                on_dwell,
             } => {
                 let effect = *effect;
+                // A dragged dock panel lands only on a target that asked for
+                // panels: one that takes text must not swallow a tab.
+                let takes_dock_panels = on_dock_panel_drop.is_some();
                 let mut target = DropTarget::new(child.into_runtime_widget(errors.clone()))
                     .scope(scope.inner.clone())
-                    .accept(move |_| effect);
-                if let Some(action) = on_drop.clone() {
+                    .accept(move |drag| {
+                        if !takes_dock_panels
+                            && DockPanelId::from_drag_payload(&drag.payload).is_some()
+                        {
+                            DropEffect::None
+                        } else {
+                            effect
+                        }
+                    });
+                if on_drop.is_some() || on_dock_panel_drop.is_some() {
+                    let on_drop = on_drop.clone();
+                    let on_dock_panel_drop = on_dock_panel_drop.clone();
                     let callback_errors = errors.clone();
                     target = target.on_drop(move |_ctx, event| {
-                        if let Err(error) = action.run(binding_drag_payload_text(event)) {
+                        let result = match DockPanelId::from_drag_payload(&event.payload) {
+                            Some(panel) => on_dock_panel_drop
+                                .as_ref()
+                                .map(|action| action.run(panel.get())),
+                            None => on_drop
+                                .as_ref()
+                                .map(|action| action.run(binding_drag_payload_text(event))),
+                        };
+                        if let Some(Err(error)) = result {
+                            callback_errors.push(ForeignCallbackError::new(
+                                ForeignWidgetId::new(0),
+                                ForeignCallbackPhase::Event,
+                                error.message,
+                            ));
+                        }
+                    });
+                }
+                if let Some(action) = on_dwell.clone() {
+                    let callback_errors = errors.clone();
+                    target = target.on_hover_dwell(*dwell_seconds, move |_ctx, _event| {
+                        if let Err(error) = action.run() {
                             callback_errors.push(ForeignCallbackError::new(
                                 ForeignWidgetId::new(0),
                                 ForeignCallbackPhase::Event,
@@ -2939,11 +2978,15 @@ impl BindingWidget {
                 panel_builder,
                 on_close_request,
                 lone_tab_header,
+                drag_scope,
                 ui_handle,
             } => {
                 let mut workspace = DockWorkspace::new(state.inner.clone())
                     .name(name.clone())
                     .lone_tab_header(*lone_tab_header);
+                if let Some(scope) = drag_scope {
+                    workspace = workspace.drag_scope(scope.inner.clone());
+                }
                 for panel in panels {
                     workspace = workspace.with_panel(
                         DockPanelId::new(panel.id),

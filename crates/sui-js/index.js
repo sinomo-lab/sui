@@ -113,7 +113,6 @@ export const {
   DockPanelSpec,
   DockPlacement,
   DockState,
-  DockTabDrag,
   DragScope,
   Event,
   EventContext,

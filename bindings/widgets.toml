@@ -1740,15 +1740,6 @@ ts_kind = "class"
 docs = ["DockState"]
 
 [[item]]
-name = "DockTabDrag"
-kind = "descriptor"
-core_descriptor = "BindingDockTabDrag"
-python_kind = "class"
-js_kind = "class"
-ts_kind = "class"
-docs = ["DockTabDrag"]
-
-[[item]]
 name = "DockPanelSpec"
 kind = "descriptor"
 core_descriptor = "BindingDockPanel"

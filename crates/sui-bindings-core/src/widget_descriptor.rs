@@ -1352,6 +1352,8 @@ pub(crate) enum BindingWidgetKind {
         threshold: f32,
         on_start: Option<BindingStringAction>,
         on_end: Option<BindingStringAction>,
+        /// The dock panel the drag carries instead of the text payload.
+        dock_panel: Option<u64>,
     },
     DropTarget {
         scope: BindingDragScope,
@@ -1359,6 +1361,9 @@ pub(crate) enum BindingWidgetKind {
         effect: DropEffect,
         on_drop: Option<BindingStringAction>,
         on_hover_change: Option<BindingBoolAction>,
+        on_dock_panel_drop: Option<BindingIdAction>,
+        dwell_seconds: f64,
+        on_dwell: Option<BindingAction>,
     },
     FloatingWorkspace {
         state: BindingFloatingWorkspaceState,
@@ -1461,6 +1466,7 @@ pub(crate) enum BindingWidgetKind {
         panel_builder: Option<BindingDockPanelBuilder>,
         on_close_request: Option<BindingDockCloseHandler>,
         lone_tab_header: bool,
+        drag_scope: Option<BindingDragScope>,
         /// The UI handle bound to this widget, used to bind the states of
         /// panels built after the workspace is mounted.
         ui_handle: Arc<Mutex<Option<BindingUiHandle>>>,

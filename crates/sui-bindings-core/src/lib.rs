@@ -117,7 +117,6 @@ pub use docking::BindingDockPanelBuilder;
 pub use docking::BindingDockPanelOptions;
 pub use docking::BindingDockPlacement;
 pub use docking::BindingDockState;
-pub use docking::BindingDockTabDrag;
 pub use docking::BindingFloatingView;
 pub use docking::BindingFloatingViewSnapshot;
 pub use docking::BindingFloatingWorkspaceState;

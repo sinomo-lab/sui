@@ -16,7 +16,6 @@ use sui::DockZone;
 use sui::FloatingViewSnapshot;
 use sui::FloatingWorkspaceState;
 use sui::IconGlyph;
-use sui::Point;
 use sui::Rect;
 use sui::Size;
 
@@ -283,23 +282,6 @@ impl BindingDockState {
     pub fn is_registered(&self, panel: u64) -> bool {
         self.inner.is_registered(DockPanelId::new(panel))
     }
-
-    /// The tab drag in progress, if any.
-    pub fn tab_drag(&self) -> Option<BindingDockTabDrag> {
-        self.inner.tab_drag().map(|drag| BindingDockTabDrag {
-            panel: drag.panel.get(),
-            position: drag.position,
-        })
-    }
-}
-
-/// A tab being dragged in a dock workspace.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BindingDockTabDrag {
-    /// The panel whose tab is being dragged.
-    pub panel: u64,
-    /// The pointer position, in the coordinates of the workspace's window.
-    pub position: Point,
 }
 
 /// A dock panel's tab title, icon, close button, unsaved-changes marker, and

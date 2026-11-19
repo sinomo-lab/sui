@@ -151,9 +151,13 @@ unsaved changes and call `remove_panel` once the answer is in.
 `DockLayout.retain_panels(ids)` prunes a saved layout to the panels that
 still exist. `dock_workspace(..., lone_tab_header=False)` draws no tab header
 while the workspace shows exactly one docked panel and no floating group.
-`DockState.tab_drag()` returns `None`, or while a tab is dragged a
-`DockTabDrag` with the `panel` id and the pointer `position` in window
-coordinates.
+Dragging a tab is an ordinary drag that carries the panel, in the `DragScope`
+given as `dock_workspace(..., drag_scope=scope)`. Widgets sharing that scope
+exchange panels with the workspace: `draggable(scope, child, payload,
+dock_panel=id)` drags a panel in, for example a hidden one from a list, and
+the workspace docks it where it is dropped; `drop_target(scope, child,
+on_dock_panel_drop=callback)` receives the id of a tab dragged out. Without
+`drag_scope`, the workspace keeps its tab drags to itself.
 Responsive composition includes idiomatic `grid(...)`, `aspect_ratio(...)`,
 `safe_area(...)`, and `layout_transition(...)` factories without exposing Rust
 track or animation implementation types. `grid(columns=3)` makes three equal
@@ -176,7 +180,13 @@ near-edge callbacks.
 `CanvasViewport`, `CanvasStroke`, and `CanvasShape` are value descriptors used
 by retained `canvas(...)` and `canvas_ruler(...)` factories.
 Portable `DragScope`, `drag_drop_host(...)`, `draggable(...)`, and
-`drop_target(...)` use text payloads and Python callbacks, including external
+`drop_target(...)` use text payloads and Python callbacks. A draggable given
+`dock_panel` carries that dock panel instead of its text, while `on_start` and
+`on_end` still receive the text. `on_drop` receives the text of every other
+payload; a dragged dock panel goes to `on_dock_panel_drop(panel)` and is
+refused by a target without that callback. `on_dwell` runs once per visit
+after an accepted drag has rested on the target for `dwell_seconds` (0.5 by
+default), without ending the drag. The drag-and-drop widgets also cover external
 file hover/drop delivery.
 `FloatingWorkspaceState`, `FloatingView`, and `floating_workspace(...)` expose
 stable same-window editor panes with move, resize, visibility, z-order, and

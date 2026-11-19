@@ -152,26 +152,128 @@ def test_a_lone_panel_can_go_without_its_tab_header():
     assert len(snapshot.find(role="button", name="Two")) == 1
 
 
-def test_the_tab_drag_in_progress_is_reported():
-    state = tabs_state(1, 2)
+def workspace_with_neighbors(state, shelf=None, tray=None):
+    """A dock workspace beside a "Shelf" drag source and a "Tray" drop target,
+    all in one drag scope."""
+    scope = sui.DragScope()
+
+    def tile(name):
+        return sui.sized_box(sui.label(name), width=120, height=120)
+
     panels = [
         sui.DockPanelSpec(1, "One", sui.label("One panel")),
         sui.DockPanelSpec(2, "Two", sui.label("Two panel")),
     ]
-    running = start(sui.dock_workspace(state, panels))
-    tab = running.render().get_one(role="button", name="One").center
-    assert state.tab_drag() is None
+    workspace = sui.dock_workspace(state, panels, drag_scope=scope)
+    running = start(
+        sui.row(
+            [
+                sui.column(
+                    [
+                        sui.draggable(scope, tile("Shelf"), "shelf-entry", **(shelf or {})),
+                        sui.drop_target(scope, tile("Tray"), effect="move", **(tray or {})),
+                    ]
+                ),
+                sui.sized_box(workspace, width=700, height=500),
+            ]
+        )
+    )
 
-    held = sui.Point(tab.x + 120, tab.y + 90)
-    running.handle_event(sui.Event.pointer("down", tab, button="primary", buttons=1))
-    running.handle_event(sui.Event.pointer("move", held, buttons=1))
-    drag = state.tab_drag()
-    assert drag is not None
-    assert drag.panel == 1
-    assert (drag.position.x, drag.position.y) == (held.x, held.y)
+    def center(**query):
+        return running.render().get_one(**query).center
 
-    running.handle_event(sui.Event.pointer("up", held, button="primary"))
-    assert state.tab_drag() is None
+    return running, center
+
+
+def drag_to(running, start_at, to):
+    """Press at `start_at`, drag to `to`, and leave the pointer held there."""
+    running.handle_event(sui.Event.pointer("down", start_at, button="primary", buttons=1))
+    # The first moves start the drag; the repeated ones settle on the target.
+    for position in (sui.Point(start_at.x + 20, start_at.y + 20), to, to):
+        running.handle_event(sui.Event.pointer("move", position, buttons=1))
+
+
+def release(running, position):
+    running.handle_event(sui.Event.pointer("up", position, button="primary"))
+
+
+def test_a_draggable_carrying_a_dock_panel_docks_it_in_the_workspace():
+    state = sui.DockState(sui.DockLayout(sui.DockNode.tabs([1]), [], [2]))
+    started = []
+    ended = []
+    running, center = workspace_with_neighbors(
+        state, shelf={"dock_panel": 2, "on_start": started.append, "on_end": ended.append}
+    )
+    panel = center(name="One panel")
+    drag_to(running, center(name="Shelf"), panel)
+    release(running, panel)
+
+    assert state.snapshot().hidden == []
+    assert len(running.render().find(role="button", name="Two")) == 1
+    assert started == ["shelf-entry"]
+    assert ended == ["shelf-entry"]
+
+
+def test_a_drop_target_receives_a_tab_dragged_out_of_the_workspace():
+    state = tabs_state(1, 2)
+    panels = []
+    texts = []
+    running, center = workspace_with_neighbors(
+        state, tray={"on_drop": texts.append, "on_dock_panel_drop": panels.append}
+    )
+    tray = center(name="Tray")
+    drag_to(running, center(role="button", name="Two"), tray)
+    release(running, tray)
+    assert panels == [2]
+    assert texts == []
+
+    # A text drag in the same scope still reaches the text callback.
+    drag_to(running, center(name="Shelf"), tray)
+    release(running, tray)
+    assert texts == ["shelf-entry"]
+    assert panels == [2]
+
+
+def test_a_drop_target_without_a_dock_panel_callback_refuses_a_dragged_tab():
+    state = tabs_state(1, 2)
+    texts = []
+    hovers = []
+    running, center = workspace_with_neighbors(
+        state, tray={"on_drop": texts.append, "on_hover_change": hovers.append}
+    )
+    tray = center(name="Tray")
+    drag_to(running, center(role="button", name="Two"), tray)
+    release(running, tray)
+    assert texts == []
+    assert hovers == []
+
+
+def test_a_drop_target_reports_a_drag_that_rests_on_it():
+    state = tabs_state(1, 2)
+    dwells = []
+    texts = []
+    running, center = workspace_with_neighbors(
+        state,
+        tray={
+            "dwell_seconds": 0.4,
+            "on_dwell": lambda: dwells.append(True),
+            "on_drop": texts.append,
+        },
+    )
+    tray = center(name="Tray")
+    drag_to(running, center(name="Shelf"), tray)
+    running.advance_time(0.2)
+    assert dwells == []
+    running.advance_time(0.3)
+    assert dwells == [True]
+    running.advance_time(2)
+    assert dwells == [True]
+
+    # The drag goes on: the target still takes the drop.
+    release(running, tray)
+    assert texts == ["shelf-entry"]
+    with pytest.raises(ValueError):
+        sui.drop_target(sui.DragScope(), sui.label("Bad"), dwell_seconds=-1)
 
 
 def test_retain_panels_prunes_a_saved_layout():

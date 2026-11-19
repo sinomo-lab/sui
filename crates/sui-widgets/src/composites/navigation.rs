@@ -881,6 +881,37 @@ pub struct BrowserTabBar {
     /// A tab that left since the last measure: its index, label, and width.
     pending_close: Option<(usize, String, f32)>,
     pub(super) closing: Option<ClosingTab>,
+    drag_drop: BrowserTabDragDrop,
+}
+
+/// How far a press on a tab travels before it drags the tab.
+const BROWSER_TAB_DRAG_THRESHOLD: f32 = 5.0;
+
+type BrowserTabDragPayload = Box<dyn Fn(usize) -> Option<sui_core::DragPayload>>;
+type BrowserTabDragStart = Box<dyn FnMut(&mut EventCtx, usize)>;
+type BrowserTabDragCallback = Box<dyn FnMut(&mut EventCtx, usize, &sui_core::DragEvent)>;
+type BrowserTabDropAccept = Box<dyn Fn(usize, &sui_core::DragEvent) -> sui_core::DropEffect>;
+
+/// A browser tab bar's part in drag and drop: tabs that can be dragged, and
+/// tabs that take what is dragged over them.
+#[derive(Default)]
+struct BrowserTabDragDrop {
+    scope: sui_core::DragDropScope,
+    payload: Option<BrowserTabDragPayload>,
+    on_start: Option<BrowserTabDragStart>,
+    on_end: Option<BrowserTabDragCallback>,
+    accept: Option<BrowserTabDropAccept>,
+    on_drop: Option<BrowserTabDragCallback>,
+    dwell: Option<(f64, BrowserTabDragCallback)>,
+    /// A press on a tab that may become a drag: the pointer, where it went
+    /// down, and the tab.
+    press: Option<(u64, Point, usize)>,
+    /// The drag this bar started, and the tab it carries.
+    source: Option<(sui_core::DragSessionId, usize)>,
+    /// The tab an accepted drag is over.
+    over: Option<usize>,
+    /// The timer for the drag resting on `over`, and that drag as last seen.
+    dwell_timer: Option<(sui_core::TimerToken, sui_core::DragEvent)>,
 }
 
 impl BrowserTabBar {
@@ -913,6 +944,7 @@ impl BrowserTabBar {
             on_close_with_ctx: None,
             pending_close: None,
             closing: None,
+            drag_drop: BrowserTabDragDrop::default(),
         }
     }
 
@@ -928,6 +960,192 @@ impl BrowserTabBar {
     {
         self.theme_reader = Some(Box::new(theme));
         self
+    }
+
+    /// The drag scope the tabs drag and receive drops in. See
+    /// [`Self::tab_drag`] and [`Self::tab_drop`]. The default is a scope of
+    /// the bar's own.
+    pub fn drag_scope(mut self, scope: sui_core::DragDropScope) -> Self {
+        self.drag_drop.scope = scope;
+        self
+    }
+
+    /// Lets tabs be dragged. `payload` returns what dragging tab `index`
+    /// carries, or `None` for a tab that stays put. A press that travels
+    /// starts a drag in [`Self::drag_scope`] instead of selecting the tab.
+    pub fn tab_drag<F>(mut self, payload: F) -> Self
+    where
+        F: Fn(usize) -> Option<sui_core::DragPayload> + 'static,
+    {
+        self.drag_drop.payload = Some(Box::new(payload));
+        self
+    }
+
+    /// Called when a tab starts being dragged, with its index.
+    pub fn on_tab_drag_start<F>(mut self, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, usize) + 'static,
+    {
+        self.drag_drop.on_start = Some(Box::new(callback));
+        self
+    }
+
+    /// Called when a tab's drag ends, with the index it had when the drag
+    /// began and the drag's last event, whose [`DragEvent::outcome`] says
+    /// whether it was dropped.
+    ///
+    /// [`DragEvent::outcome`]: sui_core::DragEvent::outcome
+    pub fn on_tab_drag_end<F>(mut self, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, usize, &sui_core::DragEvent) + 'static,
+    {
+        self.drag_drop.on_end = Some(Box::new(callback));
+        self
+    }
+
+    /// Lets tabs take drops from [`Self::drag_scope`]. `accept` returns the
+    /// effect tab `index` takes the drag with, or [`DropEffect::None`] to
+    /// refuse it; `on_drop` runs when the drag is released on a tab that
+    /// accepted it. The tab under an accepted drag shows as hovered.
+    ///
+    /// [`DropEffect::None`]: sui_core::DropEffect::None
+    pub fn tab_drop<A, F>(mut self, accept: A, on_drop: F) -> Self
+    where
+        A: Fn(usize, &sui_core::DragEvent) -> sui_core::DropEffect + 'static,
+        F: FnMut(&mut EventCtx, usize, &sui_core::DragEvent) + 'static,
+    {
+        self.drag_drop.accept = Some(Box::new(accept));
+        self.drag_drop.on_drop = Some(Box::new(on_drop));
+        self
+    }
+
+    /// Calls `callback` once a drag that [`Self::tab_drop`] accepts has
+    /// rested on one tab for `seconds`. Use it to bring the tab forward, so
+    /// the drag can carry on into what the tab shows. Moving to another tab
+    /// starts the wait again.
+    pub fn on_tab_drop_dwell<F>(mut self, seconds: f64, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, usize, &sui_core::DragEvent) + 'static,
+    {
+        self.drag_drop.dwell = Some((seconds.max(0.0), Box::new(callback)));
+        self
+    }
+
+    fn clear_drag_over(&mut self, ctx: &mut EventCtx) {
+        if let Some((timer, _)) = self.drag_drop.dwell_timer.take() {
+            ctx.cancel_timer(timer);
+        }
+        if self.drag_drop.over.take().is_some() {
+            self.set_hovered(None, ctx);
+        }
+    }
+
+    /// Follow a drag in the bar's scope. Returns whether the event was one.
+    fn tab_drag_event(&mut self, ctx: &mut EventCtx, drag: &sui_core::DragEvent) {
+        use sui_core::DragEventKind;
+
+        if drag.scope_id != self.drag_drop.scope.id() {
+            return;
+        }
+        if drag.kind == DragEventKind::End {
+            if let Some((session, index)) = self.drag_drop.source
+                && session == drag.session_id
+            {
+                self.drag_drop.scope.finish_drag(session);
+                self.drag_drop.source = None;
+                if let Some(callback) = &mut self.drag_drop.on_end {
+                    callback(ctx, index, drag);
+                }
+            }
+            self.clear_drag_over(ctx);
+            return;
+        }
+        let index = match self.hit_at(ctx.bounds(), drag.position) {
+            Some(BrowserTabHit::Tab(index) | BrowserTabHit::Close(index)) => Some(index),
+            None => None,
+        };
+        match drag.kind {
+            DragEventKind::Enter | DragEventKind::Over => {
+                if drag.kind == DragEventKind::Over
+                    && ctx.phase() == sui_runtime::EventPhase::Capture
+                {
+                    return;
+                }
+                let accepted = index.and_then(|index| {
+                    let effect = self.drag_drop.accept.as_ref()?(index, drag);
+                    effect.is_some().then_some((index, effect))
+                });
+                let Some((index, effect)) = accepted else {
+                    self.clear_drag_over(ctx);
+                    return;
+                };
+                ctx.accept_drop(effect);
+                if self.drag_drop.over == Some(index) {
+                    if let Some((_, last)) = &mut self.drag_drop.dwell_timer {
+                        *last = drag.clone();
+                    }
+                    return;
+                }
+                self.clear_drag_over(ctx);
+                self.drag_drop.over = Some(index);
+                self.set_hovered(Some(BrowserTabHit::Tab(index)), ctx);
+                if let Some((seconds, _)) = &self.drag_drop.dwell {
+                    let timer = ctx.schedule_timer_after(*seconds);
+                    self.drag_drop.dwell_timer = Some((timer, drag.clone()));
+                }
+            }
+            DragEventKind::Leave => self.clear_drag_over(ctx),
+            DragEventKind::Drop if drag.target == Some(ctx.widget_id()) => {
+                self.clear_drag_over(ctx);
+                if let Some(index) = index
+                    && let Some(callback) = &mut self.drag_drop.on_drop
+                {
+                    callback(ctx, index, drag);
+                }
+                ctx.set_handled();
+            }
+            _ => {}
+        }
+    }
+
+    /// Start dragging the tab a press went down on, if it has a payload.
+    fn begin_tab_drag(&mut self, ctx: &mut EventCtx, pointer_id: u64, start: Point, index: usize) {
+        let Some(payload) = self
+            .drag_drop
+            .payload
+            .as_ref()
+            .and_then(|payload| payload(index))
+        else {
+            return;
+        };
+        let label = self.tabs.get(index).cloned();
+        let scope_id = self.drag_drop.scope.id();
+        let session = ctx.begin_drag(
+            scope_id,
+            pointer_id,
+            start,
+            payload.clone(),
+            sui_core::DropEffect::Move,
+            label.clone(),
+        );
+        self.drag_drop.scope.set_active_drag(sui_core::DragPreview {
+            session_id: session,
+            scope_id,
+            pointer_id,
+            source: ctx.widget_id(),
+            position: start,
+            start_position: start,
+            payload,
+            allowed_effect: sui_core::DropEffect::Move,
+            allowed_effects: sui_core::DropEffect::Move.into(),
+            preview_label: label.map(Arc::from),
+        });
+        self.drag_drop.source = Some((session, index));
+        // The press is now a drag: releasing it selects nothing.
+        self.set_pressed(None, ctx);
+        if let Some(callback) = &mut self.drag_drop.on_start {
+            callback(ctx, index);
+        }
     }
 
     pub fn tabs<I, S>(mut self, labels: I) -> Self
@@ -958,14 +1176,6 @@ impl BrowserTabBar {
     pub fn text_overflow(mut self, text_overflow: TextOverflow) -> Self {
         self.text_overflow = text_overflow;
         self
-    }
-
-    /// Where tab `index` sits when the bar is arranged in `bounds`, or `None`
-    /// for a tab that is out of range, not measured yet, or cut off entirely.
-    /// A widget that follows a pointer the bar does not receive, such as a
-    /// drag captured elsewhere, uses it to tell which tab the pointer is over.
-    pub fn tab_bounds(&self, bounds: Rect, index: usize) -> Option<Rect> {
-        self.tab_rect(bounds, index)
     }
 
     /// Selected tab's measured bounds in content coordinates, for a containing viewport.
@@ -1347,7 +1557,53 @@ impl Widget for BrowserTabBar {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.refresh_tabs();
         match event {
+            Event::Drag(drag) => self.tab_drag_event(ctx, drag),
+            Event::Wake(sui_core::WakeEvent::Timer { token, .. })
+                if self
+                    .drag_drop
+                    .dwell_timer
+                    .as_ref()
+                    .is_some_and(|(timer, _)| timer == token) =>
+            {
+                if let Some((_, drag)) = self.drag_drop.dwell_timer.take()
+                    && let Some(index) = self.drag_drop.over
+                    && let Some((_, callback)) = &mut self.drag_drop.dwell
+                {
+                    callback(ctx, index, &drag);
+                }
+            }
+            Event::Pointer(pointer)
+                if pointer.kind == PointerEventKind::Move
+                    && self
+                        .drag_drop
+                        .source
+                        .is_some_and(|_| self.drag_drop.press.is_none()) =>
+            {
+                // The runtime routes the drag; previews follow the scope.
+                if let Some((session, _)) = self.drag_drop.source {
+                    self.drag_drop
+                        .scope
+                        .update_drag_position(session, pointer.position);
+                }
+                ctx.request_paint();
+                ctx.set_handled();
+            }
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Move => {
+                if let Some((pointer_id, start, index)) = self.drag_drop.press
+                    && pointer_id == pointer.pointer_id
+                {
+                    let travel = pointer.position - start;
+                    if (travel.x * travel.x) + (travel.y * travel.y)
+                        >= BROWSER_TAB_DRAG_THRESHOLD * BROWSER_TAB_DRAG_THRESHOLD
+                    {
+                        self.drag_drop.press = None;
+                        self.begin_tab_drag(ctx, pointer_id, start, index);
+                        if self.drag_drop.source.is_some() {
+                            ctx.set_handled();
+                            return;
+                        }
+                    }
+                }
                 self.set_hovered(self.hit_at(ctx.bounds(), pointer.position), ctx);
             }
             Event::Pointer(_pointer) if matches!(_pointer.kind, PointerEventKind::Leave) => {
@@ -1360,6 +1616,12 @@ impl Widget for BrowserTabBar {
                 let hovered = self.hit_at(ctx.bounds(), pointer.position);
                 self.set_hovered(hovered, ctx);
                 self.set_pressed(hovered, ctx);
+                self.drag_drop.press = match hovered {
+                    Some(BrowserTabHit::Tab(index)) if self.drag_drop.payload.is_some() => {
+                        Some((pointer.pointer_id, pointer.position, index))
+                    }
+                    _ => None,
+                };
                 ctx.request_focus();
                 ctx.request_pointer_capture(pointer.pointer_id);
                 ctx.set_handled();
@@ -1368,6 +1630,7 @@ impl Widget for BrowserTabBar {
                 if pointer.kind == PointerEventKind::Up
                     && pointer.button == Some(PointerButton::Primary) =>
             {
+                self.drag_drop.press = None;
                 let hovered = self.hit_at(ctx.bounds(), pointer.position);
                 if let Some(hit) = self
                     .pressed
@@ -1386,6 +1649,7 @@ impl Widget for BrowserTabBar {
                 ctx.set_handled();
             }
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Cancel => {
+                self.drag_drop.press = None;
                 if self.pressed.is_some() {
                     self.set_pressed(None, ctx);
                     self.set_hovered(None, ctx);

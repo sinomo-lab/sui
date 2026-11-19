@@ -1174,34 +1174,6 @@ impl JsDockState {
             .inner
             .is_registered(parse_u64_string(&panel, "dock panel id")?))
     }
-
-    #[wasm_bindgen(js_name = tabDrag)]
-    pub fn tab_drag(&self) -> JsValue {
-        self.inner
-            .tab_drag()
-            .map_or(JsValue::NULL, |inner| JsDockTabDrag { inner }.into())
-    }
-}
-
-#[wasm_bindgen(js_name = DockTabDrag)]
-#[derive(Debug, Clone)]
-pub struct JsDockTabDrag {
-    pub(crate) inner: BindingDockTabDrag,
-}
-
-js_class!(JsDockTabDrag => "DockTabDrag");
-
-#[wasm_bindgen(js_class = DockTabDrag)]
-impl JsDockTabDrag {
-    #[wasm_bindgen(getter = panel)]
-    pub fn panel(&self) -> String {
-        self.inner.panel.to_string()
-    }
-
-    #[wasm_bindgen(getter = position)]
-    pub fn position(&self) -> JsPoint {
-        self.inner.position.into()
-    }
 }
 
 #[wasm_bindgen(js_name = DockPanelSpec)]
@@ -3483,6 +3455,7 @@ pub fn js_drag_drop_host(
 }
 
 #[wasm_bindgen(js_name = Draggable)]
+#[allow(clippy::too_many_arguments)]
 pub fn js_draggable(
     scope: &JsDragScope,
     child: &JsWidget,
@@ -3492,7 +3465,11 @@ pub fn js_draggable(
     threshold: Option<f64>,
     on_start: Option<Function>,
     on_end: Option<Function>,
+    dock_panel: Option<String>,
 ) -> Result<JsWidget> {
+    let dock_panel = dock_panel
+        .map(|panel| parse_u64_string(&panel, "dock panel id"))
+        .transpose()?;
     BindingWidget::draggable(
         scope.inner.clone(),
         child.binding_widget()?,
@@ -3502,18 +3479,23 @@ pub fn js_draggable(
         threshold.unwrap_or(4.0) as f32,
         js_string_action(on_start),
         js_string_action(on_end),
+        dock_panel,
     )
     .map(JsWidget::from_binding)
     .map_err(invalid_arg)
 }
 
 #[wasm_bindgen(js_name = DropTarget)]
+#[allow(clippy::too_many_arguments)]
 pub fn js_drop_target(
     scope: &JsDragScope,
     child: &JsWidget,
     effect: Option<String>,
     on_drop: Option<Function>,
     on_hover_change: Option<Function>,
+    on_dock_panel_drop: Option<Function>,
+    dwell_seconds: Option<f64>,
+    on_dwell: Option<Function>,
 ) -> Result<JsWidget> {
     let hover = js_bool_action(on_hover_change);
     BindingWidget::drop_target(
@@ -3522,6 +3504,9 @@ pub fn js_drop_target(
         effect.as_deref().unwrap_or("copy"),
         js_string_action(on_drop),
         hover,
+        js_id_action(on_dock_panel_drop),
+        dwell_seconds.unwrap_or(0.5),
+        js_action(on_dwell),
     )
     .map(JsWidget::from_binding)
     .map_err(invalid_arg)
@@ -4611,7 +4596,9 @@ pub fn js_dock_workspace(
     panel_builder: Option<Function>,
     on_close_request: Option<Function>,
     lone_tab_header: Option<bool>,
+    drag_scope: Option<ClassArg<JsDragScope>>,
 ) -> Result<JsWidget> {
+    let drag_scope = drag_scope.map(|value| value.value()).transpose()?;
     let panel_builder = panel_builder.map(|build| {
         let build = Local(build);
         BindingDockPanelBuilder::new(move |panel| {
@@ -4640,6 +4627,7 @@ pub fn js_dock_workspace(
         panel_builder,
         on_close_request,
         lone_tab_header.unwrap_or(true),
+        drag_scope.as_ref().map(|scope| scope.inner.clone()),
     )
     .map(JsWidget::from_binding)
     .map_err(invalid_arg)

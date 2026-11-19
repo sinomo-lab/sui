@@ -204,9 +204,14 @@ synchronously, so return `"keep"` before asking about unsaved changes and
 call `removePanel` once the answer is in. `DockLayout.retainPanels(ids)`
 prunes a saved layout to the panels that still exist. The `loneTabHeader:
 false` option of `dockWorkspace` draws no tab header while the workspace
-shows exactly one docked panel and no floating group. `DockState.tabDrag()`
-returns `null`, or while a tab is dragged a `DockTabDrag` with the `panel` id
-and the pointer `position` in window coordinates.
+shows exactly one docked panel and no floating group. Dragging a tab is an
+ordinary drag that carries the panel, in the `DragScope` given as the
+`dragScope` option of `dockWorkspace`. Widgets sharing that scope exchange
+panels with the workspace: `draggable(scope, child, payload, { dockPanel: id
+})` drags a panel in, for example a hidden one from a list, and the workspace
+docks it where it is dropped; `dropTarget(scope, child, { onDockPanelDrop })`
+receives the id of a tab dragged out. Without `dragScope`, the workspace
+keeps its tab drags to itself.
 Responsive composition includes idiomatic `grid(...)`, `aspectRatio(...)`,
 `safeArea(...)`, and `layoutTransition(...)` factories without exposing Rust
 track or animation implementation types.
@@ -231,7 +236,13 @@ show the direction with `model.setSort(columnKey, "ascending")`.
 `CanvasViewport`, `CanvasStroke`, and `CanvasShape` are value descriptors used
 by retained `canvas(...)` and `canvasRuler(...)` factories.
 Portable `DragScope`, `dragDropHost(...)`, `draggable(...)`, and
-`dropTarget(...)` use text payloads and JavaScript callbacks, including
+`dropTarget(...)` use text payloads and JavaScript callbacks. A draggable
+given `dockPanel` carries that dock panel instead of its text, while `onStart`
+and `onEnd` still receive the text. `onDrop` receives the text of every other
+payload; a dragged dock panel goes to `onDockPanelDrop(panel)` and is refused
+by a target without that callback. `onDwell` runs once per visit after an
+accepted drag has rested on the target for `dwellSeconds` (0.5 by default),
+without ending the drag. The drag-and-drop widgets also cover
 external file hover/drop delivery.
 `FloatingWorkspaceState`, `FloatingView`, and `floatingWorkspace(...)` expose
 stable same-window editor panes with move, resize, visibility, z-order, and

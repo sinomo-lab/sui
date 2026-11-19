@@ -3082,6 +3082,7 @@ fn binding_dock_workspace_preserves_portable_state_and_panels() {
         None,
         None,
         true,
+        None,
     )
     .unwrap();
     let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
@@ -3124,6 +3125,7 @@ fn binding_dock_workspace_adds_updates_and_closes_panels_at_runtime() {
         Some(builder),
         Some(close_handler),
         true,
+        None,
     )
     .unwrap();
     let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
@@ -3210,6 +3212,7 @@ fn binding_dock_workspace_can_hide_the_header_of_a_lone_panel() {
         None,
         None,
         false,
+        None,
     )
     .unwrap();
     let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
@@ -3239,14 +3242,27 @@ fn binding_dock_workspace_can_hide_the_header_of_a_lone_panel() {
     );
 }
 
-#[test]
-fn binding_dock_state_reports_the_tab_drag_in_progress() {
-    let state = BindingDockState::new(BindingDockLayout::new(
-        BindingDockNode::tabs([1, 2], Some(1)).unwrap(),
-        [],
-        [],
-    ))
-    .unwrap();
+/// What the widgets beside a dock workspace reported.
+#[derive(Default)]
+struct DockNeighborLog {
+    started: Vec<String>,
+    ended: Vec<String>,
+    text_drops: Vec<String>,
+    panel_drops: Vec<u64>,
+    hovers: Vec<bool>,
+    dwells: usize,
+}
+
+/// A dock workspace beside a "Shelf" that offers the hidden panel 2 and a
+/// "Tray" drop target, all in one drag scope. The tray takes dock panels
+/// only when `tray_takes_panels`.
+fn dock_workspace_with_neighbors(
+    state: &BindingDockState,
+    shelf_panel: Option<u64>,
+    tray_takes_panels: bool,
+) -> (BindingRuntime, Arc<Mutex<DockNeighborLog>>) {
+    let log = Arc::new(Mutex::new(DockNeighborLog::default()));
+    let scope = BindingDragScope::new();
     let workspace = BindingWidget::dock_workspace(
         state.clone(),
         [
@@ -3257,42 +3273,260 @@ fn binding_dock_state_reports_the_tab_drag_in_progress() {
         None,
         None,
         true,
+        Some(scope.clone()),
     )
     .unwrap();
-    let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
-    let mut runtime = app.start().unwrap();
-    let snapshot = runtime.render_window_at(0).unwrap();
-    let tab = snapshot
-        .get_one(Some("button"), Some("Files"), None)
-        .unwrap();
-    assert_eq!(state.tab_drag(), None);
+    let tile = |name: &str| {
+        BindingWidget::sized_box(Some(BindingWidget::label(name)), Some(120.0), Some(120.0))
+    };
+    let shelf = BindingWidget::draggable(
+        scope.clone(),
+        tile("Shelf"),
+        "search-entry",
+        "move",
+        None,
+        4.0,
+        Some(BindingStringAction::new({
+            let log = Arc::clone(&log);
+            move |payload| {
+                log.lock().unwrap().started.push(payload);
+                Ok(())
+            }
+        })),
+        Some(BindingStringAction::new({
+            let log = Arc::clone(&log);
+            move |payload| {
+                log.lock().unwrap().ended.push(payload);
+                Ok(())
+            }
+        })),
+        shelf_panel,
+    )
+    .unwrap();
+    let tray = BindingWidget::drop_target(
+        scope,
+        tile("Tray"),
+        "move",
+        Some(BindingStringAction::new({
+            let log = Arc::clone(&log);
+            move |payload| {
+                log.lock().unwrap().text_drops.push(payload);
+                Ok(())
+            }
+        })),
+        Some(BindingBoolAction::new({
+            let log = Arc::clone(&log);
+            move |hovered| {
+                log.lock().unwrap().hovers.push(hovered);
+                Ok(())
+            }
+        })),
+        tray_takes_panels.then(|| {
+            BindingIdAction::new({
+                let log = Arc::clone(&log);
+                move |panel| {
+                    log.lock().unwrap().panel_drops.push(panel);
+                    Ok(())
+                }
+            })
+        }),
+        0.4,
+        Some(BindingAction::new({
+            let log = Arc::clone(&log);
+            move || {
+                log.lock().unwrap().dwells += 1;
+                Ok(())
+            }
+        })),
+    )
+    .unwrap();
+    let root = BindingWidget::row(
+        [
+            BindingWidget::column([shelf, tray], 0.0),
+            BindingWidget::sized_box(Some(workspace), Some(700.0), Some(500.0)),
+        ],
+        0.0,
+    );
+    let app = BindingApp::new().with_window(
+        BindingWindow::new("Docking", root).with_initial_size(Size::new(900.0, 600.0)),
+    );
+    (app.start().unwrap(), log)
+}
 
-    let mut down = BindingPointerEvent::new(BindingPointerEventKind::Down, tab.center());
+fn binding_node_center(runtime: &mut BindingRuntime, role: Option<&str>, name: &str) -> Point {
+    runtime
+        .render_window_at(0)
+        .unwrap()
+        .get_one(role, Some(name), None)
+        .unwrap()
+        .center()
+}
+
+fn binding_press(runtime: &mut BindingRuntime, position: Point) {
+    let mut down = BindingPointerEvent::new(BindingPointerEventKind::Down, position);
     down.button = Some(BindingPointerButton::Primary);
     down.buttons = 1;
     runtime
         .handle_event_at(0, BindingEvent::Pointer(down))
         .unwrap();
-    let held = Point::new(tab.center().x + 120.0, tab.center().y + 90.0);
-    let mut drag = BindingPointerEvent::new(BindingPointerEventKind::Move, held);
-    drag.buttons = 1;
-    runtime
-        .handle_event_at(0, BindingEvent::Pointer(drag))
-        .unwrap();
-    assert_eq!(
-        state.tab_drag(),
-        Some(BindingDockTabDrag {
-            panel: 1,
-            position: held,
-        })
-    );
+}
 
-    let mut up = BindingPointerEvent::new(BindingPointerEventKind::Up, held);
+/// Moves the held pointer to `position`, twice: the first move may be the
+/// one that starts the drag.
+fn binding_drag_to(runtime: &mut BindingRuntime, position: Point) {
+    for _ in 0..2 {
+        let mut drag = BindingPointerEvent::new(BindingPointerEventKind::Move, position);
+        drag.buttons = 1;
+        runtime
+            .handle_event_at(0, BindingEvent::Pointer(drag))
+            .unwrap();
+    }
+}
+
+fn binding_release(runtime: &mut BindingRuntime, position: Point) {
+    let mut up = BindingPointerEvent::new(BindingPointerEventKind::Up, position);
     up.button = Some(BindingPointerButton::Primary);
     runtime
         .handle_event_at(0, BindingEvent::Pointer(up))
         .unwrap();
-    assert_eq!(state.tab_drag(), None);
+}
+
+fn hidden_search_state() -> BindingDockState {
+    BindingDockState::new(BindingDockLayout::new(
+        BindingDockNode::tabs([1], None).unwrap(),
+        [],
+        [2],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn binding_draggable_carrying_a_dock_panel_docks_it_in_the_workspace() {
+    let state = hidden_search_state();
+    let (mut runtime, log) = dock_workspace_with_neighbors(&state, Some(2), true);
+    let shelf = binding_node_center(&mut runtime, None, "Shelf");
+    let panel = binding_node_center(&mut runtime, None, "Files panel");
+    assert_eq!(state.snapshot().hidden, vec![2]);
+
+    binding_press(&mut runtime, shelf);
+    binding_drag_to(&mut runtime, Point::new(shelf.x + 20.0, shelf.y + 10.0));
+    binding_drag_to(&mut runtime, panel);
+    binding_release(&mut runtime, panel);
+
+    assert!(
+        state.snapshot().hidden.is_empty(),
+        "the workspace docks the dragged panel"
+    );
+    let snapshot = runtime.render_window_at(0).unwrap();
+    assert!(
+        snapshot
+            .get_one(Some("button"), Some("Search"), None)
+            .is_ok()
+    );
+    let log = log.lock().unwrap();
+    assert_eq!(log.started, vec!["search-entry".to_owned()]);
+    assert_eq!(log.ended, vec!["search-entry".to_owned()]);
+    assert!(log.text_drops.is_empty());
+    assert!(log.panel_drops.is_empty());
+}
+
+#[test]
+fn binding_drop_target_receives_a_tab_dragged_out_of_the_workspace() {
+    let state = BindingDockState::new(BindingDockLayout::new(
+        BindingDockNode::tabs([1, 2], Some(1)).unwrap(),
+        [],
+        [],
+    ))
+    .unwrap();
+    let (mut runtime, log) = dock_workspace_with_neighbors(&state, None, true);
+    let tab = binding_node_center(&mut runtime, Some("button"), "Search");
+    let tray = binding_node_center(&mut runtime, None, "Tray");
+
+    binding_press(&mut runtime, tab);
+    binding_drag_to(&mut runtime, Point::new(tab.x + 20.0, tab.y + 30.0));
+    binding_drag_to(&mut runtime, tray);
+    binding_release(&mut runtime, tray);
+    {
+        let log = log.lock().unwrap();
+        assert_eq!(log.panel_drops, vec![2]);
+        assert!(log.text_drops.is_empty(), "a panel is not a text drop");
+        assert_eq!(log.hovers, vec![true, false]);
+    }
+
+    // A text drag in the same scope still reaches the text callback.
+    let shelf = binding_node_center(&mut runtime, None, "Shelf");
+    binding_press(&mut runtime, shelf);
+    binding_drag_to(&mut runtime, Point::new(shelf.x + 20.0, shelf.y + 10.0));
+    binding_drag_to(&mut runtime, tray);
+    binding_release(&mut runtime, tray);
+    let log = log.lock().unwrap();
+    assert_eq!(log.text_drops, vec!["search-entry".to_owned()]);
+    assert_eq!(log.panel_drops, vec![2]);
+}
+
+#[test]
+fn binding_drop_target_without_a_dock_panel_callback_refuses_a_dragged_tab() {
+    let state = BindingDockState::new(BindingDockLayout::new(
+        BindingDockNode::tabs([1, 2], Some(1)).unwrap(),
+        [],
+        [],
+    ))
+    .unwrap();
+    let (mut runtime, log) = dock_workspace_with_neighbors(&state, None, false);
+    let tab = binding_node_center(&mut runtime, Some("button"), "Search");
+    let tray = binding_node_center(&mut runtime, None, "Tray");
+
+    binding_press(&mut runtime, tab);
+    binding_drag_to(&mut runtime, Point::new(tab.x + 20.0, tab.y + 30.0));
+    binding_drag_to(&mut runtime, tray);
+    runtime.advance_time(1.0).unwrap();
+    binding_release(&mut runtime, tray);
+
+    let log = log.lock().unwrap();
+    assert!(log.panel_drops.is_empty());
+    assert!(log.text_drops.is_empty());
+    assert!(log.hovers.is_empty(), "a refused drag is not a hover");
+    assert_eq!(log.dwells, 0);
+}
+
+#[test]
+fn binding_drop_target_reports_a_drag_that_rests_on_it() {
+    let state = hidden_search_state();
+    let (mut runtime, log) = dock_workspace_with_neighbors(&state, None, true);
+    let shelf = binding_node_center(&mut runtime, None, "Shelf");
+    let tray = binding_node_center(&mut runtime, None, "Tray");
+
+    binding_press(&mut runtime, shelf);
+    binding_drag_to(&mut runtime, Point::new(shelf.x + 20.0, shelf.y + 10.0));
+    binding_drag_to(&mut runtime, tray);
+    runtime.advance_time(0.2).unwrap();
+    assert_eq!(log.lock().unwrap().dwells, 0, "passing over is not resting");
+    runtime.advance_time(0.3).unwrap();
+    assert_eq!(log.lock().unwrap().dwells, 1);
+    runtime.advance_time(2.0).unwrap();
+    assert_eq!(log.lock().unwrap().dwells, 1, "once per visit");
+
+    // The drag goes on: the target still takes the drop.
+    binding_release(&mut runtime, tray);
+    assert_eq!(
+        log.lock().unwrap().text_drops,
+        vec!["search-entry".to_owned()]
+    );
+
+    let scope = BindingDragScope::new();
+    assert!(
+        BindingWidget::drop_target(
+            scope,
+            BindingWidget::label("Tray"),
+            "move",
+            None,
+            None,
+            None,
+            f64::NAN,
+            None,
+        )
+        .is_err()
+    );
 }
 
 #[test]
