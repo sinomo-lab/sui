@@ -202,7 +202,11 @@ DockPlacement.beside(...))` registers a panel whose widget the workspace's
 returns `"hide"` (the default), `"remove"`, or `"keep"`; it runs
 synchronously, so return `"keep"` before asking about unsaved changes and
 call `removePanel` once the answer is in. `DockLayout.retainPanels(ids)`
-prunes a saved layout to the panels that still exist.
+prunes a saved layout to the panels that still exist. The `loneTabHeader:
+false` option of `dockWorkspace` draws no tab header while the workspace
+shows exactly one docked panel and no floating group. `DockState.tabDrag()`
+returns `null`, or while a tab is dragged a `DockTabDrag` with the `panel` id
+and the pointer `position` in window coordinates.
 Responsive composition includes idiomatic `grid(...)`, `aspectRatio(...)`,
 `safeArea(...)`, and `layoutTransition(...)` factories without exposing Rust
 track or animation implementation types.

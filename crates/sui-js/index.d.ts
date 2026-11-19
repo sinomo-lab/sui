@@ -2376,6 +2376,12 @@ export class DockState {
   removePanel(panel: string): boolean;
   updatePanel(panel: string, options: DockPanelOptions): void;
   isRegistered(panel: string): boolean;
+  tabDrag(): DockTabDrag | null;
+}
+
+export class DockTabDrag {
+  readonly panel: string;
+  readonly position: Point;
 }
 
 export class DockPanelSpec {
@@ -2389,6 +2395,7 @@ export interface DockWorkspaceOptions {
   name?: string;
   panelBuilder?: (panel: string) => Widget;
   onCloseRequest?: (panel: string) => "hide" | "remove" | "keep";
+  loneTabHeader?: boolean;
 }
 
 export function dockWorkspace(state: DockState, panels: DockPanelSpec[], options?: DockWorkspaceOptions): Widget;

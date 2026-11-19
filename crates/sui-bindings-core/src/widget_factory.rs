@@ -1771,13 +1771,15 @@ impl BindingWidget {
 
     /// `panel_builder` creates the widget of each panel added through
     /// [`BindingDockState::add_panel`]; `on_close_request` decides what a
-    /// tab's close button does.
+    /// tab's close button does. Without `lone_tab_header`, a workspace showing
+    /// exactly one docked panel and no floating group draws no tab header.
     pub fn dock_workspace(
         state: BindingDockState,
         panels: impl IntoIterator<Item = BindingDockPanel>,
         name: impl Into<String>,
         panel_builder: Option<BindingDockPanelBuilder>,
         on_close_request: Option<BindingDockCloseHandler>,
+        lone_tab_header: bool,
     ) -> Result<Self, String> {
         let panels = panels.into_iter().collect::<Vec<_>>();
         let mut ids = std::collections::BTreeSet::new();
@@ -1795,6 +1797,7 @@ impl BindingWidget {
             name: name.into(),
             panel_builder,
             on_close_request,
+            lone_tab_header,
             ui_handle: Arc::new(Mutex::new(None)),
         }))
     }

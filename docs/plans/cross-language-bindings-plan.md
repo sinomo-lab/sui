@@ -83,7 +83,8 @@ here so documentation coverage remains auditable:
   `CanvasShape`, `PixelCanvasState`, `PixelCanvasExport`, `DragScope`,
   `FloatingView`, `FloatingViewSnapshot`, and `FloatingWorkspaceState`, plus the
   `DockNode`, `DockFloatingGroup`, `DockLayout`, `DockState`,
-  `DockPanelSpec`, `DockPanelOptions`, and `DockPlacement` docking model.
+  `DockPanelSpec`, `DockPanelOptions`, `DockPlacement`, and `DockTabDrag`
+  docking model.
 - Basic controls: `Label`, `Button`, `Icon`, `IconButton`, `Link`, `Checkbox`,
   `Switch`, `RadioButton`, `RadioGroup`, `SegmentedControl`, `Slider`,
   `NumberInput`, `Select`, `ProgressBar`, `BusyIndicator`, `TextInput`,

@@ -28,8 +28,8 @@ use sui_bindings_core::{
     BindingConstraintCase, BindingCustomEvent, BindingDialogOptions, BindingDockCloseHandler,
     BindingDockFloatingGroup, BindingDockLayout, BindingDockNode, BindingDockPanel,
     BindingDockPanelBuilder, BindingDockPanelOptions, BindingDockPlacement, BindingDockState,
-    BindingDragScope, BindingEvent, BindingEventContext, BindingEventRouteTrace,
-    BindingFileDialogRequest, BindingFlexItemOptions, BindingFlexOptions,
+    BindingDockTabDrag, BindingDragScope, BindingEvent, BindingEventContext,
+    BindingEventRouteTrace, BindingFileDialogRequest, BindingFlexItemOptions, BindingFlexOptions,
     BindingFloatingStackWindow, BindingFloatingView, BindingFloatingViewSnapshot,
     BindingFloatingWorkspaceState, BindingFocusController, BindingFontHandle, BindingFrameTiming,
     BindingIdAction, BindingImageFit, BindingImageHandle, BindingImeEvent,
@@ -6958,6 +6958,7 @@ mod tests {
                     "Dock workspace",
                     None,
                     None,
+                    true,
                 )
                 .unwrap(),
                 BindingWidget::grid(

@@ -2938,9 +2938,12 @@ impl BindingWidget {
                 name,
                 panel_builder,
                 on_close_request,
+                lone_tab_header,
                 ui_handle,
             } => {
-                let mut workspace = DockWorkspace::new(state.inner.clone()).name(name.clone());
+                let mut workspace = DockWorkspace::new(state.inner.clone())
+                    .name(name.clone())
+                    .lone_tab_header(*lone_tab_header);
                 for panel in panels {
                     workspace = workspace.with_panel(
                         DockPanelId::new(panel.id),

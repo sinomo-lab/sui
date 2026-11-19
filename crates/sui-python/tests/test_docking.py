@@ -133,6 +133,47 @@ def test_a_failing_close_handler_keeps_the_panel_open(exceptions):
     assert state.is_registered(1)
 
 
+def test_a_lone_panel_can_go_without_its_tab_header():
+    state = sui.DockState(sui.DockLayout(sui.DockNode.tabs([1]), [], [2]))
+    panels = [
+        sui.DockPanelSpec(1, "One", sui.label("One panel")),
+        sui.DockPanelSpec(2, "Two", sui.label("Two panel")),
+    ]
+    running = start(sui.dock_workspace(state, panels, lone_tab_header=False))
+
+    snapshot = running.render()
+    assert len(snapshot.find(name="One panel")) == 1
+    assert snapshot.find(role="button", name="One") == []
+
+    # A second docked panel brings the headers back.
+    assert state.dock(2, 1, "right")
+    snapshot = running.render()
+    assert len(snapshot.find(role="button", name="One")) == 1
+    assert len(snapshot.find(role="button", name="Two")) == 1
+
+
+def test_the_tab_drag_in_progress_is_reported():
+    state = tabs_state(1, 2)
+    panels = [
+        sui.DockPanelSpec(1, "One", sui.label("One panel")),
+        sui.DockPanelSpec(2, "Two", sui.label("Two panel")),
+    ]
+    running = start(sui.dock_workspace(state, panels))
+    tab = running.render().get_one(role="button", name="One").center
+    assert state.tab_drag() is None
+
+    held = sui.Point(tab.x + 120, tab.y + 90)
+    running.handle_event(sui.Event.pointer("down", tab, button="primary", buttons=1))
+    running.handle_event(sui.Event.pointer("move", held, buttons=1))
+    drag = state.tab_drag()
+    assert drag is not None
+    assert drag.panel == 1
+    assert (drag.position.x, drag.position.y) == (held.x, held.y)
+
+    running.handle_event(sui.Event.pointer("up", held, button="primary"))
+    assert state.tab_drag() is None
+
+
 def test_retain_panels_prunes_a_saved_layout():
     saved = sui.DockLayout(
         sui.DockNode.split("horizontal", 0.3, sui.DockNode.tabs([1]), sui.DockNode.tabs([9])),

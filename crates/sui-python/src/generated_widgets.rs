@@ -1027,6 +1027,29 @@ impl PyDockState {
     pub fn is_registered(&self, panel: u64) -> bool {
         self.inner.is_registered(panel)
     }
+
+    pub fn tab_drag(&self) -> Option<PyDockTabDrag> {
+        self.inner.tab_drag().map(|inner| PyDockTabDrag { inner })
+    }
+}
+
+#[pyclass(name = "DockTabDrag", frozen, module = "sinomo_ui")]
+#[derive(Debug, Clone)]
+pub struct PyDockTabDrag {
+    inner: BindingDockTabDrag,
+}
+
+#[pymethods]
+impl PyDockTabDrag {
+    #[getter]
+    pub fn panel(&self) -> u64 {
+        self.inner.panel
+    }
+
+    #[getter]
+    pub fn position(&self) -> PyPoint {
+        self.inner.position.into()
+    }
 }
 
 #[pyclass(name = "DockPanelSpec", module = "sinomo_ui")]
@@ -3100,13 +3123,17 @@ pub fn py_floating_workspace(
 }
 
 #[pyfunction(name = "dock_workspace")]
-#[pyo3(signature = (state, panels, name="Dock workspace", panel_builder=None, on_close_request=None))]
+#[pyo3(signature = (
+    state, panels, name="Dock workspace", panel_builder=None, on_close_request=None,
+    lone_tab_header=true
+))]
 pub fn py_dock_workspace(
     state: PyRef<'_, PyDockState>,
     panels: &Bound<'_, PyAny>,
     name: &str,
     panel_builder: Option<Py<PyAny>>,
     on_close_request: Option<Py<PyAny>>,
+    lone_tab_header: bool,
 ) -> PyResult<PyWidget> {
     let panel_builder = panel_builder.map(|build| {
         BindingDockPanelBuilder::new(move |panel| {
@@ -3139,6 +3166,7 @@ pub fn py_dock_workspace(
         name,
         panel_builder,
         on_close_request,
+        lone_tab_header,
     )
     .map(PyWidget::from_binding)
     .map_err(PyValueError::new_err)
@@ -5184,6 +5212,7 @@ pub fn register_generated_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDockPanelOptions>()?;
     m.add_class::<PyDockPlacement>()?;
     m.add_class::<PyDockState>()?;
+    m.add_class::<PyDockTabDrag>()?;
     m.add_class::<PyDockPanelSpec>()?;
     m.add_function(wrap_pyfunction!(py_dock_workspace, m)?)?;
     m.add_function(wrap_pyfunction!(py_floating_stack, m)?)?;

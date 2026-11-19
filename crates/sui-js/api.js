@@ -336,7 +336,7 @@ export function createFactories(native, { action, guard }) {
       return native.FloatingWorkspace(state, views, options.name);
     },
     dockWorkspace(state, panels, options = {}) {
-      return native.DockWorkspace(state, panels, options.name, guard(options.panelBuilder), guard(options.onCloseRequest));
+      return native.DockWorkspace(state, panels, options.name, guard(options.panelBuilder), guard(options.onCloseRequest), options.loneTabHeader);
     },
     floatingStack(windows, options = {}) {
       return native.FloatingStack(windows, options.name);
@@ -378,6 +378,7 @@ export const EXPORTS = [
   "DockPanelSpec",
   "DockPlacement",
   "DockState",
+  "DockTabDrag",
   "DragScope",
   "Event",
   "EventContext",

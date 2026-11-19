@@ -17,6 +17,10 @@ Versioning, with the usual expectation that the API may change during the
 - `DOCK_BEGIN_TAB_DRAG` starts a tab drag from a widget outside the workspace,
   such as a list of panels that are not shown.
 - `DockWorkspaceState::observe_snapshot` reports each change of the layout.
+- The Python and JavaScript bindings take `lone_tab_header` / `loneTabHeader`
+  in `dock_workspace` / `dockWorkspace`, and `DockState.tab_drag()` /
+  `tabDrag()` returns the `DockTabDrag` in progress, with its `panel` id and
+  pointer `position`.
 
 ### Widgets
 

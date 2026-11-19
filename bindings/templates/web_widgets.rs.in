@@ -1174,6 +1174,34 @@ impl JsDockState {
             .inner
             .is_registered(parse_u64_string(&panel, "dock panel id")?))
     }
+
+    #[wasm_bindgen(js_name = tabDrag)]
+    pub fn tab_drag(&self) -> JsValue {
+        self.inner
+            .tab_drag()
+            .map_or(JsValue::NULL, |inner| JsDockTabDrag { inner }.into())
+    }
+}
+
+#[wasm_bindgen(js_name = DockTabDrag)]
+#[derive(Debug, Clone)]
+pub struct JsDockTabDrag {
+    pub(crate) inner: BindingDockTabDrag,
+}
+
+js_class!(JsDockTabDrag => "DockTabDrag");
+
+#[wasm_bindgen(js_class = DockTabDrag)]
+impl JsDockTabDrag {
+    #[wasm_bindgen(getter = panel)]
+    pub fn panel(&self) -> String {
+        self.inner.panel.to_string()
+    }
+
+    #[wasm_bindgen(getter = position)]
+    pub fn position(&self) -> JsPoint {
+        self.inner.position.into()
+    }
 }
 
 #[wasm_bindgen(js_name = DockPanelSpec)]
@@ -4582,6 +4610,7 @@ pub fn js_dock_workspace(
     name: Option<String>,
     panel_builder: Option<Function>,
     on_close_request: Option<Function>,
+    lone_tab_header: Option<bool>,
 ) -> Result<JsWidget> {
     let panel_builder = panel_builder.map(|build| {
         let build = Local(build);
@@ -4610,6 +4639,7 @@ pub fn js_dock_workspace(
         name.unwrap_or_else(|| "Dock workspace".to_owned()),
         panel_builder,
         on_close_request,
+        lone_tab_header.unwrap_or(true),
     )
     .map(JsWidget::from_binding)
     .map_err(invalid_arg)

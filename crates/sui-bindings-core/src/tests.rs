@@ -3081,6 +3081,7 @@ fn binding_dock_workspace_preserves_portable_state_and_panels() {
         "Editor workspace",
         None,
         None,
+        true,
     )
     .unwrap();
     let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
@@ -3122,6 +3123,7 @@ fn binding_dock_workspace_adds_updates_and_closes_panels_at_runtime() {
         "Editor workspace",
         Some(builder),
         Some(close_handler),
+        true,
     )
     .unwrap();
     let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
@@ -3188,6 +3190,109 @@ fn binding_dock_workspace_adds_updates_and_closes_panels_at_runtime() {
         pruned,
         BindingDockLayout::new(BindingDockNode::tabs([1], None).unwrap(), [], [])
     );
+}
+
+#[test]
+fn binding_dock_workspace_can_hide_the_header_of_a_lone_panel() {
+    let state = BindingDockState::new(BindingDockLayout::new(
+        BindingDockNode::tabs([1], None).unwrap(),
+        [],
+        [2],
+    ))
+    .unwrap();
+    let workspace = BindingWidget::dock_workspace(
+        state.clone(),
+        [
+            BindingDockPanel::new(1, "Files", BindingWidget::label("Files panel")).unwrap(),
+            BindingDockPanel::new(2, "Search", BindingWidget::label("Search panel")).unwrap(),
+        ],
+        "Editor workspace",
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
+    let mut runtime = app.start().unwrap();
+
+    let snapshot = runtime.render_window_at(0).unwrap();
+    assert!(snapshot.get_one(None, Some("Files panel"), None).is_ok());
+    assert!(
+        snapshot
+            .get_one(Some("button"), Some("Files"), None)
+            .is_err(),
+        "a lone panel shows no tab"
+    );
+
+    // A second docked panel brings the headers back.
+    assert!(state.dock(2, 1, "right").unwrap());
+    let snapshot = runtime.render_window_at(0).unwrap();
+    assert!(
+        snapshot
+            .get_one(Some("button"), Some("Files"), None)
+            .is_ok()
+    );
+    assert!(
+        snapshot
+            .get_one(Some("button"), Some("Search"), None)
+            .is_ok()
+    );
+}
+
+#[test]
+fn binding_dock_state_reports_the_tab_drag_in_progress() {
+    let state = BindingDockState::new(BindingDockLayout::new(
+        BindingDockNode::tabs([1, 2], Some(1)).unwrap(),
+        [],
+        [],
+    ))
+    .unwrap();
+    let workspace = BindingWidget::dock_workspace(
+        state.clone(),
+        [
+            BindingDockPanel::new(1, "Files", BindingWidget::label("Files panel")).unwrap(),
+            BindingDockPanel::new(2, "Search", BindingWidget::label("Search panel")).unwrap(),
+        ],
+        "Editor workspace",
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    let app = BindingApp::new().with_window(BindingWindow::new("Docking", workspace));
+    let mut runtime = app.start().unwrap();
+    let snapshot = runtime.render_window_at(0).unwrap();
+    let tab = snapshot
+        .get_one(Some("button"), Some("Files"), None)
+        .unwrap();
+    assert_eq!(state.tab_drag(), None);
+
+    let mut down = BindingPointerEvent::new(BindingPointerEventKind::Down, tab.center());
+    down.button = Some(BindingPointerButton::Primary);
+    down.buttons = 1;
+    runtime
+        .handle_event_at(0, BindingEvent::Pointer(down))
+        .unwrap();
+    let held = Point::new(tab.center().x + 120.0, tab.center().y + 90.0);
+    let mut drag = BindingPointerEvent::new(BindingPointerEventKind::Move, held);
+    drag.buttons = 1;
+    runtime
+        .handle_event_at(0, BindingEvent::Pointer(drag))
+        .unwrap();
+    assert_eq!(
+        state.tab_drag(),
+        Some(BindingDockTabDrag {
+            panel: 1,
+            position: held,
+        })
+    );
+
+    let mut up = BindingPointerEvent::new(BindingPointerEventKind::Up, held);
+    up.button = Some(BindingPointerButton::Primary);
+    runtime
+        .handle_event_at(0, BindingEvent::Pointer(up))
+        .unwrap();
+    assert_eq!(state.tab_drag(), None);
 }
 
 #[test]

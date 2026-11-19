@@ -1722,8 +1722,21 @@ descriptor DockState
     removePanel(panel: string): boolean;
     updatePanel(panel: string, options: DockPanelOptions): void;
     isRegistered(panel: string): boolean;
+    tabDrag(): DockTabDrag | null;
   endapi
   docs DockState
+end
+
+descriptor DockTabDrag
+  core_descriptor BindingDockTabDrag
+  python class
+  python_stub manual
+  js class
+  api class
+    readonly panel: string;
+    readonly position: Point;
+  endapi
+  docs DockTabDrag
 end
 
 descriptor DockPanelSpec
@@ -1745,7 +1758,7 @@ widget DockWorkspace
   core_constructor dock_workspace
   python function py_dock_workspace
   js function js_dock_workspace
-  api function DockWorkspace(state: DockState, panels: DockPanelSpec[], name?: string, panelBuilder?: (panel: id) => Widget, onCloseRequest?: (panel: id) => "hide" | "remove" | "keep"): Widget;
+  api function DockWorkspace(state: DockState, panels: DockPanelSpec[], name?: string, panelBuilder?: (panel: id) => Widget, onCloseRequest?: (panel: id) => "hide" | "remove" | "keep", loneTabHeader?: boolean): Widget;
   docs DockWorkspace
   compat
 end

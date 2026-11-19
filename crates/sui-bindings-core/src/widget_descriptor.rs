@@ -1460,6 +1460,7 @@ pub(crate) enum BindingWidgetKind {
         name: String,
         panel_builder: Option<BindingDockPanelBuilder>,
         on_close_request: Option<BindingDockCloseHandler>,
+        lone_tab_header: bool,
         /// The UI handle bound to this widget, used to bind the states of
         /// panels built after the workspace is mounted.
         ui_handle: Arc<Mutex<Option<BindingUiHandle>>>,

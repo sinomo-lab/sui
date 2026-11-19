@@ -120,6 +120,47 @@ test("a failing close handler keeps the panel open", async () => {
   assert.equal(state.isRegistered("1"), true);
 });
 
+test("a lone panel can go without its tab header", () => {
+  const state = new sui.DockState(new sui.DockLayout(sui.DockNode.tabs(["1"]), [], ["2"]));
+  const panels = [
+    new sui.DockPanelSpec("1", "One", sui.label("One panel")),
+    new sui.DockPanelSpec("2", "Two", sui.label("Two panel")),
+  ];
+  const running = start(sui.dockWorkspace(state, panels, { loneTabHeader: false }));
+
+  let snapshot = running.render();
+  assert.equal(snapshot.find({ name: "One panel" }).length, 1);
+  assert.equal(snapshot.find({ role: "button", name: "One" }).length, 0);
+
+  // A second docked panel brings the headers back.
+  assert.equal(state.dock("2", "1", "right"), true);
+  snapshot = running.render();
+  assert.equal(snapshot.find({ role: "button", name: "One" }).length, 1);
+  assert.equal(snapshot.find({ role: "button", name: "Two" }).length, 1);
+});
+
+test("the tab drag in progress is reported", () => {
+  const state = tabsState("1", "2");
+  const panels = [
+    new sui.DockPanelSpec("1", "One", sui.label("One panel")),
+    new sui.DockPanelSpec("2", "Two", sui.label("Two panel")),
+  ];
+  const running = start(sui.dockWorkspace(state, panels));
+  const tab = running.render().getOne({ role: "button", name: "One" }).center;
+  assert.equal(state.tabDrag(), null);
+
+  const held = new sui.Point(tab.x + 120, tab.y + 90);
+  running.handleEvent(sui.Event.pointer("down", tab, undefined, undefined, "primary", 1));
+  running.handleEvent(sui.Event.pointer("move", held, undefined, undefined, undefined, 1));
+  const drag = state.tabDrag();
+  assert.equal(drag.panel, "1");
+  assert.equal(drag.position.x, held.x);
+  assert.equal(drag.position.y, held.y);
+
+  running.handleEvent(sui.Event.pointer("up", held, undefined, undefined, "primary"));
+  assert.equal(state.tabDrag(), null);
+});
+
 test("retainPanels prunes a saved layout", () => {
   const saved = new sui.DockLayout(
     sui.DockNode.split("horizontal", 0.3, sui.DockNode.tabs(["1"]), sui.DockNode.tabs(["9"])),

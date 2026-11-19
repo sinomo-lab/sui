@@ -1136,6 +1136,30 @@ impl JsDockState {
             .inner
             .is_registered(parse_u64_string(&panel, "dock panel id")?))
     }
+
+    #[napi(js_name = "tabDrag")]
+    pub fn tab_drag(&self) -> Option<JsDockTabDrag> {
+        self.inner.tab_drag().map(|inner| JsDockTabDrag { inner })
+    }
+}
+
+#[napi(js_name = "DockTabDrag")]
+#[derive(Debug, Clone)]
+pub struct JsDockTabDrag {
+    inner: BindingDockTabDrag,
+}
+
+#[napi]
+impl JsDockTabDrag {
+    #[napi(getter)]
+    pub fn panel(&self) -> String {
+        self.inner.panel.to_string()
+    }
+
+    #[napi(getter)]
+    pub fn position(&self) -> JsPoint {
+        self.inner.position.into()
+    }
 }
 
 #[napi(js_name = "DockPanelSpec")]
@@ -5096,6 +5120,7 @@ pub fn js_dock_workspace(
     // result's class instance is not tied to it.
     panel_builder: Option<Function<'_, FnArgs<(String,)>, ClassInstance<'static, JsWidget>>>,
     on_close_request: Option<Function<'_, FnArgs<(String,)>, Option<String>>>,
+    lone_tab_header: Option<bool>,
 ) -> Result<JsWidget> {
     let panel_builder = panel_builder
         .map(|build| {
@@ -5130,6 +5155,7 @@ pub fn js_dock_workspace(
         name.unwrap_or_else(|| "Dock workspace".to_owned()),
         panel_builder,
         on_close_request,
+        lone_tab_header.unwrap_or(true),
     )
     .map(JsWidget::from_binding)
     .map_err(napi_invalid_arg)
