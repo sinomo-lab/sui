@@ -60,6 +60,7 @@ sui-debug = { workspace = true }
 sui-runtime = { workspace = true }
 sui-scene = { workspace = true }
 sui-text = { workspace = true }
+sui-tabler = { workspace = true }
 sui-render-wgpu = { workspace = true, optional = true }
 sui-nodes = { workspace = true, optional = true }
 web-time = { workspace = true }

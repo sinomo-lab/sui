@@ -28,6 +28,7 @@ auto-initialize = ["pyo3/auto-initialize"]
 pyo3 = { workspace = true, features = ["abi3-py310"] }
 sui = { workspace = true }
 sui-bindings-core = { workspace = true }
+sui-tabler = { workspace = true }
 
 [dev-dependencies]
 pyo3 = { workspace = true, features = ["auto-initialize"] }

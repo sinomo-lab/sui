@@ -105,6 +105,107 @@ pub fn icon_named(name: &str) -> Option<TablerIcon> {
     ALL_ICONS.iter().copied().find(|icon| icon.name() == name)
 }
 
+/// The Tabler icon that draws one of the toolkit's own icons, by the name
+/// the toolkit looks it up with (`IconGlyph::name` in the widgets crate).
+pub fn icon_for_toolkit_name(name: &str) -> Option<TablerIcon> {
+    Some(match name {
+        "add" => TablerIcon::Plus,
+        "remove" => TablerIcon::Minus,
+        "check" => TablerIcon::Check,
+        "chevron-down" => TablerIcon::ChevronDown,
+        "chevron-up" => TablerIcon::ChevronUp,
+        "chevron-left" => TablerIcon::ChevronLeft,
+        "chevron-right" => TablerIcon::ChevronRight,
+        "close" => TablerIcon::X,
+        "maximize" => TablerIcon::Maximize,
+        "restore" => TablerIcon::Copy,
+        "fit-view" => TablerIcon::ZoomScan,
+        "actual-size" => TablerIcon::Scan,
+        "more-horizontal" => TablerIcon::Dots,
+        "more-vertical" => TablerIcon::DotsVertical,
+        "search" => TablerIcon::Search,
+        "undo" => TablerIcon::ArrowBackUp,
+        "redo" => TablerIcon::ArrowForwardUp,
+        "brush" => TablerIcon::Brush,
+        "eraser" => TablerIcon::Eraser,
+        "paint-bucket" => TablerIcon::Bucket,
+        "hand" => TablerIcon::HandStop,
+        "lock" => TablerIcon::Lock,
+        "unlock" => TablerIcon::LockOpen,
+        "trash" => TablerIcon::Trash,
+        "download" => TablerIcon::Download,
+        "sparkles" => TablerIcon::Sparkles,
+        "chat" => TablerIcon::Message,
+        "history" => TablerIcon::History,
+        "folder" => TablerIcon::Folder,
+        "file" => TablerIcon::File,
+        "file-text" => TablerIcon::FileText,
+        "link" => TablerIcon::Link,
+        "send" => TablerIcon::Send,
+        "arrow-up" => TablerIcon::ArrowUp,
+        "stop" => TablerIcon::Square,
+        "attach" => TablerIcon::Paperclip,
+        "hourglass" => TablerIcon::Hourglass,
+        "alert" => TablerIcon::AlertTriangle,
+        "storage" => TablerIcon::DeviceSdCard,
+        "audio-lines" => TablerIcon::Waveform,
+        "mic" => TablerIcon::Microphone,
+        "mic-off" => TablerIcon::MicrophoneOff,
+        "camera" => TablerIcon::Camera,
+        "camera-off" => TablerIcon::CameraOff,
+        "video" => TablerIcon::Video,
+        "video-off" => TablerIcon::VideoOff,
+        "phone" => TablerIcon::Phone,
+        "phone-off" => TablerIcon::PhoneOff,
+        "monitor" => TablerIcon::DeviceDesktop,
+        "screen-share" => TablerIcon::ScreenShare,
+        "blocks" => TablerIcon::Blocks,
+        "palette" => TablerIcon::Palette,
+        "type" => TablerIcon::Typography,
+        "languages" => TablerIcon::Language,
+        "file-code" => TablerIcon::FileCode,
+        "newspaper" => TablerIcon::News,
+        "sun" => TablerIcon::Sun,
+        "layout-dashboard" => TablerIcon::LayoutDashboard,
+        "move" => TablerIcon::ArrowsMove,
+        "pen-tool" => TablerIcon::VectorBezier,
+        "workflow" => TablerIcon::Schema,
+        _ => return None,
+    })
+}
+
+/// Tabler as the icon set an application installs.
+///
+/// It answers the toolkit's names for its own icons and every Tabler icon's
+/// own name, such as `keyboard` or `brand-github`.
+///
+/// ```ignore
+/// let app = App::new().icon_set(sui_tabler::TablerIconSet);
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TablerIconSet;
+
+impl sui_runtime::IconSet for TablerIconSet {
+    fn paint(
+        &self,
+        name: &str,
+        ctx: &mut sui_runtime::PaintCtx,
+        bounds: sui_core::Rect,
+        color: sui_core::Color,
+    ) -> bool {
+        let Some(icon) = icon_for_toolkit_name(name).or_else(|| icon_named(name)) else {
+            return false;
+        };
+        icon.paint(ctx, bounds, color);
+        true
+    }
+}
+
+/// Install [`TablerIconSet`] as the icon set of this thread's applications.
+pub fn install() {
+    sui_runtime::install_icon_set(TablerIconSet);
+}
+
 pub fn register_icon(
     application: &mut sui_runtime::Application,
     icon: TablerIcon,

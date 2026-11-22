@@ -427,7 +427,33 @@ WGPU device.
 
 ## Icons and Accessibility
 
-SUI's built-in glyphs use bundled Tabler outline icons, painted as native
-paths. Use `Icon` for a decorative or labeled glyph and `IconButton` for an action. An icon-only action
+The toolkit ships no icon art. A widget names the icon it wants, and the icon
+set the application installed draws it:
+
+```rust
+let app = App::new().icon_set(sui_tabler::TablerIconSet);
+```
+
+`sinomo-ui-tabler` packs the Tabler outline icons as an icon set, painted as
+native paths. The Python, Node.js and web packages install it themselves. Any
+other set implements `IconSet`, which paints the icon of a given name into a
+rectangle in a given color and reports whether it has one. The set belongs to
+the thread it is installed on, so install it where the application is built,
+before the first frame; a test that inspects icons installs one too.
+
+`IconGlyph` is the vocabulary of names. Its named variants are the icons the
+toolkit's own widgets and common applications use, and `IconGlyph::name()`
+gives the name each is looked up by, such as `chevron-down`. An icon set
+answers whichever of those names it has an icon for.
+`IconGlyph::Named("keyboard")` asks for any other icon by the set's own name
+for it. A custom widget draws an icon with `PaintCtx::paint_icon`.
+
+Where no set is installed, or the set has no icon by a name, the icons widgets
+need for their own chrome are drawn as simple shapes: plus, minus, check,
+chevrons, close, search, the two overflow dots, the up arrow, and the
+maximize and stop squares. Every other icon draws nothing, and its slot keeps
+its size.
+
+Use `Icon` for a decorative or labeled glyph and `IconButton` for an action. An icon-only action
 must have a meaningful accessible label; its glyph name is not a substitute
 for the action name.

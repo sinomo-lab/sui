@@ -378,6 +378,7 @@ pub(crate) fn render_binding_widget(
     widget: BindingWidget,
     event: Option<&JsEvent>,
 ) -> Result<JsRenderSnapshot> {
+    sui_tabler::install();
     let app = BindingApp::new().with_window(BindingWindow::new("JavaScript widget", widget));
     if let Some(event) = event {
         let mut runtime = app.start().map_err(runtime_error)?;

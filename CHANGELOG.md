@@ -44,6 +44,24 @@ Versioning, with the usual expectation that the API may change during the
   view divider, is laid out once per frame however many pointer events arrive
   in between.
 
+### Icons
+
+- The widget library carries no icon art and no longer depends on
+  `sinomo-ui-tabler`. An application installs an icon set, and widgets draw
+  each `IconGlyph` from it by name:
+  `App::new().icon_set(sui_tabler::TablerIconSet)`, or
+  `sui_tabler::install()`. Without a set, widgets draw simple shapes for
+  their own chrome, such as chevrons, the check and the close cross, and
+  nothing for other icons. The set is per thread, so tests that inspect icons
+  install one.
+- `IconSet`, `install_icon_set`, `clear_icon_set`, `has_icon_set` and
+  `PaintCtx::paint_icon` are the icon set API. `IconGlyph::name()` is the name
+  a glyph is looked up by, and `IconGlyph::Named` asks for any icon of the
+  installed set by the set's own name.
+- `IconGlyph::tabler_icon()` is removed. `sui_tabler::icon_for_toolkit_name`
+  maps a glyph's name to its Tabler icon.
+- The Python, Node.js and web packages install Tabler themselves.
+
 ### Widgets
 
 - `ListItem::leading_painter` leads a row with an icon the caller draws, in

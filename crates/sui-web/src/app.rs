@@ -299,6 +299,8 @@ js_class!(JsApp => "App");
 impl JsApp {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
+        // The package ships Tabler as its icon set.
+        sui_tabler::install();
         Self {
             inner: Mutex::new(BindingApp::new()),
         }

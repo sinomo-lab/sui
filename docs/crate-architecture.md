@@ -68,6 +68,10 @@ The codebase is easiest to understand as three stacked layers plus tooling.
 - `sinomo-ui-python`
 - `sinomo-ui-js`
 
+### Icon sets
+
+- `sinomo-ui-tabler`
+
 ### Development and test tooling
 
 - `sinomo-ui-testing`
@@ -281,6 +285,11 @@ the demo previews (`hdr_theme_mode`), the live performance overlay
 13. Native file dialog handles and external file-drop normalization belong to
     `sinomo-ui-platform`; applications remain responsible for storage and
     import policy.
+14. Library crates carry no icon art and do not depend on an icon crate.
+    `sinomo-ui-runtime` defines the `IconSet` an application installs, and
+    widgets look icons up in it by name. Icon crates such as
+    `sinomo-ui-tabler` implement it; only applications, the demo, and the
+    language binding packages depend on one.
 
 ## Practical Ownership Guide
 

@@ -44,6 +44,7 @@ where
 {
     let theme = Rc::new(RefCell::new(DefaultTheme::default()));
     let child = build(mutable_theme_reader(Rc::clone(&theme)));
+    sui_tabler::install();
     let mut runtime = Application::new()
         .window(
             WindowBuilder::new()
@@ -69,6 +70,7 @@ pub(crate) fn render_widget_with_size<W>(title: &str, size: Size, child: W) -> R
 where
     W: Widget + 'static,
 {
+    sui_tabler::install();
     let mut runtime = Application::new()
         .window(
             WindowBuilder::new()

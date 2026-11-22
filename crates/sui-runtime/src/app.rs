@@ -274,6 +274,14 @@ impl Application {
         self
     }
 
+    /// Install the icon set widgets draw their icons from. See
+    /// [`IconSet`](crate::IconSet). Without one, widgets draw simple shapes
+    /// for their own chrome and nothing for other icons.
+    pub fn icon_set(self, set: impl crate::IconSet) -> Self {
+        crate::install_icon_set(set);
+        self
+    }
+
     /// Subscribe an application-scoped handler to a typed command.
     pub fn on_command<T, F>(mut self, key: CommandKey<T>, handler: F) -> Self
     where

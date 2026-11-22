@@ -43,13 +43,17 @@ use sui_runtime::{
     StackSurfaceOptions, Widget, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 use sui_scene::{LayerCompositionMode, LayerProperties, StrokeStyle};
-use sui_tabler::TablerIcon;
 use sui_text::{
     FontFeature, PersistentTextLayout, TextAlign, TextCursor, TextMeasurement, TextSelection,
     TextStyle,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+/// An icon, by what it means. The toolkit ships no icon art: the icon set
+/// the application installs draws each one (see [`sui_runtime::IconSet`]).
+/// For the few icons widgets need for their own chrome, such as a select's
+/// chevron or a tab's close cross, a simple shape is drawn where the set has
+/// none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconGlyph {
     Add,
@@ -116,73 +120,80 @@ pub enum IconGlyph {
     Move,
     PenTool,
     Workflow,
+    /// Any icon of the installed icon set, by the set's own name for it.
+    /// Nothing is drawn where no set is installed or the set has no icon by
+    /// that name.
+    Named(&'static str),
 }
 
 impl IconGlyph {
-    /// The bundled Tabler outline icon used to paint this semantic glyph.
-    pub const fn tabler_icon(self) -> TablerIcon {
+    /// The name this icon is looked up by in the installed icon set (see
+    /// [`sui_runtime::IconSet`]): the toolkit's own name for one of its
+    /// icons, or the name a [`Self::Named`] icon carries.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Add => TablerIcon::Plus,
-            Self::Remove => TablerIcon::Minus,
-            Self::Check => TablerIcon::Check,
-            Self::ChevronDown => TablerIcon::ChevronDown,
-            Self::ChevronUp => TablerIcon::ChevronUp,
-            Self::ChevronLeft => TablerIcon::ChevronLeft,
-            Self::ChevronRight => TablerIcon::ChevronRight,
-            Self::Close => TablerIcon::X,
-            Self::Maximize => TablerIcon::Maximize,
-            Self::Restore => TablerIcon::Copy,
-            Self::FitView => TablerIcon::ZoomScan,
-            Self::ActualSize => TablerIcon::Scan,
-            Self::MoreHorizontal => TablerIcon::Dots,
-            Self::MoreVertical => TablerIcon::DotsVertical,
-            Self::Search => TablerIcon::Search,
-            Self::Undo => TablerIcon::ArrowBackUp,
-            Self::Redo => TablerIcon::ArrowForwardUp,
-            Self::Brush => TablerIcon::Brush,
-            Self::Eraser => TablerIcon::Eraser,
-            Self::PaintBucket => TablerIcon::Bucket,
-            Self::Hand => TablerIcon::HandStop,
-            Self::Lock => TablerIcon::Lock,
-            Self::Unlock => TablerIcon::LockOpen,
-            Self::Trash => TablerIcon::Trash,
-            Self::Download => TablerIcon::Download,
-            Self::Sparkles => TablerIcon::Sparkles,
-            Self::Chat => TablerIcon::Message,
-            Self::History => TablerIcon::History,
-            Self::Folder => TablerIcon::Folder,
-            Self::File => TablerIcon::File,
-            Self::FileText => TablerIcon::FileText,
-            Self::Link => TablerIcon::Link,
-            Self::Send => TablerIcon::Send,
-            Self::ArrowUp => TablerIcon::ArrowUp,
-            Self::Stop => TablerIcon::Square,
-            Self::Attach => TablerIcon::Paperclip,
-            Self::Hourglass => TablerIcon::Hourglass,
-            Self::Alert => TablerIcon::AlertTriangle,
-            Self::Storage => TablerIcon::DeviceSdCard,
-            Self::AudioLines => TablerIcon::Waveform,
-            Self::Mic => TablerIcon::Microphone,
-            Self::MicOff => TablerIcon::MicrophoneOff,
-            Self::Camera => TablerIcon::Camera,
-            Self::CameraOff => TablerIcon::CameraOff,
-            Self::Video => TablerIcon::Video,
-            Self::VideoOff => TablerIcon::VideoOff,
-            Self::Phone => TablerIcon::Phone,
-            Self::PhoneOff => TablerIcon::PhoneOff,
-            Self::Monitor => TablerIcon::DeviceDesktop,
-            Self::ScreenShare => TablerIcon::ScreenShare,
-            Self::Blocks => TablerIcon::Blocks,
-            Self::Palette => TablerIcon::Palette,
-            Self::Type => TablerIcon::Typography,
-            Self::Languages => TablerIcon::Language,
-            Self::FileCode => TablerIcon::FileCode,
-            Self::Newspaper => TablerIcon::News,
-            Self::Sun => TablerIcon::Sun,
-            Self::LayoutDashboard => TablerIcon::LayoutDashboard,
-            Self::Move => TablerIcon::ArrowsMove,
-            Self::PenTool => TablerIcon::VectorBezier,
-            Self::Workflow => TablerIcon::Schema,
+            Self::Add => "add",
+            Self::Remove => "remove",
+            Self::Check => "check",
+            Self::ChevronDown => "chevron-down",
+            Self::ChevronUp => "chevron-up",
+            Self::ChevronLeft => "chevron-left",
+            Self::ChevronRight => "chevron-right",
+            Self::Close => "close",
+            Self::Maximize => "maximize",
+            Self::Restore => "restore",
+            Self::FitView => "fit-view",
+            Self::ActualSize => "actual-size",
+            Self::MoreHorizontal => "more-horizontal",
+            Self::MoreVertical => "more-vertical",
+            Self::Search => "search",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Brush => "brush",
+            Self::Eraser => "eraser",
+            Self::PaintBucket => "paint-bucket",
+            Self::Hand => "hand",
+            Self::Lock => "lock",
+            Self::Unlock => "unlock",
+            Self::Trash => "trash",
+            Self::Download => "download",
+            Self::Sparkles => "sparkles",
+            Self::Chat => "chat",
+            Self::History => "history",
+            Self::Folder => "folder",
+            Self::File => "file",
+            Self::FileText => "file-text",
+            Self::Link => "link",
+            Self::Send => "send",
+            Self::ArrowUp => "arrow-up",
+            Self::Stop => "stop",
+            Self::Attach => "attach",
+            Self::Hourglass => "hourglass",
+            Self::Alert => "alert",
+            Self::Storage => "storage",
+            Self::AudioLines => "audio-lines",
+            Self::Mic => "mic",
+            Self::MicOff => "mic-off",
+            Self::Camera => "camera",
+            Self::CameraOff => "camera-off",
+            Self::Video => "video",
+            Self::VideoOff => "video-off",
+            Self::Phone => "phone",
+            Self::PhoneOff => "phone-off",
+            Self::Monitor => "monitor",
+            Self::ScreenShare => "screen-share",
+            Self::Blocks => "blocks",
+            Self::Palette => "palette",
+            Self::Type => "type",
+            Self::Languages => "languages",
+            Self::FileCode => "file-code",
+            Self::Newspaper => "newspaper",
+            Self::Sun => "sun",
+            Self::LayoutDashboard => "layout-dashboard",
+            Self::Move => "move",
+            Self::PenTool => "pen-tool",
+            Self::Workflow => "workflow",
+            Self::Named(name) => name,
         }
     }
 }
@@ -9508,7 +9519,112 @@ pub fn draw_glyph(ctx: &mut PaintCtx, glyph: IconGlyph, bounds: Rect, color: Col
 }
 
 pub(crate) fn draw_icon_glyph(ctx: &mut PaintCtx, glyph: IconGlyph, bounds: Rect, color: Color) {
-    glyph.tabler_icon().paint(ctx, bounds, color);
+    if bounds.is_empty() || ctx.paint_icon(glyph.name(), bounds, color) {
+        return;
+    }
+    draw_fallback_icon(ctx, glyph, bounds, color);
+}
+
+/// The shape drawn for an icon the installed set does not have: enough for a
+/// widget's own chrome to read without any icon set. Icons with no simple
+/// shape draw nothing.
+fn draw_fallback_icon(ctx: &mut PaintCtx, glyph: IconGlyph, bounds: Rect, color: Color) {
+    // Shapes are laid out on a 24-unit square, like the icons they stand in for.
+    let pixels_per_point = ctx.dpi().pixels_per_point().max(f32::EPSILON);
+    let side = bounds.width().min(bounds.height());
+    let side = (side * pixels_per_point).round().max(1.0) / pixels_per_point;
+    let left = ((bounds.x() + (bounds.width() - side) * 0.5) * pixels_per_point).round()
+        / pixels_per_point;
+    let top = ((bounds.y() + (bounds.height() - side) * 0.5) * pixels_per_point).round()
+        / pixels_per_point;
+    let scale = side / 24.0;
+    let at = |x: f32, y: f32| Point::new(left + x * scale, top + y * scale);
+    let stroke = StrokeStyle::new(2.0 * scale)
+        .with_cap(sui_scene::StrokeCap::Round)
+        .with_join(sui_scene::StrokeJoin::Round);
+    let polyline = |points: &[(f32, f32)], closed: bool| {
+        let mut builder = PathBuilder::new();
+        for (index, (x, y)) in points.iter().enumerate() {
+            if index == 0 {
+                builder.move_to(at(*x, *y));
+            } else {
+                builder.line_to(at(*x, *y));
+            }
+        }
+        if closed {
+            builder.close();
+        }
+        builder.build()
+    };
+    let dot = |x: f32, y: f32| {
+        let radius = 1.25 * scale;
+        let center = at(x, y);
+        Path::rounded_rect(
+            Rect::new(
+                center.x - radius,
+                center.y - radius,
+                radius * 2.0,
+                radius * 2.0,
+            ),
+            radius,
+        )
+    };
+    let lines: &[&[(f32, f32)]] = match glyph {
+        IconGlyph::Add => &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]],
+        IconGlyph::Remove => &[&[(5.0, 12.0), (19.0, 12.0)]],
+        IconGlyph::Check => &[&[(5.0, 12.0), (10.0, 17.0), (20.0, 7.0)]],
+        IconGlyph::ChevronDown => &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]],
+        IconGlyph::ChevronUp => &[&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]],
+        IconGlyph::ChevronLeft => &[&[(15.0, 6.0), (9.0, 12.0), (15.0, 18.0)]],
+        IconGlyph::ChevronRight => &[&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)]],
+        IconGlyph::Close => &[&[(6.0, 6.0), (18.0, 18.0)], &[(18.0, 6.0), (6.0, 18.0)]],
+        IconGlyph::ArrowUp => &[
+            &[(12.0, 19.0), (12.0, 5.0)],
+            &[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)],
+        ],
+        IconGlyph::Search => &[&[(15.5, 15.5), (20.0, 20.0)]],
+        IconGlyph::MoreHorizontal => {
+            for x in [5.0, 12.0, 19.0] {
+                ctx.fill(dot(x, 12.0), color);
+            }
+            return;
+        }
+        IconGlyph::MoreVertical => {
+            for y in [5.0, 12.0, 19.0] {
+                ctx.fill(dot(12.0, y), color);
+            }
+            return;
+        }
+        IconGlyph::Maximize | IconGlyph::Stop => {
+            ctx.stroke(
+                polyline(&[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0)], true),
+                color,
+                stroke,
+            );
+            return;
+        }
+        _ => return,
+    };
+    for line in lines {
+        ctx.stroke(polyline(line, false), color, stroke);
+    }
+    if glyph == IconGlyph::Search {
+        let radius = 6.0 * scale;
+        let center = at(10.0, 10.0);
+        ctx.stroke(
+            Path::rounded_rect(
+                Rect::new(
+                    center.x - radius,
+                    center.y - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                ),
+                radius,
+            ),
+            color,
+            stroke,
+        );
+    }
 }
 
 fn line_path(start: Point, end: Point) -> Path {

@@ -69,10 +69,47 @@ fn slow_toggle_theme() -> DefaultTheme {
     slow_normal_motion_theme()
 }
 
+/// Where the test icon's ink starts in the 24-unit icon square.
+const TEST_ICON_INSET: f32 = 4.0;
+
+/// Stands in for an application's icon set: every icon is the same stroked
+/// box, so a test can find where and in what color an icon was painted.
+struct TestIcons;
+
+impl sui_runtime::IconSet for TestIcons {
+    fn paint(&self, _name: &str, ctx: &mut PaintCtx, bounds: Rect, color: Color) -> bool {
+        let pixels_per_point = ctx.dpi().pixels_per_point().max(f32::EPSILON);
+        let side = bounds.width().min(bounds.height());
+        let side = (side * pixels_per_point).round().max(1.0) / pixels_per_point;
+        let x = ((bounds.x() + (bounds.width() - side) * 0.5) * pixels_per_point).round()
+            / pixels_per_point;
+        let y = ((bounds.y() + (bounds.height() - side) * 0.5) * pixels_per_point).round()
+            / pixels_per_point;
+        let scale = side / 24.0;
+        let near = TEST_ICON_INSET * scale;
+        let far = (24.0 - TEST_ICON_INSET) * scale;
+        let mut path = sui_core::PathBuilder::new();
+        path.move_to(Point::new(x + near, y + near));
+        path.line_to(Point::new(x + far, y + near));
+        path.line_to(Point::new(x + far, y + far));
+        path.line_to(Point::new(x + near, y + far));
+        path.close();
+        ctx.stroke(
+            path.build(),
+            color,
+            sui_scene::StrokeStyle::new(2.0 * scale)
+                .with_cap(sui_scene::StrokeCap::Round)
+                .with_join(sui_scene::StrokeJoin::Round),
+        );
+        true
+    }
+}
+
 fn build_runtime<W>(root: W) -> (Runtime, sui_core::WindowId)
 where
     W: Widget + 'static,
 {
+    sui_runtime::install_icon_set(TestIcons);
     let runtime = Application::new()
         .window(WindowBuilder::new().title("Controls").root(root))
         .build()
@@ -93,6 +130,7 @@ fn render_isolated<W>(root: W) -> RenderOutput
 where
     W: Widget + 'static,
 {
+    sui_runtime::install_icon_set(TestIcons);
     let mut runtime = Application::new()
         .window(
             WindowBuilder::new()
@@ -394,7 +432,7 @@ fn assert_rect_approx_eq(actual: Rect, expected: Rect) {
     );
 }
 
-fn tabler_strokes(output: &RenderOutput) -> Vec<(Rect, Color, sui_scene::StrokeStyle)> {
+fn icon_strokes(output: &RenderOutput) -> Vec<(Rect, Color, sui_scene::StrokeStyle)> {
     let mut strokes = Vec::new();
     output.frame.scene.visit_commands(&mut |command| {
         if let SceneCommand::StrokePath {
@@ -411,35 +449,17 @@ fn tabler_strokes(output: &RenderOutput) -> Vec<(Rect, Color, sui_scene::StrokeS
     strokes
 }
 
-fn first_tabler_icon_rect(output: &RenderOutput, glyph: IconGlyph) -> Rect {
-    let (ink_bounds, _, stroke) = tabler_strokes(output)
+fn first_icon_rect(output: &RenderOutput, _glyph: IconGlyph) -> Rect {
+    let (ink_bounds, _, stroke) = icon_strokes(output)
         .into_iter()
         .next()
-        .expect("Tabler icon should paint as a native stroked path");
-    // Recover the SVG viewport from the actual geometry. Tabler glyphs can
-    // have asymmetric ink bounds, so their ink center is not the viewport center.
-    use sui_tabler::TablerPathCommand as Command;
-    let points = glyph
-        .tabler_icon()
-        .path_data()
-        .stroke
-        .iter()
-        .flat_map(|command| match *command {
-            Command::MoveTo(x, y) | Command::LineTo(x, y) => vec![Point::new(x, y)],
-            Command::QuadTo(cx, cy, x, y) => vec![Point::new(cx, cy), Point::new(x, y)],
-            Command::CubicTo(x1, y1, x2, y2, x, y) => {
-                vec![Point::new(x1, y1), Point::new(x2, y2), Point::new(x, y)]
-            }
-            Command::Close => Vec::new(),
-        });
-    let origin = points
-        .reduce(|a, b| Point::new(a.x.min(b.x), a.y.min(b.y)))
-        .expect("icon should contain stroke points");
+        .expect("the icon should paint as a stroked path");
+    // Recover the icon square from the ink of the test icon.
     let scale = stroke.width / 2.0;
     let side = 24.0 * scale;
     Rect::new(
-        ink_bounds.x() - origin.x * scale,
-        ink_bounds.y() - origin.y * scale,
+        ink_bounds.x() - TEST_ICON_INSET * scale,
+        ink_bounds.y() - TEST_ICON_INSET * scale,
         side,
         side,
     )
@@ -867,7 +887,7 @@ fn icon_color_when_uses_external_color() -> Result<()> {
 
     let output = runtime.render(window_id)?;
     assert!(
-        tabler_strokes(&output)
+        icon_strokes(&output)
             .iter()
             .any(|(_, stroke_color, _)| *stroke_color == Color::rgba(0.2, 0.5, 0.9, 1.0))
     );
@@ -2182,7 +2202,7 @@ fn button_with_icon_keeps_label_semantics_and_paints_icon() {
         with_icon.frame.scene.commands().len() > plain.frame.scene.commands().len(),
         "icon button should add visible icon ink"
     );
-    let icon_rect = first_tabler_icon_rect(&with_icon, IconGlyph::Download);
+    let icon_rect = first_icon_rect(&with_icon, IconGlyph::Download);
     let text = text_run_for(&with_icon, "Export");
     let layout = TextSystem::new()
         .shape_text_run(&text, &FontRegistry::new())
@@ -2213,7 +2233,7 @@ fn button_with_icon_preserves_tall_label_measurement_and_icon_centering() {
             .min_width(220.0)
             .min_height(64.0),
     );
-    let icon_rect = first_tabler_icon_rect(&output, IconGlyph::Download);
+    let icon_rect = first_icon_rect(&output, IconGlyph::Download);
     let text = text_run_for(&output, "Export");
     let layout = shaped_text_layout_for(&output, "Export");
     let line = layout
@@ -2397,7 +2417,7 @@ fn button_press_changes_color_without_moving_content() -> Result<()> {
     let rest = runtime.render(window_id)?;
     let rest_background = solid_fill_colors(&rest)[0];
     let rest_label = text_run_for(&rest, "Press").rect;
-    let rest_icon = first_tabler_icon_rect(&rest, IconGlyph::Brush);
+    let rest_icon = first_icon_rect(&rest, IconGlyph::Brush);
     let point = Point::new(12.0, 12.0);
 
     runtime.handle_event(
@@ -2410,10 +2430,7 @@ fn button_press_changes_color_without_moving_content() -> Result<()> {
     let pressed = runtime.render(window_id)?;
     assert_ne!(solid_fill_colors(&pressed)[0], rest_background);
     assert_eq!(text_run_for(&pressed, "Press").rect, rest_label);
-    assert_eq!(
-        first_tabler_icon_rect(&pressed, IconGlyph::Brush),
-        rest_icon
-    );
+    assert_eq!(first_icon_rect(&pressed, IconGlyph::Brush), rest_icon);
     Ok(())
 }
 
@@ -2948,7 +2965,7 @@ fn icon_button_paint_matches_widget_visual_states() {
         solid_stroke_colors(&output).contains(&theme.palette.selection_border),
         "selected icon button should retain the accent selection border"
     );
-    assert!(!tabler_strokes(&output).is_empty());
+    assert!(!icon_strokes(&output).is_empty());
 }
 
 #[test]
@@ -2966,8 +2983,8 @@ fn icon_button_press_changes_color_without_moving_icon() {
 
     assert_ne!(solid_fill_colors(&pressed)[0], solid_fill_colors(&rest)[0]);
     assert_eq!(
-        first_tabler_icon_rect(&pressed, IconGlyph::Close),
-        first_tabler_icon_rect(&rest, IconGlyph::Close)
+        first_icon_rect(&pressed, IconGlyph::Close),
+        first_icon_rect(&rest, IconGlyph::Close)
     );
 }
 
@@ -3125,24 +3142,64 @@ fn editor_icon_glyphs_paint_visible_ink() {
 }
 
 #[test]
-fn icon_button_paints_tabler_native_path() {
-    for glyph in BUILTIN_ICON_GLYPHS {
-        let handle = glyph.tabler_icon().handle();
-        let output = render(IconButton::new(*glyph, "Icon action"));
-
-        assert!(!output.frame.image_registry.contains(handle));
+fn icons_are_drawn_by_the_installed_icon_set() {
+    for glyph in BUILTIN_ICON_GLYPHS
+        .iter()
+        .copied()
+        .chain([IconGlyph::Named("keyboard")])
+    {
+        let output = render(IconButton::new(glyph, "Icon action"));
         assert!(
-            !tabler_strokes(&output).is_empty(),
-            "{glyph:?} should paint native Tabler path geometry"
-        );
-        assert!(
-            !output.frame.scene.commands().iter().any(|command| matches!(
-                command,
-                SceneCommand::DrawImage { source, .. } if source.image == handle
-            )),
-            "{glyph:?} should bypass the raster image path"
+            !icon_strokes(&output).is_empty(),
+            "{glyph:?} should be drawn by the installed set"
         );
     }
+}
+
+#[test]
+fn without_an_icon_set_only_chrome_icons_draw_a_shape() {
+    let draws = |glyph: IconGlyph| {
+        let (mut runtime, window_id) = build_runtime(Icon::new(glyph).size(24.0));
+        sui_runtime::clear_icon_set();
+        let output = runtime.render(window_id).unwrap();
+        output.frame.scene.commands().iter().any(|command| {
+            matches!(
+                command,
+                SceneCommand::StrokePath { .. } | SceneCommand::FillPath { .. }
+            )
+        })
+    };
+
+    for glyph in [
+        IconGlyph::Add,
+        IconGlyph::Remove,
+        IconGlyph::Check,
+        IconGlyph::ChevronDown,
+        IconGlyph::ChevronUp,
+        IconGlyph::ChevronLeft,
+        IconGlyph::ChevronRight,
+        IconGlyph::Close,
+        IconGlyph::Search,
+        IconGlyph::MoreHorizontal,
+        IconGlyph::MoreVertical,
+    ] {
+        assert!(draws(glyph), "{glyph:?} should fall back to a shape");
+    }
+    for glyph in [IconGlyph::Download, IconGlyph::Named("keyboard")] {
+        assert!(!draws(glyph), "{glyph:?} has no shape to fall back to");
+    }
+}
+
+#[test]
+fn icon_names_are_unique() {
+    let mut names: Vec<&str> = BUILTIN_ICON_GLYPHS
+        .iter()
+        .map(|glyph| glyph.name())
+        .collect();
+    names.sort_unstable();
+    let count = names.len();
+    names.dedup();
+    assert_eq!(names.len(), count);
 }
 
 #[test]
@@ -4106,7 +4163,7 @@ fn text_input_leading_icon_offsets_placeholder_and_keeps_editing() -> Result<()>
     );
 
     let output = runtime.render(window_id)?;
-    let icon_rect = first_tabler_icon_rect(&output, IconGlyph::Search);
+    let icon_rect = first_icon_rect(&output, IconGlyph::Search);
     let placeholder = text_run_for(&output, "Search conversations");
     assert!(
         placeholder.rect.x() >= icon_rect.max_x() + 4.0,
@@ -7745,7 +7802,7 @@ fn select_chevron_icon_centers_in_reserved_slot() {
         super::SELECT_CHEVRON_SLOT_WIDTH,
         select.bounds.height(),
     );
-    let chevron = tabler_strokes(&output)
+    let chevron = icon_strokes(&output)
         .into_iter()
         .map(|(bounds, _, stroke)| {
             let side = stroke.width * 12.0;

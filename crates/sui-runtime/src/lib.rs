@@ -4,6 +4,7 @@ mod app;
 mod command;
 mod command_history;
 mod diagnostics;
+mod icons;
 mod layout_work;
 mod logo;
 mod measure_cache;
@@ -66,6 +67,7 @@ pub use diagnostics::{
     window_performance_summary, window_performance_text_caches, window_render_options,
     window_scene_statistics_detail_mode,
 };
+pub use icons::{IconSet, clear_icon_set, has_icon_set, install_icon_set};
 #[doc(hidden)]
 pub use layout_work::record_scrollbar_gutter_iteration;
 pub use layout_work::{

@@ -27,6 +27,7 @@ napi = { workspace = true }
 napi-derive = { workspace = true }
 sui = { workspace = true }
 sui-bindings-core = { workspace = true }
+sui-tabler = { workspace = true }
 
 [build-dependencies]
 napi-build = { workspace = true }

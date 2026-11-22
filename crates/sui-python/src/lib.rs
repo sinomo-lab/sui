@@ -3026,6 +3026,8 @@ impl PyApp {
     #[new]
     #[pyo3(signature = (*, theme=None, render_options=None))]
     pub fn new(theme: Option<PyTheme>, render_options: Option<PyRenderOptions>) -> Self {
+        // The package ships Tabler as its icon set.
+        sui_tabler::install();
         let mut inner = BindingApp::new();
         if let Some(theme) = theme {
             inner.set_theme(theme.inner);
@@ -4702,6 +4704,7 @@ fn render_widget_once(
     widget: PyRef<'_, PyWidget>,
     event: Option<PyRef<'_, PyEvent>>,
 ) -> PyResult<PyRenderSnapshot> {
+    sui_tabler::install();
     if let Ok(binding) = widget.binding_widget() {
         let app = BindingApp::new().with_window(BindingWindow::new("Python widget", binding));
         if let Some(event) = event {

@@ -23,5 +23,6 @@ console_error_panic_hook = { workspace = true }
 js-sys = { workspace = true }
 sui = { workspace = true, features = ["web"] }
 sui-bindings-core = { workspace = true, features = ["web"] }
+sui-tabler = { workspace = true }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["Document", "HtmlCanvasElement", "Window"] }

@@ -122,8 +122,8 @@ pub use sui_runtime::{
     CommandCtx, CommandDelivery, CommandKey, CommandSender, CommandTarget, DEFAULT_SUI_LOGO_SVG,
     EXTERNAL_WAKE_KIND, EmbeddedSvgImageResource, EventCtx, EventPhase, EventRoutePhase,
     EventRouteStep, FocusRestorePolicy, FocusScope, FocusScopeState, FocusState, FrameClock,
-    FramePacing, FrameSchedule, KeyedChildren, KeyedReconcile, LayerOptions, MeasureCtx, Motion,
-    OVERLAY_DISMISS_REQUEST, OutputColorRange, OverlayDismissPolicy, OverlayDismissReason,
+    FramePacing, FrameSchedule, IconSet, KeyedChildren, KeyedReconcile, LayerOptions, MeasureCtx,
+    Motion, OVERLAY_DISMISS_REQUEST, OutputColorRange, OverlayDismissPolicy, OverlayDismissReason,
     OverlayDismissRequest, OverlayFocusBehavior, OverlayInitialFocus, OverlayKind, OverlayModality,
     OverlayOptions, PaintBoundaryMode, PaintCtx, REACTIVE_CHANGED, RenderOutput, Runtime,
     SemanticsCtx, SingleChild, StackHostOptions, StackOrderPolicy, StackSurfaceOptions, Widget,
@@ -131,10 +131,11 @@ pub use sui_runtime::{
     WindowBuilder, WindowColorManagementMode, WindowCursorState, WindowDynamicRangeMode,
     WindowIcon, WindowOutputColorPrimaries, WindowRenderOptions, WindowStemDarkening,
     WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder, WindowToneMappingMode,
-    app_motion_preference, clear_window_render_options, default_sui_logo_image, motion_policy,
-    motion_time_scale, reset_motion_settings, set_app_motion_preference, set_motion_time_scale,
-    set_system_motion_preference, set_window_render_options, system_motion_preference,
-    window_output_color_range, window_output_color_range_signal, window_render_options,
+    app_motion_preference, clear_icon_set, clear_window_render_options, default_sui_logo_image,
+    has_icon_set, install_icon_set, motion_policy, motion_time_scale, reset_motion_settings,
+    set_app_motion_preference, set_motion_time_scale, set_system_motion_preference,
+    set_window_render_options, system_motion_preference, window_output_color_range,
+    window_output_color_range_signal, window_render_options,
 };
 pub use sui_scene::{
     Border, Brush, GradientStop, ImagePixelSnap, ImageRegistry, ImageSampling, ImageSource,
@@ -452,6 +453,12 @@ impl Application {
     /// [`UrlPolicy`].
     pub fn url_policy(mut self, policy: UrlPolicy) -> Self {
         self.inner = self.inner.url_policy(policy);
+        self
+    }
+
+    /// Install the icon set widgets draw their icons from. See [`IconSet`].
+    pub fn icon_set(self, set: impl IconSet) -> Self {
+        install_icon_set(set);
         self
     }
 

@@ -46,6 +46,7 @@ pub fn write_visual_artifacts() -> Result<PathBuf> {
 
 pub(crate) fn write_visual_artifacts_to(output_root: &Path) -> Result<PathBuf> {
     reset_dir(output_root)?;
+    sui_tabler::install();
 
     for theme in CAPTURE_THEMES {
         let app = widget_book_capture_app(theme)?;

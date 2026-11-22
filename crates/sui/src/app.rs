@@ -56,6 +56,12 @@ impl App {
         self
     }
 
+    /// Install the icon set widgets draw their icons from. See [`IconSet`].
+    pub fn icon_set(self, set: impl crate::IconSet) -> Self {
+        crate::install_icon_set(set);
+        self
+    }
+
     /// Subscribe an application-scoped typed command handler.
     pub fn on_command<T, F>(mut self, key: CommandKey<T>, handler: F) -> Self
     where

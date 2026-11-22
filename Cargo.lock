@@ -4660,6 +4660,7 @@ dependencies = [
  "sinomo-ui-render-wgpu",
  "sinomo-ui-runtime",
  "sinomo-ui-scene",
+ "sinomo-ui-tabler",
  "sinomo-ui-testing",
  "sinomo-ui-text",
  "sinomo-ui-tui",
@@ -4680,6 +4681,7 @@ dependencies = [
  "napi-derive",
  "sinomo-ui",
  "sinomo-ui-bindings-core",
+ "sinomo-ui-tabler",
 ]
 
 [[package]]
@@ -4741,6 +4743,7 @@ dependencies = [
  "pyo3",
  "sinomo-ui",
  "sinomo-ui-bindings-core",
+ "sinomo-ui-tabler",
 ]
 
 [[package]]
@@ -4857,6 +4860,7 @@ dependencies = [
  "js-sys",
  "sinomo-ui",
  "sinomo-ui-bindings-core",
+ "sinomo-ui-tabler",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -4885,7 +4889,6 @@ dependencies = [
  "sinomo-ui-render-wgpu",
  "sinomo-ui-runtime",
  "sinomo-ui-scene",
- "sinomo-ui-tabler",
  "sinomo-ui-text",
  "unicode-segmentation",
  "web-time",

@@ -21,7 +21,7 @@ pub(super) const STORIES: [Story; 10] = [
         id: "icons",
         title: "Icons",
         api: "Icon, IconGlyph",
-        summary: "Every built-in glyph, drawn from the bundled Tabler set.",
+        summary: "Every icon the toolkit names, drawn by the installed icon set.",
         keywords: "glyph tabler symbol",
         category: Category::Media,
         build: icons,

@@ -530,6 +530,8 @@ impl DevBrowserShell {
 
     fn with_initial_demo(render_options: WindowRenderOptions, initial_demo: Option<&str>) -> Self {
         set_hdr_theme_mode(HdrThemeMode::Disabled);
+        // The toolkit ships no icon art; the demo draws its icons from Tabler.
+        sui_tabler::install();
         let state = DevShellState::new();
         let tab_scroll_state = ScrollState::new();
         let tab_scroll_to_end = Rc::new(Cell::new(false));
