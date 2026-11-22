@@ -44,6 +44,14 @@ Versioning, with the usual expectation that the API may change during the
   view divider, is laid out once per frame however many pointer events arrive
   in between.
 
+### Widgets
+
+- `ListItem::leading_painter` leads a row with an icon the caller draws, in
+  the row's icon rectangle and leading color, so a list can use an icon set
+  from outside the toolkit.
+- `BrowserTabBar::on_tab_secondary_press` reports which tab a secondary press
+  landed on, for a context menu around the bar.
+
 ### Overlays
 
 - A press in the margin around an open `Popover`, where its shadow is drawn,

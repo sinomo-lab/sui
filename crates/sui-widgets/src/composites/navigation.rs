@@ -912,6 +912,8 @@ struct BrowserTabDragDrop {
     over: Option<usize>,
     /// The timer for the drag resting on `over`, and that drag as last seen.
     dwell_timer: Option<(sui_core::TimerToken, sui_core::DragEvent)>,
+    /// Told which tab a secondary press landed on.
+    on_secondary_press: Option<BrowserTabDragStart>,
 }
 
 impl BrowserTabBar {
@@ -959,6 +961,18 @@ impl BrowserTabBar {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme_reader = Some(Box::new(theme));
+        self
+    }
+
+    /// Called with a tab's index when the secondary button is pressed on it,
+    /// before the press travels on. A [`ContextMenu`](crate::ContextMenu)
+    /// around the bar opens on that same press, so this is where the menu
+    /// learns which tab it is for.
+    pub fn on_tab_secondary_press<F>(mut self, callback: F) -> Self
+    where
+        F: FnMut(&mut EventCtx, usize) + 'static,
+    {
+        self.drag_drop.on_secondary_press = Some(Box::new(callback));
         self
     }
 
@@ -1608,6 +1622,19 @@ impl Widget for BrowserTabBar {
             }
             Event::Pointer(_pointer) if matches!(_pointer.kind, PointerEventKind::Leave) => {
                 self.set_hovered(None, ctx);
+            }
+            // Reported and left unhandled, so a context menu around the bar opens.
+            Event::Pointer(pointer)
+                if pointer.kind == PointerEventKind::Down
+                    && pointer.button == Some(PointerButton::Secondary)
+                    && ctx.phase() != sui_runtime::EventPhase::Capture =>
+            {
+                if let Some(BrowserTabHit::Tab(index) | BrowserTabHit::Close(index)) =
+                    self.hit_at(ctx.bounds(), pointer.position)
+                    && let Some(callback) = &mut self.drag_drop.on_secondary_press
+                {
+                    callback(ctx, index);
+                }
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Down

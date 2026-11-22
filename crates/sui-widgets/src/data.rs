@@ -46,6 +46,7 @@ pub struct ListItem {
     semantic_description: Option<String>,
     trailing: Option<String>,
     leading_icon: Option<IconGlyph>,
+    leading_painter: Option<Rc<dyn Fn(&mut PaintCtx, Rect, Color)>>,
     leading_text: Option<String>,
     leading_color: Option<Color>,
     accent: Option<Color>,
@@ -63,6 +64,7 @@ impl ListItem {
             semantic_description: None,
             trailing: None,
             leading_icon: None,
+            leading_painter: None,
             leading_text: None,
             leading_color: None,
             accent: None,
@@ -94,6 +96,20 @@ impl ListItem {
 
     pub fn leading_icon(mut self, icon: IconGlyph) -> Self {
         self.leading_icon = Some(icon);
+        self.leading_painter = None;
+        self.leading_text = None;
+        self
+    }
+
+    /// Lead the row with an icon the caller draws: `paint` is given the
+    /// row's icon rectangle and leading color. An icon set outside the
+    /// toolkit plugs in here, so a list is not limited to [`IconGlyph`].
+    pub fn leading_painter<F>(mut self, paint: F) -> Self
+    where
+        F: Fn(&mut PaintCtx, Rect, Color) + 'static,
+    {
+        self.leading_painter = Some(Rc::new(paint));
+        self.leading_icon = None;
         self.leading_text = None;
         self
     }
@@ -101,6 +117,7 @@ impl ListItem {
     pub fn leading_text(mut self, text: impl Into<String>) -> Self {
         self.leading_text = Some(text.into());
         self.leading_icon = None;
+        self.leading_painter = None;
         self
     }
 
@@ -831,7 +848,7 @@ impl Widget for ListView {
                     palette.text_muted
                 }
             });
-            if let Some(icon) = item.leading_icon {
+            if item.leading_icon.is_some() || item.leading_painter.is_some() {
                 let side = metrics
                     .data_row_icon_size
                     .min((row.height() - 8.0).max(0.0))
@@ -842,7 +859,11 @@ impl Widget for ListView {
                     side,
                     side,
                 );
-                draw_icon_glyph(ctx, icon, icon_rect, leading_color);
+                if let Some(icon) = item.leading_icon {
+                    draw_icon_glyph(ctx, icon, icon_rect, leading_color);
+                } else if let Some(paint) = &item.leading_painter {
+                    paint(ctx, icon_rect, leading_color);
+                }
                 text_x += side + metrics.data_row_icon_gap;
             } else if let Some(leading) = &item.leading_text {
                 let leading_style = TextStyle {
@@ -6879,7 +6900,7 @@ fn measure_list_item_leading_width(
     style: &TextStyle,
     theme: &DefaultTheme,
 ) -> f32 {
-    if item.leading_icon.is_some() {
+    if item.leading_icon.is_some() || item.leading_painter.is_some() {
         return theme.metrics.data_row_icon_size + theme.metrics.data_row_icon_gap;
     }
     item.leading_text
