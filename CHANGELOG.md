@@ -67,6 +67,8 @@ Versioning, with the usual expectation that the API may change during the
 - `ListItem::leading_painter` leads a row with an icon the caller draws, in
   the row's icon rectangle and leading color, so a list can use an icon set
   from outside the toolkit.
+- `ListView::scrolls(false)` makes a list a plain column of rows: it never
+  offsets them and leaves the wheel to the container it is laid out in.
 - `BrowserTabBar::on_tab_secondary_press` reports which tab a secondary press
   landed on, for a context menu around the bar.
 

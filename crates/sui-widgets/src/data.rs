@@ -182,6 +182,7 @@ pub struct ListView {
     focus_animation: AnimatedScalar,
     row_height: Option<f32>,
     padding: Option<Insets>,
+    scrolls: bool,
     scroll_y: f32,
     row_heights: Vec<f32>,
     row_offsets: Vec<f32>,
@@ -207,6 +208,7 @@ impl ListView {
             focus_animation: AnimatedScalar::new(0.0),
             row_height: None,
             padding: None,
+            scrolls: true,
             scroll_y: 0.0,
             row_heights: Vec::new(),
             row_offsets: Vec::new(),
@@ -330,6 +332,15 @@ impl ListView {
         self
     }
 
+    /// Whether the list scrolls its rows when they do not fit. A list that is
+    /// laid out at its full height inside another scrolling container sets
+    /// this to `false`: it then never offsets its rows and leaves the wheel
+    /// to the container, however its height is rounded.
+    pub fn scrolls(mut self, scrolls: bool) -> Self {
+        self.scrolls = scrolls;
+        self
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
         self.current_selected()
     }
@@ -383,6 +394,9 @@ impl ListView {
     }
 
     fn clamp_scroll(&self, viewport_height: f32, scroll_y: f32) -> f32 {
+        if !self.scrolls {
+            return 0.0;
+        }
         let max_scroll = (self.measured_content_height() - viewport_height).max(0.0);
         scroll_y.clamp(0.0, max_scroll)
     }
@@ -10593,6 +10607,40 @@ mod tests {
 
         assert!(after_y < before_y);
         assert!(vertical_scroll_thumb_rects(&after).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_view_that_does_not_scroll_leaves_the_wheel_to_its_container() -> Result<()> {
+        let state = crate::ScrollState::new();
+        let (mut runtime, window_id) = build_runtime(
+            SizedBox::new().width(320.0).height(100.0).child(
+                ScrollView::vertical(
+                    // Shorter than its rows, as a rounded height can leave it.
+                    SizedBox::new().height(150.0).child(
+                        ListView::new("Assets").scrolls(false).items([
+                            ListItem::new("Hero texture").detail("2048 x 2048 RGBA"),
+                            ListItem::new("UI icon sheet").detail("Tagged for export"),
+                            ListItem::new("Archive cache").detail("Read only"),
+                            ListItem::new("Normals atlas").detail("Streaming mip chain"),
+                        ]),
+                    ),
+                )
+                .state(state.clone()),
+            ),
+        );
+        runtime.render(window_id)?;
+
+        runtime.handle_event(
+            window_id,
+            wheel_scroll(Point::new(60.0, 60.0), Vector::new(0.0, -24.0)),
+        )?;
+        runtime.render(window_id)?;
+
+        assert!(
+            state.current_offset().y > 0.0,
+            "the container scrolls, not the list"
+        );
         Ok(())
     }
 
