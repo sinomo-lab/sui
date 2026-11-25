@@ -69,6 +69,9 @@ Versioning, with the usual expectation that the API may change during the
   from outside the toolkit.
 - `ListView::scrolls(false)` makes a list a plain column of rows: it never
   offsets them and leaves the wheel to the container it is laid out in.
+- The default `popover_padding` is smaller: 1.5, 2 and 2.5 spacing units for
+  the compact, comfortable and touch densities, so a popover that holds a list of
+  rows frames them as closely as a menu does.
 - `BrowserTabBar::on_tab_secondary_press` reports which tab a secondary press
   landed on, for a context menu around the bar.
 

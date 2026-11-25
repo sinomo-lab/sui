@@ -2433,9 +2433,9 @@ impl ControlMetrics {
             menu_shortcut_width: density.pick(84.0, 96.0, 112.0),
             menu_min_width: density.pick(144.0, 160.0, 200.0),
             popover_padding: density.pick(
+                Insets::all(unit * 1.5),
+                Insets::all(unit * 2.0),
                 Insets::all(unit * 2.5),
-                Insets::all(unit * 3.5),
-                Insets::all(unit * 4.0),
             ),
             popover_gap: unit * 2.0,
             popover_reveal_offset: density.pick(8.0, 10.0, 12.0),
