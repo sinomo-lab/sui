@@ -72,6 +72,9 @@ Versioning, with the usual expectation that the API may change during the
 - The default `popover_padding` is smaller: 1.5, 2 and 2.5 spacing units for
   the compact, comfortable and touch densities, so a popover that holds a list of
   rows frames them as closely as a menu does.
+- A status badge shorter than a line of control text draws its label at the
+  largest smaller text size that fits, so a placement badge in a short table
+  row no longer clips its label.
 - `BrowserTabBar::on_tab_secondary_press` reports which tab a secondary press
   landed on, for a context menu around the bar.
 

@@ -1436,6 +1436,26 @@ impl StatusBadge {
     }
 }
 
+/// The label style of a status badge of the given height: the control text, or
+/// the largest smaller text size whose line fits a badge shorter than that.
+pub(super) fn status_badge_label_style(
+    theme: &DefaultTheme,
+    color: Color,
+    height: f32,
+) -> TextStyle {
+    let mut style = semibold_control_text_style(theme, color);
+    for token in [theme.text.sm, theme.text.xs] {
+        if style.line_height <= height {
+            break;
+        }
+        if token.size < style.font_size {
+            style.font_size = token.size.max(1.0);
+            style.line_height = token.line_height.max(1.0);
+        }
+    }
+    style
+}
+
 pub fn paint_status_badge(
     ctx: &mut PaintCtx,
     rect: Rect,
@@ -1480,7 +1500,7 @@ pub fn paint_status_badge(
         return;
     }
 
-    let style = semibold_control_text_style(theme, tone_ink);
+    let style = status_badge_label_style(theme, tone_ink, rect.height());
     let style = numeric_text_style_if_numeric(label, style);
     ctx.push_clip_rect(content_rect);
     paint_aligned_text_contained(ctx, content_rect, label, &style, style.line_height, 0.0);

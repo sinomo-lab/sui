@@ -490,7 +490,7 @@ pub fn paint_placement_badge_with(
     let label_width = ctx
         .measure_text(
             label.to_string(),
-            semibold_control_text_style(theme, theme.palette.text),
+            super::status::status_badge_label_style(theme, theme.palette.text, rect.height()),
         )
         .map(|measurement| measurement.width)
         .unwrap_or(0.0);

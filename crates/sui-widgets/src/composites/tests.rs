@@ -2833,11 +2833,12 @@ fn placement_badge_combines_status_and_replica_coverage() {
 
 struct PlacementBadgePaintFixture {
     theme: DefaultTheme,
+    height: f32,
 }
 
 impl Widget for PlacementBadgePaintFixture {
     fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        constraints.clamp(Size::new(156.0, 34.0))
+        constraints.clamp(Size::new(156.0, self.height))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -2857,9 +2858,13 @@ impl Widget for PlacementBadgePaintFixture {
 #[test]
 fn placement_badge_paint_applies_cell_padding() {
     let theme = DefaultTheme::default();
-    let output = render(PlacementBadgePaintFixture { theme });
+    let output = render(PlacementBadgePaintFixture {
+        theme,
+        height: 34.0,
+    });
 
     let status = text_run_for(&output, "synced");
+    assert_text_run_uses_token(&status, theme.text.base);
     assert!(
         status.rect.x() >= 8.0,
         "status label should stay inside left padding: {:?}",
@@ -2885,6 +2890,30 @@ fn placement_badge_paint_applies_cell_padding() {
     assert!(
         solid_fill_colors(&output).contains(&theme.palette.success_soft),
         "padded placement badge should still paint the status fill"
+    );
+}
+
+#[test]
+fn a_placement_badge_in_a_short_row_draws_a_label_that_fits_it() {
+    let theme = DefaultTheme::default();
+    let height = 28.0;
+    let output = render(PlacementBadgePaintFixture { theme, height });
+
+    let status = text_run_for(&output, "synced");
+    let badge_height = height - 10.0;
+    assert!(
+        theme.typography.body_line_height > badge_height,
+        "the row is shorter than a line of control text"
+    );
+    assert!(
+        status.style.line_height <= badge_height,
+        "the label steps down to a size whose line fits: {:?}",
+        status.style
+    );
+    assert!(
+        status.rect.y() >= 5.0 && status.rect.max_y() <= height - 5.0,
+        "the label stays inside the badge: {:?}",
+        status.rect
     );
 }
 
