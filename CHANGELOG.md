@@ -6,6 +6,20 @@ Versioning, with the usual expectation that the API may change during the
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-30
+
+Dock tabs can now move between a workspace and other drag-and-drop widgets.
+Captured pointer moves share one layout pass per frame, and popovers stay
+open while their content has keyboard focus.
+
+### Upgrading from 0.7.0
+
+Rust applications that use the built-in widget icons should add
+`sinomo-ui-tabler` and install `sui_tabler::TablerIconSet` on the app.
+Replace calls to `IconGlyph::tabler_icon()` with
+`sui_tabler::icon_for_toolkit_name(glyph.name())`. The Python, Node.js,
+and web bindings install Tabler automatically.
+
 ### Docking
 
 - Dragging a dock tab is an ordinary drag whose payload is
@@ -722,3 +736,4 @@ Initial public alpha release of the Rust workspace.
 [0.6.0]: https://github.com/sinomo-lab/sui/compare/v0.5.0...v0.6.0
 [0.6.1]: https://github.com/sinomo-lab/sui/compare/v0.6.0...v0.6.1
 [0.7.0]: https://github.com/sinomo-lab/sui/compare/v0.6.1...v0.7.0
+[0.7.1]: https://github.com/sinomo-lab/sui/compare/v0.7.0...v0.7.1

@@ -1,6 +1,6 @@
 {
   "name": "sinomo-ui",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "JavaScript bindings for SUI.",
   "license": "MIT",
   "homepage": "https://github.com/sinomo-lab/sui/tree/main/crates/sui-js#readme",
