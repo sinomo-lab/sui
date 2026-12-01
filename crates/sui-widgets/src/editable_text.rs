@@ -4,7 +4,8 @@ use sui_core::{
     InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, KeyboardEvent,
     SemanticsAction, SemanticsActionRequest, SemanticsValue, WidgetId,
 };
-use sui_runtime::EventCtx;
+use sui_reactive::Signal;
+use sui_runtime::{EventCtx, MeasureCtx};
 
 use crate::{
     Blink,
@@ -99,8 +100,28 @@ impl EditableTextLineMode {
     }
 }
 
+struct BoundTextValue {
+    signal: Signal<String>,
+    mode: EditableTextLineMode,
+    revision: u64,
+}
+
+impl BoundTextValue {
+    fn sync(&self, editor: &mut EditorState, value: String) {
+        if value == editor.document().text() {
+            return;
+        }
+        let value = self.mode.normalize(value);
+        // Replacing even equal text would clear selection, undo history and IME preedit.
+        if value != editor.document().text() {
+            editor.set_text(value);
+        }
+    }
+}
+
 pub(crate) struct EditableTextController {
     editor: EditorState,
+    bound_value: Option<BoundTextValue>,
     selection_scope: Option<SelectionScope>,
     clipboard_behavior: Option<SelectionClipboardBehavior>,
 }
@@ -118,6 +139,9 @@ impl EditableTextController {
         self.apply_result_common(ctx, &mut result);
         if result.text_changed {
             let value = self.editor.document().text().to_string();
+            if let Some(binding) = &self.bound_value {
+                binding.signal.set(value.clone());
+            }
             if let Some(callback) = &mut callbacks.value {
                 callback(value.clone());
             }
@@ -141,8 +165,55 @@ impl EditableTextController {
     pub(crate) fn new() -> Self {
         Self {
             editor: EditorState::new(),
+            bound_value: None,
             selection_scope: None,
             clipboard_behavior: None,
+        }
+    }
+
+    pub(crate) fn bind_value(&mut self, signal: Signal<String>, mode: EditableTextLineMode) {
+        let binding = BoundTextValue {
+            revision: signal.version(),
+            signal,
+            mode,
+        };
+        binding.sync(&mut self.editor, binding.signal.get());
+        self.bound_value = Some(binding);
+    }
+
+    pub(crate) fn initial_value(&mut self, value: String) {
+        self.bound_value = None;
+        self.editor.set_text(value);
+    }
+
+    pub(crate) fn set_value(&mut self, value: String) {
+        if let Some(binding) = &self.bound_value {
+            binding.signal.set(value.clone());
+            if value == self.document().text() {
+                return;
+            }
+        }
+        self.editor.set_text(value);
+    }
+
+    pub(crate) fn observe_value(&mut self, ctx: &MeasureCtx) {
+        if let Some(binding) = &mut self.bound_value {
+            // Sample before reading so a concurrent write is seen by the next event.
+            binding.revision = binding.signal.version();
+            let value = ctx.observe_with(&binding.signal, InvalidationKind::Text);
+            binding.sync(&mut self.editor, value);
+        }
+    }
+
+    // Input can arrive before the next measure. Pointer and timer events only
+    // need a revision check when the signal has not changed.
+    pub(crate) fn sync_before_input(&mut self) {
+        if let Some(binding) = &mut self.bound_value {
+            let revision = binding.signal.version();
+            if revision != binding.revision {
+                binding.revision = revision;
+                binding.sync(&mut self.editor, binding.signal.get());
+            }
         }
     }
 

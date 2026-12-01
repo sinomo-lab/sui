@@ -675,23 +675,42 @@ export interface ListenOptions {
   signal?: AbortSignal;
 }
 
-export class State {
-  constructor(value: BindingValue);
-  get(): BindingValue;
-  set(value: BindingValue): void;
+declare const stateBrand: unique symbol;
+
+/** A scalar shared by widgets, callbacks and derived state. */
+export class State<T = BindingValue> {
+  // Infer mutable primitives (e.g. number for 0) before checking the scalar
+  // constraint. The second overload also accepts generic BindingValue inputs.
+  constructor(value: T, ...check: [T] extends [BindingValue] ? [] : never);
+  constructor(value: T & BindingValue);
+  readonly [stateBrand]: true;
+  get(): T;
+  set: (value: T & BindingValue) => void;
+  /** Apply a synchronous updater to the current value in UI write order. */
+  update(updater: (value: T) => T & BindingValue): void;
   /** A derived state; `selector` must be synchronous. */
-  select(selector: (value: BindingValue) => BindingValue): State;
+  select<U extends BindingValue>(selector: (value: T) => U): State<U>;
   /** Call `callback` with each new value until unsubscribed or aborted. */
   watch(
-    callback: (value: BindingValue) => void | Promise<void>,
+    callback: (value: T) => void | Promise<void>,
     options?: ListenOptions
   ): StateSubscription;
   /** Resolve with the next value the state changes to. */
-  changed(options?: ListenOptions): Promise<BindingValue>;
+  changed(options?: ListenOptions): Promise<T>;
   /** Iterate over the state's changes until the loop exits or is aborted. */
-  changes(options?: ListenOptions): AsyncGenerator<BindingValue, void, undefined>;
+  changes(options?: ListenOptions): AsyncGenerator<T, void, undefined>;
   readonly text: string;
 }
+
+/** A widget may write any T to this state, including a value it has never held. */
+type WritableState<T extends BindingValue> = Pick<State, typeof stateBrand> & {
+  set: (value: T) => void;
+};
+
+type ReadableState = Pick<State, typeof stateBrand | "get">;
+
+// Virtual table keys retain the string or numeric representation of the current value.
+type TableSelectionState = State<string> | State<number> | WritableState<string | number>;
 
 export class StateSubscription implements Disposable {
   unsubscribe(): boolean;
@@ -1109,7 +1128,7 @@ export class TextSpan {
 }
 
 export class StatusBarSegment {
-  constructor(text: State | BindingValue, tone?: SemanticTone | string, minWidth?: number, expand?: boolean);
+  constructor(text: ReadableState | BindingValue, tone?: SemanticTone | string, minWidth?: number, expand?: boolean);
 }
 
 export class SegmentedControlItem {
@@ -1134,11 +1153,11 @@ export interface LabelOptions {
   selectable?: boolean;
 }
 
-export function label(value: State | BindingValue, options?: LabelOptions): Widget;
+export function label(value: ReadableState | BindingValue, options?: LabelOptions): Widget;
 
 export interface ButtonOptions {
   onPress?: () => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   appearance?: "filled" | "tonal" | "outline" | "ghost";
   tone?: SemanticTone | string;
   icon?: IconGlyph | string;
@@ -1147,7 +1166,7 @@ export interface ButtonOptions {
   description?: string;
 }
 
-export function button(label: State | BindingValue, options?: ButtonOptions): Widget;
+export function button(label: ReadableState | BindingValue, options?: ButtonOptions): Widget;
 
 export interface IconOptions {
   semanticName?: string;
@@ -1158,154 +1177,154 @@ export interface IconOptions {
 export function icon(glyph: IconGlyph | string, options?: IconOptions): Widget;
 
 export interface IconButtonOptions {
-  selected?: State | boolean | number;
-  enabled?: State | boolean | number;
+  selected?: ReadableState | boolean | number;
+  enabled?: ReadableState | boolean | number;
   size?: number;
   iconSize?: number;
   description?: string;
   onPress?: () => void | Promise<void>;
 }
 
-export function iconButton(glyph: IconGlyph | string, label: State | BindingValue, options?: IconButtonOptions): Widget;
+export function iconButton(glyph: IconGlyph | string, label: ReadableState | BindingValue, options?: IconButtonOptions): Widget;
 
 export interface LinkOptions {
   semanticName?: string;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   onOpen?: (url: string) => void | Promise<void>;
 }
 
-export function link(label: State | BindingValue, url: State | BindingValue, options?: LinkOptions): Widget;
+export function link(label: ReadableState | BindingValue, url: ReadableState | BindingValue, options?: LinkOptions): Widget;
 
 export interface CheckboxOptions {
-  checked?: State | boolean | number;
+  checked?: WritableState<boolean> | boolean | number;
   onChange?: (checked: boolean) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   semanticName?: string;
 }
 
-export function checkbox(label: State | BindingValue, options?: CheckboxOptions): Widget;
+export function checkbox(label: ReadableState | BindingValue, options?: CheckboxOptions): Widget;
 
 export interface SwitchOptions {
-  checked?: State | boolean | number;
+  checked?: WritableState<boolean> | boolean | number;
   onChange?: (checked: boolean) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   semanticName?: string;
 }
 
-export function switchControl(label: State | BindingValue, options?: SwitchOptions): Widget;
+export function switchControl(label: ReadableState | BindingValue, options?: SwitchOptions): Widget;
 
 export interface RadioButtonOptions {
-  checked?: State | boolean | number;
+  checked?: WritableState<boolean> | boolean | number;
   onChange?: (checked: boolean) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   semanticName?: string;
 }
 
-export function radioButton(label: State | BindingValue, options?: RadioButtonOptions): Widget;
+export function radioButton(label: ReadableState | BindingValue, options?: RadioButtonOptions): Widget;
 
 export interface RadioGroupOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function radioGroup(name: State | BindingValue, options: string[], config?: RadioGroupOptions): Widget;
+export function radioGroup(name: ReadableState | BindingValue, options: string[], config?: RadioGroupOptions): Widget;
 
 export interface SegmentedControlOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function segmentedControl(name: State | BindingValue, items: SegmentedControlItem[], options?: SegmentedControlOptions): Widget;
+export function segmentedControl(name: ReadableState | BindingValue, items: SegmentedControlItem[], options?: SegmentedControlOptions): Widget;
 
 export interface BreadcrumbOptions {
-  current?: State | number | boolean;
+  current?: WritableState<number> | number | boolean;
   onActivate?: (index: number, value: string) => void | Promise<void>;
 }
 
-export function breadcrumb(name: State | BindingValue, items: string[], options?: BreadcrumbOptions): Widget;
+export function breadcrumb(name: ReadableState | BindingValue, items: string[], options?: BreadcrumbOptions): Widget;
 
 export interface PathBarOptions {
-  current?: State | number | boolean;
+  current?: WritableState<number> | number | boolean;
   onActivate?: (index: number, value: string) => void | Promise<void>;
 }
 
-export function pathBar(name: State | BindingValue, items: string[], options?: PathBarOptions): Widget;
+export function pathBar(name: ReadableState | BindingValue, items: string[], options?: PathBarOptions): Widget;
 
 export interface ListViewOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function listView(name: State | BindingValue, items: (string | ListItem)[], options?: ListViewOptions): Widget;
+export function listView(name: ReadableState | BindingValue, items: (string | ListItem)[], options?: ListViewOptions): Widget;
 
 export interface TableOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function table(name: State | BindingValue, columns: TableColumn[], rows: TableRow[], options?: TableOptions): Widget;
+export function table(name: ReadableState | BindingValue, columns: TableColumn[], rows: TableRow[], options?: TableOptions): Widget;
 
 export interface DataGridOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function dataGrid(name: State | BindingValue, columns: TableColumn[], rows: TableRow[], options?: DataGridOptions): Widget;
+export function dataGrid(name: ReadableState | BindingValue, columns: TableColumn[], rows: TableRow[], options?: DataGridOptions): Widget;
 
 export interface SliderOptions {
-  value?: State | number | boolean;
+  value?: WritableState<number> | number | boolean;
   min?: number;
   max?: number;
   step?: number;
   onChange?: (value: number) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function slider(name: State | BindingValue, options?: SliderOptions): Widget;
+export function slider(name: ReadableState | BindingValue, options?: SliderOptions): Widget;
 
 export interface NumberInputOptions {
-  value?: State | number | boolean;
+  value?: WritableState<number> | number | boolean;
   min?: number;
   max?: number;
   step?: number;
   precision?: number;
   onChange?: (value: number) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function numberInput(name: State | BindingValue, options?: NumberInputOptions): Widget;
+export function numberInput(name: ReadableState | BindingValue, options?: NumberInputOptions): Widget;
 
 export interface SelectOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   placeholder?: string;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function select(name: State | BindingValue, options: string[], config?: SelectOptions): Widget;
+export function select(name: ReadableState | BindingValue, options: string[], config?: SelectOptions): Widget;
 
 export interface ProgressBarOptions {
-  value?: State | number | boolean;
+  value?: ReadableState | number | boolean;
   min?: number;
   max?: number;
   showValue?: boolean;
 }
 
-export function progressBar(name: State | BindingValue, options?: ProgressBarOptions): Widget;
+export function progressBar(name: ReadableState | BindingValue, options?: ProgressBarOptions): Widget;
 
 export interface SignalMeterOptions {
-  active?: State | boolean | number;
+  active?: ReadableState | boolean | number;
   description?: string;
   bars?: number;
   size?: Size;
 }
 
-export function signalMeter(name: State | BindingValue, options?: SignalMeterOptions): Widget;
+export function signalMeter(name: ReadableState | BindingValue, options?: SignalMeterOptions): Widget;
 
 export interface StatusBadgeOptions {
   tone?: SemanticTone | string;
@@ -1313,11 +1332,11 @@ export interface StatusBadgeOptions {
   minWidth?: number;
 }
 
-export function statusBadge(label: State | BindingValue, options?: StatusBadgeOptions): Widget;
+export function statusBadge(label: ReadableState | BindingValue, options?: StatusBadgeOptions): Widget;
 
 export interface StatusBarOptions {
   name?: string;
-  description?: State | BindingValue;
+  description?: ReadableState | BindingValue;
   height?: number;
 }
 
@@ -1327,38 +1346,38 @@ export interface DetailRowOptions {
   maxValueLines?: number;
 }
 
-export function detailRow(label: State | BindingValue, value: State | BindingValue, options?: DetailRowOptions): Widget;
+export function detailRow(label: ReadableState | BindingValue, value: ReadableState | BindingValue, options?: DetailRowOptions): Widget;
 
 export interface BusyIndicatorOptions {
-  label?: State | BindingValue;
+  label?: ReadableState | BindingValue;
   size?: number;
 }
 
-export function busyIndicator(name: State | BindingValue, options?: BusyIndicatorOptions): Widget;
+export function busyIndicator(name: ReadableState | BindingValue, options?: BusyIndicatorOptions): Widget;
 
 export interface TextInputOptions {
-  value?: State | BindingValue;
+  value?: WritableState<string> | BindingValue;
   placeholder?: string;
   onChange?: (value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   readOnly?: boolean;
   onSubmit?: (value: string) => void | Promise<void>;
   onFocusChange?: (focused: boolean) => void | Promise<void>;
 }
 
-export function textInput(name: State | BindingValue, options?: TextInputOptions): Widget;
+export function textInput(name: ReadableState | BindingValue, options?: TextInputOptions): Widget;
 
 export interface TextAreaOptions {
-  value?: State | BindingValue;
+  value?: WritableState<string> | BindingValue;
   placeholder?: string;
   onChange?: (value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   readOnly?: boolean;
   onSubmit?: (value: string) => void | Promise<void>;
   onFocusChange?: (focused: boolean) => void | Promise<void>;
 }
 
-export function textArea(name: State | BindingValue, options?: TextAreaOptions): Widget;
+export function textArea(name: ReadableState | BindingValue, options?: TextAreaOptions): Widget;
 
 export interface RichTextOptions {
   semanticName?: string;
@@ -1489,7 +1508,7 @@ export interface FlexItemOptions {
 
 export function flexItem(child: Widget, options?: FlexItemOptions): Widget;
 
-export function rebuildOnChange(states: State[], build: () => Widget): Widget;
+export function rebuildOnChange(states: ReadableState[], build: () => Widget): Widget;
 
 export interface GridCellOptions {
   rowSpan?: number;
@@ -1538,7 +1557,7 @@ export interface SafeAreaOptions {
 export function safeArea(child: Widget, options?: SafeAreaOptions): Widget;
 
 export interface PresenceOptions {
-  shown?: State | boolean | number;
+  shown?: ReadableState | boolean | number;
   collapse?: boolean;
   appear?: boolean;
 }
@@ -1810,14 +1829,14 @@ export interface VirtualListOptions {
 export function virtualList(name: string, model: VirtualListModel, options?: VirtualListOptions): Widget;
 
 export interface VirtualTableOptions {
-  selected?: State;
+  selected?: TableSelectionState;
   rowHeight?: number;
   onChange?: (key: string) => void | Promise<void>;
   onRowActivate?: (key: string) => void | Promise<void>;
   onHeaderActivate?: (columnKey: string) => void | Promise<void>;
   onColumnResize?: (columnKey: string, width: number) => void | Promise<void>;
   onNearEnd?: () => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
 export function virtualTable(name: string, columns: VirtualTableColumn[], model: TableModel, options?: VirtualTableOptions): Widget;
@@ -1847,24 +1866,24 @@ export class TreeItem {
 }
 
 export interface TreeViewOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function treeView(name: State | BindingValue, items: TreeItem[], options?: TreeViewOptions): Widget;
+export function treeView(name: ReadableState | BindingValue, items: TreeItem[], options?: TreeViewOptions): Widget;
 
 export class LayerListItem {
   constructor(label: string, detail?: string, visible?: boolean, locked?: boolean, enabled?: boolean);
 }
 
 export interface LayerListOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function layerList(name: State | BindingValue, items: LayerListItem[], options?: LayerListOptions): Widget;
+export function layerList(name: ReadableState | BindingValue, items: LayerListItem[], options?: LayerListOptions): Widget;
 
 export class MenuItem {
   constructor(label: string, shortcut?: string, enabled?: boolean, destructive?: boolean, separatorBefore?: boolean, submenu?: MenuItem[]);
@@ -1881,12 +1900,12 @@ export class ColorPaletteSwatch {
 }
 
 export interface MenuOptions {
-  highlighted?: State | number | boolean;
+  highlighted?: WritableState<number> | number | boolean;
   onActivate?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function menu(name: State | BindingValue, items: MenuItem[], options?: MenuOptions): Widget;
+export function menu(name: ReadableState | BindingValue, items: MenuItem[], options?: MenuOptions): Widget;
 
 export interface ContextMenuOptions {
   onActivate?: (index: number, value: string) => void | Promise<void>;
@@ -1895,24 +1914,24 @@ export interface ContextMenuOptions {
 export function contextMenu(name: string, trigger: Widget, items: MenuItem[], options?: ContextMenuOptions): Widget;
 
 export interface TabBarOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function tabBar(name: State | BindingValue, tabs: string[], options?: TabBarOptions): Widget;
+export function tabBar(name: ReadableState | BindingValue, tabs: string[], options?: TabBarOptions): Widget;
 
 export interface TabsOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   panels?: Widget[];
   onChange?: (index: number, label: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function tabs(name: State | BindingValue, tabs: string[], options?: TabsOptions): Widget;
+export function tabs(name: ReadableState | BindingValue, tabs: string[], options?: TabsOptions): Widget;
 
 export interface DialogOptions {
-  open?: State | boolean | number;
+  open?: WritableState<boolean> | boolean | number;
   description?: string;
   modal?: boolean;
   dismissOnScrim?: boolean;
@@ -1921,11 +1940,11 @@ export interface DialogOptions {
   onDismiss?: () => void | Promise<void>;
 }
 
-export function dialog(title: State | BindingValue, content: Widget, options?: DialogOptions): Widget;
+export function dialog(title: ReadableState | BindingValue, content: Widget, options?: DialogOptions): Widget;
 
 export interface CommandPaletteOptions {
   description?: string;
-  open?: State | boolean | number;
+  open?: WritableState<boolean> | boolean | number;
   maxWidth?: number;
   onDismiss?: () => void | Promise<void>;
 }
@@ -1969,11 +1988,11 @@ export interface StackOptions {
 export function stack(children: Widget[], options?: StackOptions): Widget;
 
 export interface SemanticRegionOptions {
-  description?: State | BindingValue;
+  description?: ReadableState | BindingValue;
   role?: string;
 }
 
-export function semanticRegion(name: State | BindingValue, child: Widget, options?: SemanticRegionOptions): Widget;
+export function semanticRegion(name: ReadableState | BindingValue, child: Widget, options?: SemanticRegionOptions): Widget;
 
 export interface FormRowOptions {
   stacked?: boolean;
@@ -2036,14 +2055,14 @@ export interface TooltipOptions {
 export function tooltip(text: string, child: Widget, options?: TooltipOptions): Widget;
 
 export interface PopoverOptions {
-  open?: State | boolean | number;
+  open?: WritableState<boolean> | boolean | number;
   onOpenChange?: (open: boolean) => void | Promise<void>;
 }
 
 export function popover(name: string, trigger: Widget, content: Widget, options?: PopoverOptions): Widget;
 
 export interface ToolPaletteOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   axis?: Axis;
   onChange?: (index: number, value: string) => void | Promise<void>;
   extent?: number;
@@ -2053,24 +2072,24 @@ export interface ToolPaletteOptions {
   iconSize?: number;
   background?: Color;
   divider?: boolean;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
 export function toolPalette(name: string, items: ToolPaletteItem[], options?: ToolPaletteOptions): Widget;
 
 export interface PresetStripOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
   itemWidth?: number;
   itemHeight?: number;
   gap?: number;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
 export function presetStrip(name: string, presets: string[], options?: PresetStripOptions): Widget;
 
 export interface BrowserTabBarOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, value: string) => void | Promise<void>;
   onClose?: (index: number, value: string) => void | Promise<void>;
 }
@@ -2078,12 +2097,12 @@ export interface BrowserTabBarOptions {
 export function browserTabBar(name: string, tabs: string[], options?: BrowserTabBarOptions): Widget;
 
 export interface ColorPaletteOptions {
-  selected?: State | number | boolean;
+  selected?: WritableState<number> | number | boolean;
   onChange?: (index: number, name: string, color: Color) => void | Promise<void>;
   columns?: number;
   swatchSize?: number;
   gap?: number;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
 export function colorPalette(name: string, swatches: ColorPaletteSwatch[], options?: ColorPaletteOptions): Widget;
@@ -2093,7 +2112,7 @@ export interface ColorPickerOptions {
   onChange?: (color: Color) => void | Promise<void>;
   showAlpha?: boolean;
   compact?: boolean;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
 export function colorPicker(name: string, options?: ColorPickerOptions): Widget;
@@ -2117,30 +2136,30 @@ export class BrushPreviewSpec {
 }
 
 export interface PasswordInputOptions {
-  value?: State | BindingValue;
+  value?: WritableState<string> | BindingValue;
   placeholder?: string;
   onChange?: (value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   readOnly?: boolean;
   onSubmit?: (value: string) => void | Promise<void>;
   onFocusChange?: (focused: boolean) => void | Promise<void>;
 }
 
-export function passwordInput(name: State | BindingValue, options?: PasswordInputOptions): Widget;
+export function passwordInput(name: ReadableState | BindingValue, options?: PasswordInputOptions): Widget;
 
 export interface DateTimeInputOptions {
-  value?: State | BindingValue;
+  value?: WritableState<string> | BindingValue;
   placeholder?: string;
   onChange?: (value: string) => void | Promise<void>;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
 }
 
-export function dateTimeInput(name: State | BindingValue, options?: DateTimeInputOptions): Widget;
+export function dateTimeInput(name: ReadableState | BindingValue, options?: DateTimeInputOptions): Widget;
 
 export interface ActionCardOptions {
   icon?: IconGlyph | string;
   tone?: SemanticTone | string;
-  enabled?: State | boolean | number;
+  enabled?: ReadableState | boolean | number;
   onPress?: () => void | Promise<void>;
 }
 
@@ -2200,8 +2219,8 @@ export interface FramedFieldOptions {
   padding?: number;
   minHeight?: number;
   fillWidth?: boolean;
-  focused?: State | boolean | number;
-  invalid?: State | boolean | number;
+  focused?: ReadableState | boolean | number;
+  invalid?: ReadableState | boolean | number;
 }
 
 export function framedField(child: Widget, options?: FramedFieldOptions): Widget;
@@ -2220,7 +2239,7 @@ export interface PlacementBadgeOptions {
   minWidth?: number;
 }
 
-export function placementBadge(label: State | BindingValue, options?: PlacementBadgeOptions): Widget;
+export function placementBadge(label: ReadableState | BindingValue, options?: PlacementBadgeOptions): Widget;
 
 export interface PropertyRowOptions {
   stacked?: boolean;
@@ -2240,7 +2259,7 @@ export function sectionLabel(label: string, options?: SectionLabelOptions): Widg
 
 export interface SideSheetOptions {
   description?: string;
-  open?: State | boolean | number;
+  open?: WritableState<boolean> | boolean | number;
   modal?: boolean;
   dismissOnScrim?: boolean;
   placement?: "left" | "right";
@@ -2254,7 +2273,7 @@ export function sideSheet(title: string, body: Widget, options?: SideSheetOption
 
 export interface BottomSheetOptions {
   description?: string;
-  open?: State | boolean | number;
+  open?: WritableState<boolean> | boolean | number;
   modal?: boolean;
   dismissOnScrim?: boolean;
   height?: number;
@@ -2268,7 +2287,7 @@ export function bottomSheet(title: string, body: Widget, options?: BottomSheetOp
 export interface SplitViewOptions {
   axis?: Axis;
   name?: string;
-  ratio?: State | number | boolean;
+  ratio?: WritableState<number> | number | boolean;
   minFirst?: number;
   minSecond?: number;
   dividerThickness?: number;
@@ -2278,7 +2297,7 @@ export interface SplitViewOptions {
 export function splitView(first: Widget, second: Widget, options?: SplitViewOptions): Widget;
 
 export interface SwitchViewOptions {
-  selected?: State | number | boolean;
+  selected?: ReadableState | number | boolean;
 }
 
 export function switchView(children: Widget[], options?: SwitchViewOptions): Widget;

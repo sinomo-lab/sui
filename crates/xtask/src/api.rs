@@ -300,6 +300,11 @@ impl ApiType {
     }
     pub fn python(&self) -> String {
         match self {
+            Self::Named(name)
+                if matches!(name.as_str(), "ReadableState" | "TableSelectionState") =>
+            {
+                "State".into()
+            }
             Self::String => "str".into(),
             Self::Number => "float".into(),
             Self::Integer | Self::Id => "int".into(),
@@ -325,6 +330,8 @@ impl ApiType {
                 .map(Self::python)
                 .collect::<Vec<_>>()
                 .join(" | "),
+            // Python exposes the native, dynamically typed State.
+            Self::Generic(name, _) if name == "WritableState" => "State".into(),
             Self::Generic(name, args) => format!(
                 "{}[{}]",
                 match name.as_str() {

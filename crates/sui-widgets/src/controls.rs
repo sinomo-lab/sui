@@ -35,7 +35,7 @@ use sui_core::{
     SemanticsTextRange, SemanticsValue, Size, ToggleState, Vector, WidgetId,
 };
 use sui_layout::{Axis, Constraints, IntrinsicSize, Padding as Insets};
-use sui_reactive::Observable;
+use sui_reactive::{Observable, Signal};
 use sui_runtime::{
     ArrangeCtx, Command, EventCtx, EventPhase, FrameClock, LayerOptions, MeasureCtx,
     OVERLAY_DISMISS_REQUEST, OutputColorRange, OverlayDismissPolicy, OverlayFocusBehavior,
@@ -6014,8 +6014,17 @@ impl TextArea {
         })
     }
 
+    /// Bind the edit buffer to a writable signal. Committed edits update the
+    /// signal before change callbacks run. External writes update the field
+    /// without firing those callbacks.
+    pub fn bind_value(mut self, signal: Signal<String>) -> Self {
+        self.editor
+            .bind_value(signal, EditableTextLineMode::MultiLine);
+        self
+    }
+
     pub fn value(mut self, value: impl Into<String>) -> Self {
-        self.editor.set_text(value);
+        self.editor.initial_value(value.into());
         self
     }
 
@@ -6024,7 +6033,7 @@ impl TextArea {
     }
 
     pub fn set_value(&mut self, value: impl Into<String>) {
-        self.editor.set_text(value);
+        self.editor.set_value(value.into());
     }
 
     /// Pins hover, press, or focus visuals; see [`InteractionPreview`].
@@ -6187,6 +6196,7 @@ impl TextArea {
     }
 
     fn apply_text_command(&mut self, ctx: &mut EventCtx, command: TextCommand) {
+        self.editor.sync_before_input();
         if let Some(command) = self.editor.text_command(
             ctx,
             command,
@@ -6267,6 +6277,7 @@ impl TextArea {
 
 impl Widget for TextArea {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        self.editor.sync_before_input();
         if !self.enabled.get() {
             // Disabled, the control takes no input, but it lets go of a
             // pointer it captured while enabled.
@@ -6448,6 +6459,7 @@ impl Widget for TextArea {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.editor.observe_value(ctx);
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
         let min_size = self.resolved_min_size();
@@ -8060,8 +8072,17 @@ impl TextInput {
         })
     }
 
+    /// Bind the edit buffer to a writable signal. Committed edits update the
+    /// signal before change callbacks run. External writes update the field
+    /// without firing those callbacks.
+    pub fn bind_value(mut self, signal: Signal<String>) -> Self {
+        self.editor
+            .bind_value(signal, EditableTextLineMode::SingleLine);
+        self
+    }
+
     pub fn value(mut self, value: impl Into<String>) -> Self {
-        self.editor.set_text(single_line_text(value.into()));
+        self.editor.initial_value(single_line_text(value.into()));
         self
     }
 
@@ -8075,7 +8096,7 @@ impl TextInput {
     }
 
     pub fn set_value(&mut self, value: impl Into<String>) {
-        self.editor.set_text(single_line_text(value.into()));
+        self.editor.set_value(single_line_text(value.into()));
     }
 
     /// Pins hover, press, or focus visuals; see [`InteractionPreview`].
@@ -8277,6 +8298,7 @@ impl TextInput {
     }
 
     fn apply_text_command(&mut self, ctx: &mut EventCtx, command: TextCommand) {
+        self.editor.sync_before_input();
         if let Some(command) = self.editor.text_command(
             ctx,
             command,
@@ -8465,6 +8487,7 @@ impl TextInput {
 
 impl Widget for TextInput {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        self.editor.sync_before_input();
         if !self.enabled.get() {
             // Disabled, the control takes no input, but it lets go of a
             // pointer it captured while enabled.
@@ -8633,6 +8656,7 @@ impl Widget for TextInput {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.editor.observe_value(ctx);
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
         let min_size = self.resolved_min_size();
@@ -8964,6 +8988,12 @@ impl PasswordInput {
         self
     }
 
+    /// Bind the field's text as in [`TextInput::bind_value`].
+    pub fn bind_value(mut self, signal: Signal<String>) -> Self {
+        self.inner = self.inner.bind_value(signal);
+        self
+    }
+
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.inner = self.inner.value(value);
         self
@@ -9185,6 +9215,12 @@ impl DateTimeInput {
 
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.inner = self.inner.placeholder(placeholder);
+        self
+    }
+
+    /// Bind the field's text as in [`TextInput::bind_value`].
+    pub fn bind_value(mut self, signal: Signal<String>) -> Self {
+        self.inner = self.inner.bind_value(signal);
         self
     }
 

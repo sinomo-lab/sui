@@ -26,7 +26,7 @@ const app = new sui.App().window(
     ),
 );
 
-const timer = setInterval(() => seconds.set(Number(seconds.get()) + 1), 1000);
+const timer = setInterval(() => seconds.update(n => n + 1), 1000);
 try {
   await app.run();
 } finally {

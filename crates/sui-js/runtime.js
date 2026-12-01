@@ -147,6 +147,7 @@ export function createApi(native, host) {
   const { State, StateSubscription } = native;
   const nativeWatch = State.prototype.watch;
   const nativeSelect = State.prototype.select;
+  const nativeUpdate = State.prototype.update;
 
   StateSubscription.prototype[disposeSymbol] = function () {
     this.unsubscribe();
@@ -160,6 +161,20 @@ export function createApi(native, host) {
 
   State.prototype.select = function (selector) {
     return nativeSelect.call(this, guard(selector));
+  };
+
+  State.prototype.update = function (updater) {
+    checkCallback(updater);
+    return nativeUpdate.call(this, guard(value => {
+      const next = updater(value);
+      if (typeof next !== "string" && typeof next !== "number" && typeof next !== "boolean") {
+        if (next != null && typeof next.then === "function") {
+          track(next);
+        }
+        throw new TypeError("State.update() must return a string, number, or boolean synchronously");
+      }
+      return next;
+    }));
   };
 
   State.prototype.changed = function (options = {}) {

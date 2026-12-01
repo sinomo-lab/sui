@@ -80,13 +80,32 @@ impl BindingState {
 
     pub fn set(&self, value: impl Into<BindingValue>) {
         let value = value.into();
-        if let Some(handle) = recover_lock(&self.inner.ui_handle).clone()
+        self.write(move |_| Some(value));
+    }
+
+    /// Transform the current value when this write reaches the UI queue.
+    /// Returning `None` leaves the state alone if the host callback failed.
+    pub fn update(
+        &self,
+        update: impl FnOnce(BindingValue) -> Option<BindingValue> + Send + 'static,
+    ) {
+        self.write(move |state| update(state.get()));
+    }
+
+    fn write(&self, compute: impl FnOnce(&Self) -> Option<BindingValue> + Send + 'static) {
+        let apply = move |state: &Self| {
+            if let Some(value) = compute(state) {
+                state.set_immediate(value);
+            }
+        };
+        let handle = recover_lock(&self.inner.ui_handle).clone();
+        if let Some(handle) = handle
             && !handle.is_draining()
         {
             let state = self.clone();
-            handle.post(move || state.set_immediate(value));
+            handle.post(move || apply(&state));
         } else {
-            self.set_immediate(value);
+            apply(self);
         }
     }
 

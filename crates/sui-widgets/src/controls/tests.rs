@@ -6564,6 +6564,113 @@ fn text_area_supports_multiline_input() -> Result<()> {
 }
 
 #[test]
+fn bound_text_input_updates_validation_and_resets_without_change_callbacks() -> Result<()> {
+    let name = Signal::new(String::new());
+    let valid = name.select(|name| !name.trim().is_empty());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::clone(&seen);
+    let model = name.clone();
+    let (mut runtime, window) = build_runtime(
+        crate::containers::Flex::vertical()
+            .with_child(
+                TextInput::new("Name")
+                    .on_change(move |text| {
+                        assert_eq!(model.get(), text);
+                        changes.borrow_mut().push(text);
+                    })
+                    .bind_value(name.clone()),
+            )
+            .with_child(Button::new("Save").enabled_from(valid)),
+    );
+    let output = runtime.render(window)?;
+    let field = text_input_semantics(&output).id;
+    let save_disabled = |output: &RenderOutput| {
+        output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Button)
+            .unwrap()
+            .state
+            .disabled
+    };
+    assert!(save_disabled(&output));
+    runtime.handle_semantics_action(
+        window,
+        field,
+        SemanticsActionRequest::InsertText("Ada".into()),
+    )?;
+    assert!(!save_disabled(&runtime.render(window)?));
+
+    name.set("New\r\nname".into());
+    let reset = runtime.render(window)?;
+    assert_eq!(
+        text_input_semantics(&reset).value,
+        Some(SemanticsValue::Text("Newname".into()))
+    );
+    name.set(String::new());
+    let empty = runtime.render(window)?;
+    assert!(save_disabled(&empty));
+    assert_eq!(text_input_semantics(&empty).id, field);
+    assert_eq!(&*seen.borrow(), &["Ada"]);
+    Ok(())
+}
+
+#[test]
+fn bound_text_input_keeps_selection_and_preedit_on_signal_echo() -> Result<()> {
+    let value = Signal::new("abc".to_string());
+    let (mut runtime, window) = narrow_text_input(TextInput::new("Name").bind_value(value.clone()));
+    focus_text_input(&mut runtime, window)?;
+    let field = text_input_semantics(&runtime.render(window)?).id;
+    runtime.handle_semantics_action(
+        window,
+        field,
+        SemanticsActionRequest::SetSelection(SemanticsTextRange::new(1, 2)),
+    )?;
+    runtime.handle_event(window, Event::Ime(ImeEvent::CompositionStart))?;
+    runtime.handle_event(
+        window,
+        Event::Ime(ImeEvent::CompositionUpdate {
+            text: "文".into(),
+            cursor_range: None,
+        }),
+    )?;
+    value.mark_changed();
+    let preedit = runtime.render(window)?;
+    assert_eq!(value.get(), "abc");
+    assert_eq!(
+        text_input_semantics(&preedit).value,
+        Some(SemanticsValue::Text("a文c".into()))
+    );
+    runtime.handle_event(
+        window,
+        Event::Ime(ImeEvent::CompositionCommit { text: "中".into() }),
+    )?;
+    assert_eq!(value.get(), "a中c");
+
+    // An external write followed by input before a render edits the new buffer.
+    value.set("new".into());
+    runtime.handle_semantics_action(
+        window,
+        field,
+        SemanticsActionRequest::InsertText("!".into()),
+    )?;
+    assert_eq!(value.get(), "new!");
+    Ok(())
+}
+
+#[test]
+fn text_area_binding_keeps_line_breaks_and_set_value_writes_back() {
+    let value = Signal::new("first\nsecond".to_string());
+    let mut area = TextArea::new("Notes").bind_value(value.clone());
+    assert_eq!(area.current_value(), "first\nsecond");
+    area.set_value("two\nlines");
+    assert_eq!(value.get(), "two\nlines");
+    let mut detached = area.value("local");
+    detached.set_value("fixed");
+    assert_eq!(value.get(), "two\nlines");
+}
+
+#[test]
 fn text_inputs_apply_typed_semantic_value_selection_and_edit_actions() -> Result<()> {
     let input_changes = Rc::new(RefCell::new(Vec::new()));
     let on_input_change = Rc::clone(&input_changes);

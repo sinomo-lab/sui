@@ -11,242 +11,71 @@ Run the repository example with:
 cargo run -p sinomo-ui --example stateful_form
 ```
 
-## What this example teaches
+## Bind the edit buffers
 
-The form demonstrates four important SUI patterns:
-
-1. Editable widgets own transient editing details such as the caret and text
-   selection.
-2. Application data lives outside the widget in an `Rc<RefCell<T>>` on the UI
-   thread.
-3. Input callbacks copy completed values into that application model.
-4. Dynamic readers and explicit invalidation update dependent widgets without
-   rebuilding the editable inputs.
-
-SUI widgets are UI-thread-owned and do not need to be `Send`. `Rc<RefCell<T>>`
-is therefore a compact choice for local application state. For background work,
-use a channel or synchronized queue and wake the UI through `UiHandle` instead.
-
-## 1. Define application state
-
-The example keeps only domain values and submission state in the model:
+The application owns a signal for each domain value. The field owns its caret,
+selection, undo history, and IME preedit. A user edit updates the signal before
+any `on_change` callback runs.
 
 ```rust
-use std::{cell::RefCell, rc::Rc};
+use sui::prelude::*;
 
-#[derive(Debug)]
-struct FormState {
-    name: String,
-    password: String,
-    scheduled_for: String,
-    submissions: u32,
-}
-
-impl Default for FormState {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            password: String::new(),
-            scheduled_for: "2026-07-18 10:00".to_string(),
-            submissions: 0,
-        }
-    }
-}
-
-impl FormState {
-    fn can_submit(&self) -> bool {
-        !self.name.trim().is_empty()
-            && self.password.chars().count() >= 8
-            && !self.scheduled_for.trim().is_empty()
-    }
-
-    fn status(&self) -> String {
-        if self.submissions == 0 {
-            format!(
-                "Draft for {} · {} password characters · scheduled {}",
-                display_name(&self.name),
-                self.password.chars().count(),
-                self.scheduled_for
-            )
-        } else {
-            format!(
-                "Saved {} time(s) for {} at {}",
-                self.submissions,
-                display_name(&self.name),
-                self.scheduled_for
-            )
-        }
-    }
-}
-
-fn display_name(name: &str) -> &str {
-    if name.trim().is_empty() {
-        "an unnamed user"
-    } else {
-        name.trim()
-    }
-}
-
-let state = Rc::new(RefCell::new(FormState::default()));
-```
-
-Do not add caret position, selection ranges, hover flags, or undo history to
-this structure. `TextInput`, `PasswordInput`, and `DateTimeInput` already own
-their editing behavior. The application model only needs the resulting values.
-
-## 2. Connect an input callback
-
-Each callback gets its own cheap `Rc` clone:
-
-```rust,ignore
-let name_state = Rc::clone(&state);
-let name = TextInput::new("Display name")
+let name = Signal::new(String::new());
+let name_field = TextInput::new("Display name")
     .placeholder("Ada Lovelace")
-    .min_width(360.0)
-    .theme(theme)
-    .on_change_with_ctx(move |ctx, value| {
-        name_state.borrow_mut().name = value;
-        refresh_window(ctx);
-    });
+    .bind_value(name.clone());
 ```
 
-The constructor argument is the input's accessible name. `placeholder` is
-visual guidance, not a replacement for a stable name. `on_change_with_ctx`
-provides both the new value and an `EventCtx`; use the simpler `on_change` when
-no other widget depends on the change.
+The first argument is the accessible name. A placeholder provides a visual hint.
+`PasswordInput` uses the same binding and masks the text on screen. The example
+derives a password length for validation so the status label only receives the
+length. `DateTimeInput` binds a string as well. The application owns date parsing
+and timezone selection.
 
-Single-line inputs support caret movement, range selection, copy, cut, paste,
-and platform IME events. Newlines pasted into a single-line input are removed.
+## Derive validation and status
 
-## 3. Use specialized input wrappers
-
-`PasswordInput` has the same callback model as `TextInput` but paints masked
-graphemes and exposes password semantics to accessibility adapters:
+Use `select` for a value derived from one signal and `sui::combine` for several.
+Bind the results to the button and label. The runtime updates each dependent
+widget when the result changes.
 
 ```rust,ignore
-let password_state = Rc::clone(&state);
-let password = PasswordInput::new("Password")
-    .placeholder("At least eight characters")
-    .theme(theme)
-    .on_change_with_ctx(move |ctx, value| {
-        password_state.borrow_mut().password = value;
-        refresh_window(ctx);
-    });
+let password_length = password.select(|text| text.chars().count());
+let can_submit = sui::combine(
+    (name.clone(), password_length, scheduled_for.clone()),
+    |(name, length, schedule)| {
+        !name.trim().is_empty() && *length >= 8 && !schedule.trim().is_empty()
+    },
+);
+let save = Button::new("Save profile")
+    .enabled_from(can_submit)
+    .on_press(move || { submissions.update(|count| *count += 1); });
 ```
 
-The callback receives the real value. Treat it as sensitive application data:
-do not log it, echo it in a label, or keep it longer than necessary.
+The example binds a second selector to `Label::text_from` for the draft and
+submission summaries. Reset uses `sui::batch` to write the initial values to
+the signals together. The fields display those values on the next update.
 
-`DateTimeInput` is intentionally a lightweight local text field:
+## Lay out the form
+
+`row!` and `column!` accept different widget types and return a `Flex`.
+Import the macros by name when using their short spellings.
 
 ```rust,ignore
-let initial_schedule = state.borrow().scheduled_for.clone();
-let schedule_state = Rc::clone(&state);
-let scheduled_for = DateTimeInput::new("Scheduled for")
-    .value(initial_schedule)
-    .theme(theme)
-    .on_change_with_ctx(move |ctx, value| {
-        schedule_state.borrow_mut().scheduled_for = value;
-        refresh_window(ctx);
-    });
+use sui::{column, row};
+
+let form = column![
+    name_field,
+    password_field,
+    schedule_field,
+    row![save, reset].gap(8.0),
+    status_label,
+].gap(12.0);
 ```
 
-Its suggested format is `YYYY-MM-DD HH:MM`, but it stores a string. The
-application owns parsing, validation, locale display, timezone selection, and
-conversion to an instant. This avoids silently guessing a timezone.
+The example places the form inside a padded panel and window. Use
+`align_items(Alignment::Stretch)` to stretch fields along the cross axis.
 
-## 4. Update dependent readouts
-
-`Label::text_when` reads current model data instead of owning a fixed string:
-
-```rust,ignore
-let status_state = Rc::clone(&state);
-let status = Label::new("Draft")
-    .text_when(move || status_state.borrow().status())
-    .theme(theme)
-    .color(theme.palette.text_muted);
-```
-
-The label may change size, and a button's enabled semantics may also change.
-Request a window-level measure, paint, and semantics refresh after modifying the
-shared model:
-
-```rust,ignore
-use sui::{InvalidationKind, InvalidationRequest, InvalidationTarget};
-
-fn refresh_window(ctx: &mut EventCtx) {
-    let target = InvalidationTarget::Window(ctx.window_id());
-    for kind in [
-        InvalidationKind::Measure,
-        InvalidationKind::Paint,
-        InvalidationKind::Semantics,
-    ] {
-        ctx.request(InvalidationRequest::new(target, kind));
-    }
-}
-```
-
-Widget-local helpers such as `ctx.request_paint()` are appropriate when only
-the callback owner changed. A window target is deliberate here because the
-input changes sibling widgets: the status label and submit button.
-
-This approach preserves the input widget instances. Rebuilding the whole form
-on each keystroke would replace their caret, selection, and focus state.
-
-## 5. Make actions depend on model state
-
-`enabled_when` evaluates a reader against the latest model. The activation
-callback mutates the same model and refreshes the dependent status label:
-
-```rust,ignore
-let enabled_state = Rc::clone(&state);
-let submit_state = Rc::clone(&state);
-
-let submit = Button::primary("Save profile")
-    .theme(theme)
-    .enabled_when(move || enabled_state.borrow().can_submit())
-    .on_press_with_ctx(move |ctx| {
-        submit_state.borrow_mut().submissions += 1;
-        refresh_window(ctx);
-    });
-```
-
-Keep each `RefCell` borrow short. Do not call application callbacks while a
-mutable borrow is still active; update the model, let the borrow end, and then
-request invalidation.
-
-## 6. Compose the layout
-
-A vertical `Stack` is sufficient for the form fields. A panel surface provides
-visual grouping, and a window surface paints the root background:
-
-```rust,ignore
-let form = Stack::vertical()
-    .gap(12.0)
-    .alignment(Alignment::Start)
-    .with_child(Label::new("Create a profile").theme(theme))
-    .with_child(name)
-    .with_child(password)
-    .with_child(scheduled_for)
-    .with_child(submit)
-    .with_child(status);
-
-let card = Surface::panel(form)
-    .theme(theme)
-    .padding(Insets::all(20.0));
-
-let root = Surface::window(card)
-    .theme(theme)
-    .padding(Insets::all(24.0))
-    .fill();
-```
-
-Use `Alignment::Stretch` when every field should occupy the available cross
-axis. Use `Flex` for action rows, toolbars, wrapping controls, or layouts with a
-growing content region. `min_width` is a hint for desktop form density; remove
-or lower it for narrow/mobile layouts.
-
-## 7. Apply one theme value
+## Apply a theme
 
 The runnable example starts with `DefaultTheme::dark()` and passes that value
 to every control and surface. `DefaultTheme` is `Copy`, so this does not require

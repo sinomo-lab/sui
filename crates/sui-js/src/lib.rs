@@ -2716,6 +2716,21 @@ impl JsState {
         self.inner.set(binding_value_from_js(value));
     }
 
+    #[napi]
+    pub fn update(&self, env: Env, updater: JsStateSelector<'_>) -> Result<()> {
+        let env = JsEnvHandle::from_env(env);
+        let updater = updater.create_ref()?;
+        self.inner.update(move |value| {
+            updater
+                .borrow_back(&env.to_env())
+                .ok()?
+                .call(FnArgs::from((binding_value_to_js(value),)))
+                .ok()
+                .map(binding_value_from_js)
+        });
+        Ok(())
+    }
+
     #[napi(getter)]
     pub fn text(&self) -> String {
         self.inner.label_text()

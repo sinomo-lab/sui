@@ -131,7 +131,7 @@ descriptor StatusBarSegment
   python class
   js class
   api class
-    constructor(text: State | BindingValue, tone?: SemanticTone | string, minWidth?: number, expand?: boolean);
+    constructor(text: ReadableState | BindingValue, tone?: SemanticTone | string, minWidth?: number, expand?: boolean);
   endapi
   docs StatusBarSegment
 end
@@ -171,7 +171,7 @@ widget Label
   core_constructor label
   python function py_label
   js function js_label
-  api function Label(value: State | BindingValue, semanticName?: string, color?: Color, fontSize?: number, lineHeight?: number, weight?: int, singleLine?: boolean, selectable?: boolean): Widget;
+  api function Label(value: ReadableState | BindingValue, semanticName?: string, color?: Color, fontSize?: number, lineHeight?: number, weight?: int, singleLine?: boolean, selectable?: boolean): Widget;
   docs Label
   compat
 end
@@ -181,7 +181,7 @@ widget Button
   core_constructor button
   python function py_button
   js function js_button
-  api function Button(label: State | BindingValue, onPress?: () => void, enabled?: State | boolean | number, appearance?: "filled" | "tonal" | "outline" | "ghost", tone?: SemanticTone | string, icon?: IconGlyph | string, minWidth?: number, semanticName?: string, description?: string): Widget;
+  api function Button(label: ReadableState | BindingValue, onPress?: () => void, enabled?: ReadableState | boolean | number, appearance?: "filled" | "tonal" | "outline" | "ghost", tone?: SemanticTone | string, icon?: IconGlyph | string, minWidth?: number, semanticName?: string, description?: string): Widget;
   docs Button
   compat
 end
@@ -201,7 +201,7 @@ widget IconButton
   core_constructor icon_button
   python function py_icon_button
   js function js_icon_button
-  api function IconButton(glyph: IconGlyph | string, label: State | BindingValue, selected?: State | boolean | number, enabled?: State | boolean | number, size?: number, iconSize?: number, description?: string, onPress?: () => void): Widget;
+  api function IconButton(glyph: IconGlyph | string, label: ReadableState | BindingValue, selected?: ReadableState | boolean | number, enabled?: ReadableState | boolean | number, size?: number, iconSize?: number, description?: string, onPress?: () => void): Widget;
   docs IconButton
   compat
 end
@@ -211,7 +211,7 @@ widget Link
   core_constructor link
   python function py_link
   js function js_link
-  api function Link(label: State | BindingValue, url: State | BindingValue, semanticName?: string, enabled?: State | boolean | number, onOpen?: (url: string) => void): Widget;
+  api function Link(label: ReadableState | BindingValue, url: ReadableState | BindingValue, semanticName?: string, enabled?: ReadableState | boolean | number, onOpen?: (url: string) => void): Widget;
   docs Link
   compat
 end
@@ -221,7 +221,7 @@ widget Checkbox
   core_constructor checkbox
   python function py_checkbox
   js function js_checkbox
-  api function Checkbox(label: State | BindingValue, checked?: State | boolean | number, onChange?: (checked: boolean) => void, enabled?: State | boolean | number, semanticName?: string): Widget;
+  api function Checkbox(label: ReadableState | BindingValue, checked?: WritableState<boolean> | boolean | number, onChange?: (checked: boolean) => void, enabled?: ReadableState | boolean | number, semanticName?: string): Widget;
   docs Checkbox
   compat
 end
@@ -231,7 +231,7 @@ widget Switch
   core_constructor switch
   python function py_switch
   js function js_switch
-  api function Switch(label: State | BindingValue, checked?: State | boolean | number, onChange?: (checked: boolean) => void, enabled?: State | boolean | number, semanticName?: string): Widget;
+  api function Switch(label: ReadableState | BindingValue, checked?: WritableState<boolean> | boolean | number, onChange?: (checked: boolean) => void, enabled?: ReadableState | boolean | number, semanticName?: string): Widget;
   docs Switch
   compat
 end
@@ -241,7 +241,7 @@ widget RadioButton
   core_constructor radio_button
   python function py_radio_button
   js function js_radio_button
-  api function RadioButton(label: State | BindingValue, checked?: State | boolean | number, onChange?: (checked: boolean) => void, enabled?: State | boolean | number, semanticName?: string): Widget;
+  api function RadioButton(label: ReadableState | BindingValue, checked?: WritableState<boolean> | boolean | number, onChange?: (checked: boolean) => void, enabled?: ReadableState | boolean | number, semanticName?: string): Widget;
   docs RadioButton
   compat
 end
@@ -251,7 +251,7 @@ widget RadioGroup
   core_constructor radio_group
   python function py_radio_group
   js function js_radio_group
-  api function RadioGroup(name: State | BindingValue, options: string[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function RadioGroup(name: ReadableState | BindingValue, options: string[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs RadioGroup
   compat
 end
@@ -261,7 +261,7 @@ widget SegmentedControl
   core_constructor segmented_control
   python function py_segmented_control
   js function js_segmented_control
-  api function SegmentedControl(name: State | BindingValue, items: SegmentedControlItem[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function SegmentedControl(name: ReadableState | BindingValue, items: SegmentedControlItem[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs SegmentedControl
   compat
 end
@@ -271,7 +271,7 @@ widget Breadcrumb
   core_constructor breadcrumb
   python function py_breadcrumb
   js function js_breadcrumb
-  api function Breadcrumb(name: State | BindingValue, items: string[], current?: State | number | boolean, onActivate?: (index: int, value: string) => void): Widget;
+  api function Breadcrumb(name: ReadableState | BindingValue, items: string[], current?: WritableState<number> | number | boolean, onActivate?: (index: int, value: string) => void): Widget;
   docs Breadcrumb
   compat
 end
@@ -279,7 +279,7 @@ end
 alias PathBar
   python function py_path_bar
   js function js_path_bar
-  api function PathBar(name: State | BindingValue, items: string[], current?: State | number | boolean, onActivate?: (index: int, value: string) => void): Widget;
+  api function PathBar(name: ReadableState | BindingValue, items: string[], current?: WritableState<number> | number | boolean, onActivate?: (index: int, value: string) => void): Widget;
   docs PathBar
 end
 
@@ -288,7 +288,7 @@ widget ListView
   core_constructor list_view
   python function py_list_view
   js function js_list_view
-  api function ListView(name: State | BindingValue, items: (string | ListItem)[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function ListView(name: ReadableState | BindingValue, items: (string | ListItem)[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs ListView
   compat
 end
@@ -298,7 +298,7 @@ widget Table
   core_constructor table
   python function py_table
   js function js_table
-  api function Table(name: State | BindingValue, columns: TableColumn[], rows: TableRow[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function Table(name: ReadableState | BindingValue, columns: TableColumn[], rows: TableRow[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs Table
   compat
 end
@@ -306,7 +306,7 @@ end
 alias DataGrid
   python function py_data_grid
   js function js_data_grid
-  api function DataGrid(name: State | BindingValue, columns: TableColumn[], rows: TableRow[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function DataGrid(name: ReadableState | BindingValue, columns: TableColumn[], rows: TableRow[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs DataGrid
 end
 
@@ -315,7 +315,7 @@ widget Slider
   core_constructor slider
   python function py_slider
   js function js_slider
-  api function Slider(name: State | BindingValue, value?: State | number | boolean, min? as min_value: number, max? as max_value: number, step?: number, onChange?: (value: number) => void, enabled?: State | boolean | number): Widget;
+  api function Slider(name: ReadableState | BindingValue, value?: WritableState<number> | number | boolean, min? as min_value: number, max? as max_value: number, step?: number, onChange?: (value: number) => void, enabled?: ReadableState | boolean | number): Widget;
   docs Slider
   compat
 end
@@ -325,7 +325,7 @@ widget NumberInput
   core_constructor number_input
   python function py_number_input
   js function js_number_input
-  api function NumberInput(name: State | BindingValue, value?: State | number | boolean, min? as min_value: number, max? as max_value: number, step?: number, precision?: int, onChange?: (value: number) => void, enabled?: State | boolean | number): Widget;
+  api function NumberInput(name: ReadableState | BindingValue, value?: WritableState<number> | number | boolean, min? as min_value: number, max? as max_value: number, step?: number, precision?: int, onChange?: (value: number) => void, enabled?: ReadableState | boolean | number): Widget;
   docs NumberInput
   compat
 end
@@ -335,7 +335,7 @@ widget Select
   core_constructor select
   python function py_select
   js function js_select
-  api function Select(name: State | BindingValue, options: string[], selected?: State | number | boolean, placeholder?: string, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function Select(name: ReadableState | BindingValue, options: string[], selected?: WritableState<number> | number | boolean, placeholder?: string, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs Select
   compat
 end
@@ -345,7 +345,7 @@ widget ProgressBar
   core_constructor progress_bar
   python function py_progress_bar
   js function js_progress_bar
-  api function ProgressBar(name: State | BindingValue, value?: State | number | boolean, min? as min_value: number, max? as max_value: number, showValue?: boolean): Widget;
+  api function ProgressBar(name: ReadableState | BindingValue, value?: ReadableState | number | boolean, min? as min_value: number, max? as max_value: number, showValue?: boolean): Widget;
   docs ProgressBar
   compat
 end
@@ -355,7 +355,7 @@ widget SignalMeter
   core_constructor signal_meter
   python function py_signal_meter
   js function js_signal_meter
-  api function SignalMeter(name: State | BindingValue, active?: State | boolean | number, description?: string, bars?: int, size?: Size): Widget;
+  api function SignalMeter(name: ReadableState | BindingValue, active?: ReadableState | boolean | number, description?: string, bars?: int, size?: Size): Widget;
   docs SignalMeter
   compat
 end
@@ -365,7 +365,7 @@ widget StatusBadge
   core_constructor status_badge
   python function py_status_badge
   js function js_status_badge
-  api function StatusBadge(label: State | BindingValue, tone?: SemanticTone | string, icon?: IconGlyph | string, minWidth?: number): Widget;
+  api function StatusBadge(label: ReadableState | BindingValue, tone?: SemanticTone | string, icon?: IconGlyph | string, minWidth?: number): Widget;
   docs StatusBadge
   compat
 end
@@ -375,7 +375,7 @@ widget StatusBar
   core_constructor status_bar
   python function py_status_bar
   js function js_status_bar
-  api function StatusBar(segments: StatusBarSegment[], name?: string, description?: State | BindingValue, height?: number): Widget;
+  api function StatusBar(segments: StatusBarSegment[], name?: string, description?: ReadableState | BindingValue, height?: number): Widget;
   docs StatusBar
   compat
 end
@@ -385,7 +385,7 @@ widget DetailRow
   core_constructor detail_row
   python function py_detail_row
   js function js_detail_row
-  api function DetailRow(label: State | BindingValue, value: State | BindingValue, maxValueLines?: int): Widget;
+  api function DetailRow(label: ReadableState | BindingValue, value: ReadableState | BindingValue, maxValueLines?: int): Widget;
   docs DetailRow
   compat
 end
@@ -395,7 +395,7 @@ widget BusyIndicator
   core_constructor busy_indicator
   python function py_busy_indicator
   js function js_busy_indicator
-  api function BusyIndicator(name: State | BindingValue, label?: State | BindingValue, size?: number): Widget;
+  api function BusyIndicator(name: ReadableState | BindingValue, label?: ReadableState | BindingValue, size?: number): Widget;
   docs BusyIndicator
   compat
 end
@@ -405,7 +405,7 @@ widget TextInput
   core_constructor text_input
   python function py_text_input
   js function js_text_input
-  api function TextInput(name: State | BindingValue, value?: State | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: State | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
+  api function TextInput(name: ReadableState | BindingValue, value?: WritableState<string> | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: ReadableState | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
   docs TextInput
   compat
 end
@@ -415,7 +415,7 @@ widget TextArea
   core_constructor text_area
   python function py_text_area
   js function js_text_area
-  api function TextArea(name: State | BindingValue, value?: State | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: State | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
+  api function TextArea(name: ReadableState | BindingValue, value?: WritableState<string> | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: ReadableState | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
   docs TextArea
   compat
 end
@@ -562,7 +562,7 @@ widget RebuildOnChange
   core_constructor rebuild_on_change
   python function py_rebuild_on_change
   js function js_rebuild_on_change
-  api function RebuildOnChange(states: State[], build: () => Widget): Widget;
+  api function RebuildOnChange(states: ReadableState[], build: () => Widget): Widget;
   docs RebuildOnChange
 end
 
@@ -625,7 +625,7 @@ layout Presence
   core_constructor presence
   python function py_presence
   js function js_presence
-  api function Presence(child: Widget, shown?: State | boolean | number, collapse?: boolean, appear?: boolean): Widget;
+  api function Presence(child: Widget, shown?: ReadableState | boolean | number, collapse?: boolean, appear?: boolean): Widget;
   docs Presence
   compat
 end
@@ -1028,7 +1028,7 @@ widget VirtualTable
   core_constructor virtual_table
   python function py_virtual_table
   js function js_virtual_table
-  api function VirtualTable(name: string, columns: VirtualTableColumn[], model: TableModel, selected?: State, rowHeight?: number, onChange?: (key: id) => void, onRowActivate?: (key: id) => void, onHeaderActivate?: (columnKey: id) => void, onColumnResize?: (columnKey: id, width: number) => void, onNearEnd?: () => void, enabled?: State | boolean | number): Widget;
+  api function VirtualTable(name: string, columns: VirtualTableColumn[], model: TableModel, selected?: TableSelectionState, rowHeight?: number, onChange?: (key: id) => void, onRowActivate?: (key: id) => void, onHeaderActivate?: (columnKey: id) => void, onColumnResize?: (columnKey: id, width: number) => void, onNearEnd?: () => void, enabled?: ReadableState | boolean | number): Widget;
   docs VirtualTable
 end
 
@@ -1077,7 +1077,7 @@ widget TreeView
   core_constructor tree_view
   python function py_tree_view
   js function js_tree_view
-  api function TreeView(name: State | BindingValue, items: TreeItem[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function TreeView(name: ReadableState | BindingValue, items: TreeItem[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs TreeView
 end
 
@@ -1096,7 +1096,7 @@ widget LayerList
   core_constructor layer_list
   python function py_layer_list
   js function js_layer_list
-  api function LayerList(name: State | BindingValue, items: LayerListItem[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function LayerList(name: ReadableState | BindingValue, items: LayerListItem[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs LayerList
 end
 
@@ -1137,7 +1137,7 @@ widget Menu
   core_constructor menu
   python function py_menu
   js function js_menu
-  api function Menu(name: State | BindingValue, items: MenuItem[], highlighted?: State | number | boolean, onActivate?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function Menu(name: ReadableState | BindingValue, items: MenuItem[], highlighted?: WritableState<number> | number | boolean, onActivate?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs Menu
 end
 
@@ -1155,7 +1155,7 @@ widget TabBar
   core_constructor tab_bar
   python function py_tab_bar
   js function js_tab_bar
-  api function TabBar(name: State | BindingValue, tabs: string[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, enabled?: State | boolean | number): Widget;
+  api function TabBar(name: ReadableState | BindingValue, tabs: string[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs TabBar
 end
 
@@ -1164,7 +1164,7 @@ widget Tabs
   core_constructor tabs
   python function py_tabs
   js function js_tabs
-  api function Tabs(name: State | BindingValue, tabs: string[], selected?: State | number | boolean, panels?: Widget[], onChange?: (index: int, label: string) => void, enabled?: State | boolean | number): Widget;
+  api function Tabs(name: ReadableState | BindingValue, tabs: string[], selected?: WritableState<number> | number | boolean, panels?: Widget[], onChange?: (index: int, label: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs Tabs
 end
 
@@ -1173,7 +1173,7 @@ widget Dialog
   core_constructor dialog
   python function py_dialog
   js function js_dialog
-  api function Dialog(title: State | BindingValue, content: Widget, open?: State | boolean | number, description?: string, modal?: boolean, dismissOnScrim?: boolean, maxWidth?: number, actions?: Widget[], onDismiss?: () => void): Widget;
+  api function Dialog(title: ReadableState | BindingValue, content: Widget, open?: WritableState<boolean> | boolean | number, description?: string, modal?: boolean, dismissOnScrim?: boolean, maxWidth?: number, actions?: Widget[], onDismiss?: () => void): Widget;
   docs Dialog
 end
 
@@ -1182,7 +1182,7 @@ widget CommandPalette
   core_constructor command_palette
   python function py_command_palette
   js function js_command_palette
-  api function CommandPalette(name: string, content: Widget, description?: string, open?: State | boolean | number, maxWidth?: number, onDismiss?: () => void): Widget;
+  api function CommandPalette(name: string, content: Widget, description?: string, open?: WritableState<boolean> | boolean | number, maxWidth?: number, onDismiss?: () => void): Widget;
   docs CommandPalette
   compat
 end
@@ -1237,7 +1237,7 @@ widget SemanticRegion
   core_constructor semantic_region
   python function py_semantic_region
   js function js_semantic_region
-  api function SemanticRegion(name: State | BindingValue, child: Widget, description?: State | BindingValue, role?: string): Widget;
+  api function SemanticRegion(name: ReadableState | BindingValue, child: Widget, description?: ReadableState | BindingValue, role?: string): Widget;
   docs SemanticRegion
 end
 
@@ -1309,7 +1309,7 @@ widget Popover
   core_constructor popover
   python function py_popover
   js function js_popover
-  api function Popover(name: string, trigger: Widget, content: Widget, open?: State | boolean | number, onOpenChange?: (open: boolean) => void): Widget;
+  api function Popover(name: string, trigger: Widget, content: Widget, open?: WritableState<boolean> | boolean | number, onOpenChange?: (open: boolean) => void): Widget;
   docs Popover
 end
 
@@ -1318,7 +1318,7 @@ widget ToolPalette
   core_constructor tool_palette
   python function py_tool_palette
   js function js_tool_palette
-  api function ToolPalette(name: string, items: ToolPaletteItem[], selected?: State | number | boolean, axis?: Axis, onChange?: (index: int, value: string) => void, extent?: number, padding?: number, gap?: number, itemSize?: number, iconSize?: number, background?: Color, divider?: boolean, enabled?: State | boolean | number): Widget;
+  api function ToolPalette(name: string, items: ToolPaletteItem[], selected?: WritableState<number> | number | boolean, axis?: Axis, onChange?: (index: int, value: string) => void, extent?: number, padding?: number, gap?: number, itemSize?: number, iconSize?: number, background?: Color, divider?: boolean, enabled?: ReadableState | boolean | number): Widget;
   docs ToolPalette
 end
 
@@ -1327,7 +1327,7 @@ widget PresetStrip
   core_constructor preset_strip
   python function py_preset_strip
   js function js_preset_strip
-  api function PresetStrip(name: string, presets: string[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, itemWidth?: number, itemHeight?: number, gap?: number, enabled?: State | boolean | number): Widget;
+  api function PresetStrip(name: string, presets: string[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, itemWidth?: number, itemHeight?: number, gap?: number, enabled?: ReadableState | boolean | number): Widget;
   docs PresetStrip
 end
 
@@ -1336,7 +1336,7 @@ widget BrowserTabBar
   core_constructor browser_tab_bar
   python function py_browser_tab_bar
   js function js_browser_tab_bar
-  api function BrowserTabBar(name: string, tabs: string[], selected?: State | number | boolean, onChange?: (index: int, value: string) => void, onClose?: (index: int, value: string) => void): Widget;
+  api function BrowserTabBar(name: string, tabs: string[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, onClose?: (index: int, value: string) => void): Widget;
   docs BrowserTabBar
 end
 
@@ -1345,7 +1345,7 @@ widget ColorPalette
   core_constructor color_palette
   python function py_color_palette
   js function js_color_palette
-  api function ColorPalette(name: string, swatches: ColorPaletteSwatch[], selected?: State | number | boolean, onChange?: (index: int, name: string, color: Color) => void, columns?: int, swatchSize?: number, gap?: number, enabled?: State | boolean | number): Widget;
+  api function ColorPalette(name: string, swatches: ColorPaletteSwatch[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, name: string, color: Color) => void, columns?: int, swatchSize?: number, gap?: number, enabled?: ReadableState | boolean | number): Widget;
   docs ColorPalette
 end
 
@@ -1354,7 +1354,7 @@ widget ColorPicker
   core_constructor color_picker
   python function py_color_picker
   js function js_color_picker
-  api function ColorPicker(name: string, color?: Color, onChange?: (color: Color) => void, showAlpha?: boolean, compact?: boolean, enabled?: State | boolean | number): Widget;
+  api function ColorPicker(name: string, color?: Color, onChange?: (color: Color) => void, showAlpha?: boolean, compact?: boolean, enabled?: ReadableState | boolean | number): Widget;
   docs ColorPicker
 end
 
@@ -1387,7 +1387,7 @@ widget PasswordInput
   core_constructor password_input
   python function py_password_input
   js function js_password_input
-  api function PasswordInput(name: State | BindingValue, value?: State | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: State | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
+  api function PasswordInput(name: ReadableState | BindingValue, value?: WritableState<string> | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: ReadableState | boolean | number, readOnly?: boolean, onSubmit?: (value: string) => void, onFocusChange?: (focused: boolean) => void): Widget;
   docs PasswordInput
   compat
 end
@@ -1397,7 +1397,7 @@ widget DateTimeInput
   core_constructor datetime_input
   python function py_datetime_input
   js function js_datetime_input
-  api function DateTimeInput(name: State | BindingValue, value?: State | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: State | boolean | number): Widget;
+  api function DateTimeInput(name: ReadableState | BindingValue, value?: WritableState<string> | BindingValue, placeholder?: string, onChange?: (value: string) => void, enabled?: ReadableState | boolean | number): Widget;
   docs DateTimeInput
   compat
 end
@@ -1407,7 +1407,7 @@ widget ActionCard
   core_constructor action_card
   python function py_action_card
   js function js_action_card
-  api function ActionCard(title: string, description: string, icon?: IconGlyph | string, tone?: SemanticTone | string, enabled?: State | boolean | number, onPress?: () => void): Widget;
+  api function ActionCard(title: string, description: string, icon?: IconGlyph | string, tone?: SemanticTone | string, enabled?: ReadableState | boolean | number, onPress?: () => void): Widget;
   docs ActionCard
   compat
 end
@@ -1467,7 +1467,7 @@ widget FramedField
   core_constructor framed_field
   python function py_framed_field
   js function js_framed_field
-  api function FramedField(child: Widget, name?: string, description?: string, padding?: number, minHeight?: number, fillWidth?: boolean, focused?: State | boolean | number, invalid?: State | boolean | number): Widget;
+  api function FramedField(child: Widget, name?: string, description?: string, padding?: number, minHeight?: number, fillWidth?: boolean, focused?: ReadableState | boolean | number, invalid?: ReadableState | boolean | number): Widget;
   docs FramedField
   compat
 end
@@ -1487,7 +1487,7 @@ widget PlacementBadge
   core_constructor placement_badge
   python function py_placement_badge
   js function js_placement_badge
-  api function PlacementBadge(label: State | BindingValue, icon?: IconGlyph | string, tone?: SemanticTone | string, current?: int, target?: int, minWidth?: number): Widget;
+  api function PlacementBadge(label: ReadableState | BindingValue, icon?: IconGlyph | string, tone?: SemanticTone | string, current?: int, target?: int, minWidth?: number): Widget;
   docs PlacementBadge
   compat
 end
@@ -1517,7 +1517,7 @@ widget SideSheet
   core_constructor side_sheet
   python function py_side_sheet
   js function js_side_sheet
-  api function SideSheet(title: string, body: Widget, description?: string, open?: State | boolean | number, modal?: boolean, dismissOnScrim?: boolean, placement?: "left" | "right", width?: number, headerAction?: Widget, actions?: Widget[], onDismiss?: () => void): Widget;
+  api function SideSheet(title: string, body: Widget, description?: string, open?: WritableState<boolean> | boolean | number, modal?: boolean, dismissOnScrim?: boolean, placement?: "left" | "right", width?: number, headerAction?: Widget, actions?: Widget[], onDismiss?: () => void): Widget;
   docs SideSheet
   compat
 end
@@ -1527,7 +1527,7 @@ widget BottomSheet
   core_constructor bottom_sheet
   python function py_bottom_sheet
   js function js_bottom_sheet
-  api function BottomSheet(title: string, body: Widget, description?: string, open?: State | boolean | number, modal?: boolean, dismissOnScrim?: boolean, height?: number, headerAction?: Widget, actions?: Widget[], onDismiss?: () => void): Widget;
+  api function BottomSheet(title: string, body: Widget, description?: string, open?: WritableState<boolean> | boolean | number, modal?: boolean, dismissOnScrim?: boolean, height?: number, headerAction?: Widget, actions?: Widget[], onDismiss?: () => void): Widget;
   docs BottomSheet
   compat
 end
@@ -1537,7 +1537,7 @@ widget SplitView
   core_constructor split_view
   python function py_split_view
   js function js_split_view
-  api function SplitView(first: Widget, second: Widget, axis?: Axis, name?: string, ratio?: State | number | boolean, minFirst?: number, minSecond?: number, dividerThickness?: number, onChange?: (ratio: number) => void): Widget;
+  api function SplitView(first: Widget, second: Widget, axis?: Axis, name?: string, ratio?: WritableState<number> | number | boolean, minFirst?: number, minSecond?: number, dividerThickness?: number, onChange?: (ratio: number) => void): Widget;
   docs SplitView
   compat
 end
@@ -1547,7 +1547,7 @@ widget SwitchView
   core_constructor switch_view
   python function py_switch_view
   js function js_switch_view
-  api function SwitchView(children: Widget[], selected?: State | number | boolean): Widget;
+  api function SwitchView(children: Widget[], selected?: ReadableState | number | boolean): Widget;
   docs SwitchView
   compat
 end

@@ -6,7 +6,7 @@ const opacity = new sui.State(0.65);
 const name = new sui.State("");
 
 function increment() {
-  count.set(Number(count.get()) + 1);
+  count.update(n => n + 1);
 }
 
 // Callbacks may be async; the app keeps running while they wait.

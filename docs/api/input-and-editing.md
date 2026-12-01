@@ -85,6 +85,29 @@ widget's current buffer, and `set_value(...)` replaces it when an owning custom
 widget has mutable access. `on_change` receives an owned string after edits;
 `on_change_with_ctx` additionally lets the callback invalidate other output.
 
+### Bind an editable value
+
+`TextInput`, `PasswordInput`, `DateTimeInput`, and `TextArea` accept
+`bind_value(Signal<String>)`. The signal supplies the initial text. User edits
+write back before change callbacks run. Setting the signal updates the retained
+field and its semantics on the next frame.
+
+```rust
+use sui::prelude::*;
+
+let name = Signal::new(String::new());
+let can_save = name.select(|text| !text.trim().is_empty());
+let field = TextInput::new("Name").bind_value(name.clone());
+let save = Button::new("Save").enabled_from(can_save);
+let form = sui::column![field, save].gap(8.0);
+```
+
+An equal displayed value preserves selection, undo history, and IME preedit.
+A different external value replaces the document and moves the caret to its end.
+Single-line fields strip line breaks for display and keep externally supplied
+signal values intact until the next edit. `set_value` writes through an active
+binding. A subsequent `value(...)` builder selects a fixed initial value instead.
+
 ## Selection and Clipboard
 
 Focused text fields support ordinary platform editing gestures:

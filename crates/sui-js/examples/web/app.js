@@ -18,7 +18,7 @@ const app = new sui.App().setTheme(sui.Theme.dark()).window(
         [
           sui.label("Hello from WebAssembly", { fontSize: 20 }),
           sui.label(count),
-          sui.button("Increment", { onPress: () => count.set(Number(count.get()) + 1) }),
+          sui.button("Increment", { onPress: () => count.update(n => n + 1) }),
           sui.button("Load", { onPress: load }),
           sui.label(status),
         ],

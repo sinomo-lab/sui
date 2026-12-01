@@ -80,7 +80,7 @@ const app = new sui.App().window(
     sui.column(
       [
         sui.label(count),
-        sui.button("Increment", { onPress: () => count.set(Number(count.get()) + 1) }),
+        sui.button("Increment", { onPress: () => count.update(n => n + 1) }),
       ],
       { gap: 8 },
     ),
@@ -336,6 +336,15 @@ bounds, actions, values, and interaction state; pass one to `running.hover`,
 `click`, `press`, or `fill` for locator-style deterministic tests.
 
 ## State and messages
+
+TypeScript infers `new sui.State(0)` as `State<number>`. A writable widget
+binding checks the value it writes back, so a text field accepts a string
+state and a checkbox accepts a boolean state. For an explicit union, use
+`new sui.State<"draft" | "saved">("draft")`.
+
+`count.update(n => n + 1)` reads the current value when its write runs.
+Consecutive updates to mounted state run in UI queue order. Return a scalar
+synchronously from the updater.
 
 `state.select(fn)` creates a retained derived state, and
 `state.watch(fn, { signal })` calls `fn` with each new value until its

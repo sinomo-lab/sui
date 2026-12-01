@@ -28,6 +28,12 @@ that remain meaningful to screen-reader users and test locators.
 
 ## A Form Layout
 
+Use `sui::row![a, b]` and `sui::column![a, b]` to create horizontal and
+vertical `Flex` containers. Both accept heterogeneous children, a trailing
+comma, or an empty list. Chain `.gap(...)`, `.wrap(...)`, or any other flex
+builder on the result. Import `use sui::{row, column};` for the short spellings.
+Explicitly importing `column` disambiguates Rust's built-in source-location macro.
+
 Use `Stack` for a simple sequence along one axis. It measures each child in
 order and places a fixed amount of spacing between children.
 

@@ -6,6 +6,17 @@ Versioning, with the usual expectation that the API may change during the
 
 ## [Unreleased]
 
+### Layout and state
+
+- Rust `sui::row![]` and `sui::column![]` build flex containers from child
+  widgets. Use `use sui::{row, column};` to call them by their short names.
+- `TextInput`, `TextArea`, `PasswordInput`, and `DateTimeInput` can bind their
+  edit buffers to a `Signal<String>` with `bind_value`.
+- TypeScript infers the scalar type of `State` and checks widget writebacks.
+  Code that intentionally stores several types can declare a union, such as
+  `new State<number | string>(0)`. JavaScript `state.update(fn)` transforms
+  the current value in UI queue order on both Node and WebAssembly.
+
 ### Docking
 
 - Dragging a dock tab is an ordinary drag whose payload is

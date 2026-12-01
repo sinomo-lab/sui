@@ -85,6 +85,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Check public TypeScript state types
+        run: npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --skipLibCheck --target ESNext --module NodeNext crates/sui-js/tests/state.types.ts
+
       - name: Install the WebAssembly target and the matching wasm-bindgen CLI
         shell: bash
         run: |

@@ -1,7 +1,7 @@
 // State values, derived states, watchers, and the promise helpers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sui } from "./support.js";
+import { capturingErrors, sui } from "./support.js";
 
 for (const value of [3, 2.5, true, "text"]) {
   test(`state keeps the ${typeof value} value ${value}`, () => {
@@ -14,6 +14,34 @@ for (const value of [3, 2.5, true, "text"]) {
 test("state rejects unsupported values", () => {
   assert.throws(() => new sui.State([1, 2]));
   assert.throws(() => new sui.State({}));
+});
+
+test("update applies in write order before and after mounting", () => {
+  const state = new sui.State(0);
+  state.update(n => n + 1);
+  assert.equal(state.get(), 1);
+  const app = new sui.App().window(new sui.Window("Counter").root(sui.label(state))).start();
+  state.set(10);
+  state.update(n => n + 1);
+  state.update(n => n * 2);
+  app.drain();
+  assert.equal(state.get(), 22);
+});
+
+test("a failed updater reports the error and preserves the current value", async () => {
+  const state = new sui.State(1);
+  const app = new sui.App().window(new sui.Window("Counter").root(sui.label(state))).start();
+  const errors = await capturingErrors(() => {
+    state.update(() => { throw new Error("update failed"); });
+    state.update(() => ({}));
+    state.update(n => n + 1);
+    app.drain();
+  });
+  assert.equal(state.get(), 2);
+  assert.deepEqual(errors.map(error => error.message), [
+    "update failed",
+    "State.update() must return a string, number, or boolean synchronously",
+  ]);
 });
 
 test("select and watch follow updates", () => {

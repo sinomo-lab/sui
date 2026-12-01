@@ -31,6 +31,17 @@ impl JsState {
         Ok(())
     }
 
+    #[wasm_bindgen]
+    pub fn update(&self, updater: Function) {
+        let updater = Local(updater);
+        self.inner.update(move |value| {
+            let next = updater
+                .call1(&JsValue::UNDEFINED, &binding_value_to_js(value))
+                .ok()?;
+            binding_value_from_js(&next).ok()
+        });
+    }
+
     #[wasm_bindgen(getter = text)]
     pub fn text(&self) -> String {
         self.inner.label_text()
