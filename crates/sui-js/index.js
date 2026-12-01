@@ -10,7 +10,7 @@ import { createApi } from "./runtime.js";
 function prebuiltPackage() {
   const { platform, arch } = process;
   if (platform === "win32") {
-    return `sinomo-ui-win32-${arch}-msvc`;
+    return `sinomo-ui-windows-${arch}`;
   }
   if (platform === "darwin") {
     return `sinomo-ui-darwin-${arch}`;
