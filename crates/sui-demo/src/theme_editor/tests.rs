@@ -474,6 +474,7 @@ fn picker_drags_repaint_the_preview_and_the_token_row() {
     )
     .bounds;
     let original = state.theme().palette.accent;
+    let hex_id = node(&output, SemanticsRole::TextInput, THEME_HEX_NAME).id;
     assert!(fills_in(&output, preview).contains(&rgba8(original)));
 
     let lightness = picker_slider(&output, "Lightness");
@@ -498,6 +499,7 @@ fn picker_drags_repaint_the_preview_and_the_token_row() {
         Some(SemanticsValue::Text(hex(edited)))
     );
     let hex_field = node(&output, SemanticsRole::TextInput, THEME_HEX_NAME);
+    assert_eq!(hex_field.id, hex_id);
     assert_eq!(hex_field.value, Some(SemanticsValue::Text(hex(edited))));
 }
 
@@ -513,16 +515,53 @@ fn hex_entry_updates_the_color_and_the_picker() {
     );
     let output = runtime.render(window_id).unwrap();
     let field = node(&output, SemanticsRole::TextInput, THEME_HEX_NAME);
-    set_value(&mut runtime, window_id, &field, "#E0115F");
+    let original = state.color(PRIMARY);
+    assert_eq!(field.value, Some(SemanticsValue::Text(hex(original))));
+    set_value(&mut runtime, window_id, &field, "#e0");
+    let output = runtime.render(window_id).unwrap();
+    assert_eq!(state.color(PRIMARY), original);
+    assert_eq!(
+        node(&output, SemanticsRole::TextInput, THEME_HEX_NAME).value,
+        Some(SemanticsValue::Text("#e0".into()))
+    );
+    set_value(&mut runtime, window_id, &field, "#e0115f");
 
     let output = runtime.render(window_id).unwrap();
     let ruby = parse_hex("#E0115F").unwrap();
     assert_eq!(state.theme().colors.primary, ruby);
+    assert_eq!(
+        node(&output, SemanticsRole::TextInput, THEME_HEX_NAME).value,
+        Some(SemanticsValue::Text("#e0115f".into()))
+    );
     let hue = range_value(&picker_slider(&output, "Hue"));
     assert!(
         (hue - f64::from(ruby.to_oklch().hue)).abs() < 0.5,
         "the picker follows the hex value: {hue}"
     );
+
+    let reset = node(&output, SemanticsRole::Button, "Reset to preset");
+    click(&mut runtime, window_id, reset.bounds);
+    let output = runtime.render(window_id).unwrap();
+    let restored = node(&output, SemanticsRole::TextInput, THEME_HEX_NAME);
+    assert_eq!(restored.id, field.id);
+    assert_eq!(restored.value, Some(SemanticsValue::Text(hex(original))));
+    assert_eq!(state.color(PRIMARY), original);
+}
+
+#[test]
+fn switching_tokens_discards_the_previous_hex_draft() {
+    let state = ThemeEditorState::new();
+    let (mut runtime, window_id) = editor_runtime(state.clone());
+    for name in ["Primary", "On primary", "Primary"] {
+        let output = reveal_row(&mut runtime, window_id, name);
+        let token = node(&output, SemanticsRole::Button, name);
+        click(&mut runtime, window_id, token.bounds);
+        let output = runtime.render(window_id).unwrap();
+        let field = node(&output, SemanticsRole::TextInput, THEME_HEX_NAME);
+        assert_eq!(field.value, token.value, "{name} opens with its own color");
+        set_value(&mut runtime, window_id, &field, "#e0");
+    }
+    assert_eq!(state.theme(), Preset::SuiLight.theme());
 }
 
 #[test]
@@ -537,6 +576,10 @@ fn role_override_select_adds_a_row_that_can_be_removed() {
     assert_eq!(state.overrides(), vec![RoleToken::FocusRing]);
     let row = node(&output, SemanticsRole::Button, "Focus ring role");
     assert_eq!(row.state.expanded, Some(true), "a new override opens");
+    assert_eq!(
+        node(&output, SemanticsRole::TextInput, THEME_HEX_NAME).value,
+        row.value
+    );
     let output = reveal_row(&mut runtime, window_id, "Remove override");
     let remove = node(&output, SemanticsRole::Button, "Remove override");
     click(&mut runtime, window_id, remove.bounds);

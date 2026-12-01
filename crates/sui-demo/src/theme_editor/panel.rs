@@ -7,7 +7,7 @@ use std::rc::Rc;
 use sui::SimpleColorPicker;
 use sui::prelude::*;
 
-use super::export::{hex, parse_hex, rust_source};
+use super::export::{parse_hex, rust_source};
 use super::state::{
     EditOrigin, MOTION_RANGE, PickerMode, Preset, RADIUS_RANGE, SPACING_RANGE, TEXT_RANGE,
     ThemeEditorState,
@@ -303,8 +303,6 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
     let reset_state = state.clone();
     let picker_state = state.clone();
     let picker_shell = Rc::clone(&shell);
-    let hex_state = state.clone();
-    let hex_shell = Rc::clone(&shell);
     let mode = state.picker_signal().get().mode;
     let reset_label = match token {
         Token::Source(_) => "Reset to preset",
@@ -343,19 +341,14 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
                 .on_change(move |color| change_state.set_color(token, color, EditOrigin::Picker)),
         )
     });
-    let hex_field = RebuildOnChange::key_from(state.hex_signal(), move |_| {
-        let change_state = hex_state.clone();
-        WidgetPod::new(
-            TextInput::new(THEME_HEX_NAME)
-                .value(hex(hex_state.color(token)))
-                .theme_when(clone_dev_theme_reader(&hex_shell))
-                .on_change(move |value| {
-                    if let Some(color) = parse_hex(&value) {
-                        change_state.set_color(token, color, EditOrigin::Hex);
-                    }
-                }),
-        )
-    });
+    let hex_field = TextInput::new(THEME_HEX_NAME)
+        .bind_value(state.hex_draft())
+        .theme_when(clone_dev_theme_reader(&shell))
+        .on_change(move |value| {
+            if let Some(color) = parse_hex(&value) {
+                state.set_color(token, color, EditOrigin::Hex);
+            }
+        });
     Padding::new(
         Insets {
             left: 8.0,

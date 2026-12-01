@@ -7,6 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 use sui::prelude::*;
 use sui::{Signal, SimpleColorPickerMode};
 
+use super::export::hex;
 use super::tokens::{RoleToken, SourceToken, Token};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,7 +240,8 @@ pub(super) struct ThemeEditorState {
     theme: Signal<DefaultTheme>,
     selected: Signal<Option<Token>>,
     picker: Signal<PickerKey>,
-    hex_revision: Signal<u64>,
+    /// The open field's text, including partially entered hex values.
+    hex_draft: Signal<String>,
     structure: Signal<u64>,
     summary: Signal<String>,
 }
@@ -257,7 +259,7 @@ impl ThemeEditorState {
                 mode: PickerMode::Oklch,
                 revision: 0,
             }),
-            hex_revision: Signal::new(0),
+            hex_draft: Signal::new(String::new()),
             structure: Signal::new(0),
             summary: Signal::new(String::new()),
         };
@@ -281,8 +283,8 @@ impl ThemeEditorState {
         self.picker.clone()
     }
 
-    pub(super) fn hex_signal(&self) -> Signal<u64> {
-        self.hex_revision.clone()
+    pub(super) fn hex_draft(&self) -> Signal<String> {
+        self.hex_draft.clone()
     }
 
     pub(super) fn structure_signal(&self) -> Signal<u64> {
@@ -304,7 +306,13 @@ impl ThemeEditorState {
     /// Opens `token`'s editor, or closes it when it is already open.
     pub(super) fn toggle(&self, token: Token) {
         let next = (self.selected.get() != Some(token)).then_some(token);
-        self.selected.set(next);
+        self.select_token(next);
+    }
+
+    fn select_token(&self, token: Option<Token>) {
+        self.hex_draft
+            .set(token.map(|t| hex(self.color(t))).unwrap_or_default());
+        self.selected.set(token);
     }
 
     pub(super) fn color(&self, token: Token) -> Color {
@@ -342,11 +350,11 @@ impl ThemeEditorState {
                 }
             }
         }
+        self.commit();
         match origin {
-            EditOrigin::Picker => self.bump_hex(),
+            EditOrigin::Picker => self.refresh_hex_draft(token),
             EditOrigin::Hex => self.bump_picker(),
         }
-        self.commit();
     }
 
     /// Returns a source color to its preset value, or removes a role
@@ -363,20 +371,19 @@ impl ThemeEditorState {
             }
         }
         if matches!(token, Token::Role(_)) {
-            self.selected.set(None);
+            self.select_token(None);
             self.bump_structure();
         }
-        self.bump_hex();
-        self.bump_picker();
         self.commit();
+        self.refresh_hex_draft(token);
+        self.bump_picker();
     }
 
     /// Starts over from `preset`, dropping every edit.
     pub(super) fn set_preset(&self, preset: Preset) {
         *self.recipe.borrow_mut() = ThemeRecipe::from_preset(preset);
-        self.selected.set(None);
+        self.select_token(None);
         self.bump_structure();
-        self.bump_hex();
         self.bump_picker();
         self.commit();
     }
@@ -407,7 +414,7 @@ impl ThemeEditorState {
     pub(super) fn add_override(&self, role: RoleToken) {
         let color = role.get(&self.theme.get().palette);
         self.recipe.borrow_mut().overrides.push((role, color));
-        self.selected.set(Some(Token::Role(role)));
+        self.select_token(Some(Token::Role(role)));
         self.bump_structure();
         self.commit();
     }
@@ -518,8 +525,10 @@ impl ThemeEditorState {
         self.structure.update(|revision| *revision += 1);
     }
 
-    fn bump_hex(&self) {
-        self.hex_revision.update(|revision| *revision += 1);
+    fn refresh_hex_draft(&self, token: Token) {
+        if self.selected.get() == Some(token) {
+            self.hex_draft.set(hex(self.color(token)));
+        }
     }
 
     fn bump_picker(&self) {
