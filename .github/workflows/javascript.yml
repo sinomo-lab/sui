@@ -6,13 +6,13 @@ name: JavaScript package
 # For a `v*` release tag, and when run manually, it also builds the npm
 # packages (`sinomo-ui` and one prebuilt addon package per platform) and
 # tests them installed in a clean directory:
-# - pushing a `v*` release tag publishes them with npm trusted publishing;
+# - pushing a `v*` release tag or an npm-only `npm-v*` tag publishes them;
 # - a manual run rehearses the release unless a tag is supplied from main.
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "npm-v*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -100,7 +100,7 @@ jobs:
 
   addons:
     name: Prebuilt addon (${{ matrix.platform }})
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     # Linux addons are built against glibc 2.28, like the Python wheels.
     container: ${{ matrix.container }}
@@ -126,7 +126,7 @@ jobs:
             runner: macos-latest
             target: x86_64-apple-darwin
             library: libsui_js.dylib
-          - platform: win32-x64-msvc
+          - platform: windows-x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             library: sui_js.dll
@@ -217,13 +217,13 @@ jobs:
       fail-fast: false
       matrix:
         node: [20, 24]
-        platform: [linux-x64-gnu, darwin-arm64, win32-x64-msvc]
+        platform: [linux-x64-gnu, darwin-arm64, windows-x64]
         include:
           - platform: linux-x64-gnu
             runner: ubuntu-latest
           - platform: darwin-arm64
             runner: macos-latest
-          - platform: win32-x64-msvc
+          - platform: windows-x64
             runner: windows-latest
     steps:
       - name: Check out repository
@@ -265,7 +265,7 @@ jobs:
   publish-npm:
     name: Publish to npm
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
       (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_tag != '')
     needs: [node, web, packages, packages-test]
     runs-on: ubuntu-latest
@@ -286,7 +286,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.publish_tag || github.ref_name }}
         run: |
           version=$(node -p 'require("./crates/sui-js/package.json").version')
-          if [ "v$version" != "$RELEASE_TAG" ]; then
+          if [ "v$version" != "${RELEASE_TAG#npm-}" ]; then
             echo "::error::Tag $RELEASE_TAG does not match package version $version"
             exit 1
           fi

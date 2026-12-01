@@ -33,7 +33,7 @@ for the host from one of its optional dependencies:
 | Linux arm64, glibc 2.28 or newer | `sinomo-ui-linux-arm64-gnu` |
 | macOS 11 or newer, Apple silicon | `sinomo-ui-darwin-arm64` |
 | macOS 11 or newer, Intel | `sinomo-ui-darwin-x64` |
-| Windows x64 | `sinomo-ui-win32-x64-msvc` |
+| Windows x64 | `sinomo-ui-windows-x64` |
 
 On other platforms, such as musl-based Linux, build the addon from source.
 Installing with `--omit=optional` leaves the addon out; the browser entry
