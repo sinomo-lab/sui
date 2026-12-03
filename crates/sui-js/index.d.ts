@@ -157,6 +157,8 @@ export interface NotificationOptions {
   duration?: number;
   persistent?: boolean;
   urgency?: "polite" | "assertive";
+  tone?: SemanticTone | string;
+  icon?: IconGlyph | string;
 }
 
 export class Point {

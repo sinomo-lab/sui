@@ -6256,7 +6256,7 @@ rich_document = sui.RichDocument('# Streaming report' + chr(10) + chr(10) + 'Rea
 sidebar_state = sui.ResponsiveSidebarState()
 master_detail_state = sui.MasterDetailState()
 notification_center = sui.NotificationCenter()
-notification_center.notify('Build complete', 'All tests passed')
+notification_center.notify('Build complete', 'All tests passed', tone='success', icon='check')
 virtual_model = sui.VirtualListModel('Virtual results', [
     sui.VirtualListItem(1, 'Virtual item one'),
     sui.VirtualListItem(2, 'Virtual item two'),

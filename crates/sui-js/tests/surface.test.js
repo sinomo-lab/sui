@@ -103,7 +103,14 @@ test("widget and API surface", () => {
   const notificationId = notifications.notify("Build complete", "All tests passed", {
     duration: 5,
     urgency: "polite",
+    tone: "success",
+    icon: "check",
   });
+  assert.equal(notifications.size, 1);
+  assert.throws(
+    () => notifications.notify("Build complete", "", { tone: "loud" }),
+    /unknown semantic tone 'loud'/,
+  );
   assert.equal(notifications.size, 1);
   // A toast fades in, so its first frame may paint nothing; its semantics are
   // published at once.

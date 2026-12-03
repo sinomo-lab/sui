@@ -255,6 +255,14 @@ fn every_story_renders_in(theme_name: &str) -> Result<()> {
             story.title,
             region.bounds
         );
+        // Stories show overlays in place. One in the window's overlay stack
+        // would float over the page and stay behind when the page scrolls.
+        let overlays = runtime.overlay_snapshot(window_id)?.overlays;
+        assert!(
+            overlays.is_empty(),
+            "{} floats an overlay over the page in {theme_name}: {overlays:?}",
+            story.title
+        );
     }
     Ok(())
 }

@@ -1,8 +1,10 @@
 use crate::application::normalized_option_name;
 use std::fmt;
+use sui::IconGlyph;
 use sui::NotificationCenter;
 use sui::NotificationId;
 use sui::NotificationUrgency;
+use sui::SemanticTone;
 use sui::TransientNotification;
 use sui::VirtualCollectionModel;
 
@@ -24,8 +26,13 @@ impl BindingNotificationCenter {
         message: impl Into<String>,
         duration: Option<f64>,
         urgency: &str,
+        tone: SemanticTone,
+        icon: Option<IconGlyph>,
     ) -> Result<u64, String> {
-        let mut notification = TransientNotification::new(title, message);
+        let mut notification = TransientNotification::new(title, message).tone(tone);
+        if let Some(icon) = icon {
+            notification = notification.icon(icon);
+        }
         notification = match duration {
             Some(duration) => notification.duration(duration),
             None => notification.persistent(),

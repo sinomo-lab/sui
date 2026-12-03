@@ -1387,6 +1387,8 @@ pub struct JsNotificationOptions {
     pub duration: Option<f64>,
     pub persistent: Option<bool>,
     pub urgency: Option<String>,
+    pub tone: Option<String>,
+    pub icon: Option<String>,
 }
 
 #[napi(js_name = "NotificationCenter")]
@@ -1415,6 +1417,8 @@ impl JsNotificationCenter {
             duration: None,
             persistent: None,
             urgency: None,
+            tone: None,
+            icon: None,
         });
         self.inner
             .notify(
@@ -1426,6 +1430,12 @@ impl JsNotificationCenter {
                     Some(options.duration.unwrap_or(5.0))
                 },
                 options.urgency.as_deref().unwrap_or("polite"),
+                semantic_tone_from_js(options.tone.as_deref().unwrap_or("neutral"))?,
+                options
+                    .icon
+                    .as_deref()
+                    .map(icon_glyph_from_js)
+                    .transpose()?,
             )
             .map(|id| id.to_string())
             .map_err(napi_invalid_arg)

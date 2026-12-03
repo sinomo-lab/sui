@@ -1,5 +1,5 @@
-use sui::PopoverAlignment;
 use sui::prelude::*;
+use sui::{PopoverAlignment, SemanticTone};
 
 use super::super::registry::{Category, Story, StoryCtx};
 use super::super::specimen::{Section, boxed, strip};
@@ -55,8 +55,8 @@ pub(super) const STORIES: [Story; 6] = [
         id: "notification",
         title: "Notification",
         api: "NotificationHost, TransientNotification",
-        summary: "Transient toasts for background results; assertive notifications interrupt.",
-        keywords: "toast snackbar alert message",
+        summary: "Transient toasts, pinned in place here. Tone marks the kind of news; urgency only affects screen readers.",
+        keywords: "toast snackbar alert message stack tone icon polite assertive",
         category: Category::Overlays,
         build: notification,
     },
@@ -282,32 +282,92 @@ fn dialog(ctx: &StoryCtx) -> Vec<Section> {
 
 fn notification(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
-    let host = |notification: TransientNotification| {
+    let host = |notifications: Vec<TransientNotification>| {
         let center = NotificationCenter::new();
-        center.push(notification.persistent());
-        SizedBox::new()
-            .width(340.0)
-            .height(96.0)
-            .child(NotificationHost::new(center).theme(theme).width(320.0))
+        for notification in notifications {
+            center.push(notification);
+        }
+        NotificationHost::new(center)
+            .theme(theme)
+            .width(280.0)
+            .show_inline()
     };
-    vec![strip(
-        theme,
-        "",
-        vec![
-            (
-                "Polite",
-                boxed(host(TransientNotification::new(
-                    "Workspace indexed",
-                    "42 files are ready for search.",
-                ))),
-            ),
-            (
-                "Assertive",
-                boxed(host(
-                    TransientNotification::new("Export failed", "The disk is full.")
-                        .urgency(NotificationUrgency::Assertive),
-                )),
-            ),
-        ],
-    )]
+    let tones = [
+        (SemanticTone::Accent, "New comment", IconGlyph::Chat),
+        (SemanticTone::Info, "Update available", IconGlyph::Download),
+        (SemanticTone::Success, "Changes saved", IconGlyph::Check),
+        (
+            SemanticTone::Warning,
+            "Storage almost full",
+            IconGlyph::Storage,
+        ),
+        (SemanticTone::Danger, "Export failed", IconGlyph::Alert),
+    ];
+    let toned = |with_icon: bool| {
+        host(
+            tones
+                .into_iter()
+                .map(|(tone, title, icon)| {
+                    let notification = TransientNotification::new(title, "").tone(tone);
+                    if with_icon {
+                        notification.icon(icon)
+                    } else {
+                        notification
+                    }
+                })
+                .collect(),
+        )
+    };
+    vec![
+        strip(
+            theme,
+            "",
+            vec![
+                (
+                    "Title only",
+                    boxed(host(vec![TransientNotification::new("Link copied", "")])),
+                ),
+                (
+                    "With message",
+                    boxed(host(vec![TransientNotification::new(
+                        "Workspace indexed",
+                        "42 files are ready for search.",
+                    )])),
+                ),
+                (
+                    "Stacked",
+                    boxed(host(vec![
+                        TransientNotification::new(
+                            "Download complete",
+                            "report.pdf is in Downloads.",
+                        ),
+                        TransientNotification::new("Sync resumed", "3 changes uploaded."),
+                        TransientNotification::new("Draft saved", ""),
+                    ])),
+                ),
+            ],
+        ),
+        strip(
+            theme,
+            "Tones",
+            vec![
+                ("Dot", boxed(toned(false))),
+                ("Icon", boxed(toned(true))),
+                (
+                    "Icon and message",
+                    boxed(host(vec![
+                        TransientNotification::new("Link copied", "Anyone with the link can view.")
+                            .icon(IconGlyph::Link),
+                        TransientNotification::new("Changes saved", "Synced to 3 devices.")
+                            .tone(SemanticTone::Success)
+                            .icon(IconGlyph::Check),
+                        TransientNotification::new("Export failed", "The disk is full.")
+                            .tone(SemanticTone::Danger)
+                            .icon(IconGlyph::Alert)
+                            .urgency(NotificationUrgency::Assertive),
+                    ])),
+                ),
+            ],
+        ),
+    ]
 }

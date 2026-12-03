@@ -119,6 +119,10 @@ let hint = Tooltip::new("Copy link", Button::new("Share"))
 `ContextMenu::highlighted_path` highlights an item and opens the submenus that
 lead to it, which is useful for showing nested panels.
 
+`NotificationHost::show_inline()` does the same for notifications. The host
+measures as the stack of its notifications, without the window margin, and
+they neither animate in nor expire.
+
 ## Custom Managed Overlays
 
 A custom overlay remains a normal retained widget. Declare its active policy
@@ -183,10 +187,19 @@ let host = NotificationHost::new(notifications.clone());
 notifications.notify("Saved", "Workspace settings were updated");
 background_notifications.push(
     TransientNotification::new("Build failed", "Open the operation log")
+        .tone(SemanticTone::Danger)
+        .icon(IconGlyph::Alert)
         .urgency(NotificationUrgency::Assertive)
         .persistent(),
 );
 ```
+
+`tone` marks what kind of news a notification is. A tone other than neutral
+shows as a dot in the tone's color ahead of the title, and `icon` replaces the
+dot with an icon in that color. `urgency` is separate: it sets how assistive
+technology announces the notification and does not change how it looks.
+Python passes `tone` and `icon` to `NotificationCenter.notify`, and JavaScript
+passes them in its options object.
 
 Timed notifications schedule runtime timers rather than a permanent animation
 pump. The host is non-hit-tested; applications that need buttons or contextual

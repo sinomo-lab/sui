@@ -17,6 +17,21 @@ Versioning, with the usual expectation that the API may change during the
   `new State<number | string>(0)`. JavaScript `state.update(fn)` transforms
   the current value in UI queue order on both Node and WebAssembly.
 
+### Overlays
+
+- Notifications can show what kind of news they are.
+  `TransientNotification::tone` adds a dot in the tone's color ahead of the
+  title, and `TransientNotification::icon` replaces the dot with an icon in
+  that color. Python's `NotificationCenter.notify` takes `tone` and `icon`, and
+  JavaScript takes them in the notify options. Rust code that builds a
+  `TransientNotification` as a struct literal needs the two new fields.
+- A notification is as tall as its text, with the same space above and below
+  at every text size, so a title on its own is centered. At the default size
+  a title-only notification is 42 tall instead of 48.
+- `NotificationHost::show_inline()` lays notifications out in flow as a
+  pinned stack, for galleries and documentation. The widget book uses it, so
+  its notification examples scroll with the page instead of floating over it.
+
 ## [0.7.1] - 2026-11-30
 
 Dock tabs can now move between a workspace and other drag-and-drop widgets.

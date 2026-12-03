@@ -1291,16 +1291,25 @@ impl PyNotificationCenter {
         }
     }
 
-    #[pyo3(signature = (title, message, duration=Some(5.0), urgency="polite"))]
+    #[pyo3(signature = (title, message, duration=Some(5.0), urgency="polite", tone="neutral", icon=None))]
     pub fn notify(
         &self,
         title: String,
         message: String,
         duration: Option<f64>,
         urgency: &str,
+        tone: &str,
+        icon: Option<String>,
     ) -> PyResult<u64> {
         self.inner
-            .notify(title, message, duration, urgency)
+            .notify(
+                title,
+                message,
+                duration,
+                urgency,
+                py_semantic_tone(tone)?,
+                icon.as_deref().map(py_icon_glyph).transpose()?,
+            )
             .map_err(PyValueError::new_err)
     }
 
