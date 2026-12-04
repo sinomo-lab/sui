@@ -25,8 +25,8 @@ which remains open.
 | macOS | Partial | Display-P3 SDR is assumed conservatively; EDR headroom detection and EDR layer configuration are not implemented. |
 | Web | Partial | Signals and hints are detected; the demo attempts P3/extended canvas configuration and catches failures. Effective presentation validation and a supported shared platform path remain open. |
 | Linux and other desktop targets | SDR fallback | No native wide-gamut or HDR capability probe is wired yet. |
-| Monitor/display-mode changes | Partial | Startup, surface restoration, and scale-change refresh paths exist; same-scale monitor migration and OS HDR-toggle handling remain open. |
-| Native configuration failures | Partial | Windows color-space setup errors propagate to the caller; coherent recovery and output diagnostics remain open. |
+| Monitor/display-mode changes | Partial | The desktop host refreshes output capabilities at startup, on surface restoration, on scale changes, and when a window crosses monitors. Detecting an OS HDR toggle on the same monitor remains open. |
+| Native configuration failures | Partial | wgpu handles DXGI surface configuration. Recovery and output diagnostics for failures remain open. |
 | HDR capture and inspection | Implemented | Tests and artifact tooling can capture linear HDR data or SDR diagnostic visualizations. |
 | Broader resource color metadata | Partial | Shared-texture binding descriptors carry a color space; end-to-end image/external-surface color management remains open. |
 | Theme policy | Partial | HDR theme tokens exist; deriving a safe mode from actual output diagnostics remains open. |
@@ -137,9 +137,8 @@ The renderer resolves the active strategy conservatively:
   captures.
 
 Automatic mode re-evaluates this choice when the platform refreshes the
-window's capabilities. The desktop path currently refreshes at startup, surface
-restoration, and scale-factor changes. Same-scale monitor migration and OS HDR
-toggles need additional invalidation and reconfiguration handling.
+window's capabilities. Moving or resizing a window onto another monitor
+refreshes its profile even when both displays use the same DPI.
 
 ## Inspecting the active output
 
@@ -168,14 +167,11 @@ system SDR-white level when available. Native HDR is gated on:
 - a valid SDR-white value from the system
 - a float16 surface format exposed by the adapter/surface pair
 
-When all gates pass, SUI presents through a linear scRGB path and configures the
-native DXGI color space. scRGB uses sRGB/BT.709 primaries; values above reference
-white carry HDR headroom. If any gate fails, SUI remains on the SDR path.
-
-`SetColorSpace1` failures propagate through surface configuration as errors.
-Recovery and diagnostics that consistently describe the resulting active surface
-still need validation and completion; error propagation alone does not close
-that milestone.
+The default DX12 path presents through a DirectComposition visual. When the
+HDR gates pass, wgpu configures the FP16 swap chain for linear scRGB. Values
+above reference white carry HDR headroom in sRGB/BT.709 primaries. When a gate
+fails, SUI selects SDR. Set `WGPU_DX12_PRESENTATION_SYSTEM=Hwnd` to select the
+direct HWND swap chain for tools such as RenderDoc.
 
 ### macOS
 
@@ -242,9 +238,7 @@ boundaries and retain the SDR fallback while completing the remaining platforms.
 - **Web:** move the demo's configuration attempt into a supported shared
   platform path, verify effective canvas configuration and actual browser output,
   and report requested, accepted, and fallback configurations distinctly.
-- **Monitor/display-mode changes:** invalidate capabilities and reconfigure on
-  same-scale monitor migration and OS HDR toggles, then publish diagnostics for
-  the newly active strategy.
+- Detect OS HDR toggles on the current monitor and refresh its output diagnostics.
 
 Exit criteria: each supported path has platform-specific tests and real-display
 evidence for successful presentation, unsupported capability, and failed setup;
@@ -306,9 +300,7 @@ This roadmap is complete when:
 - Platform detection and diagnostics:
   `crates/sui-platform/src/display_capabilities.rs` and
   `crates/sui-platform/src/display_capabilities/windows_display.rs`
-- Windows Advanced Color integration:
-  `crates/sui-platform/src/display_capabilities/windows_display.rs` and
-  `crates/sui-render-wgpu/src/surface/windows.rs`
+- Windows presentation defaults live in `crates/sui-render-wgpu/src/device.rs`.
 - Output strategy and surface configuration: `crates/sui-render-wgpu/src/output.rs`
   and `crates/sui-render-wgpu/src/surface.rs`
 - Output/capture regression coverage: `crates/sui-render-wgpu/src/tests/output.rs`

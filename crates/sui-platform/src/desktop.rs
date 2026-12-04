@@ -30,13 +30,11 @@ use winit::{
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey, PhysicalKey},
+    monitor::MonitorHandle,
     window::{
         CursorGrabMode as WinitCursorGrabMode, Window, WindowAttributes, WindowId as HostWindowId,
     },
 };
-
-#[cfg(not(target_arch = "wasm32"))]
-use winit::monitor::MonitorHandle;
 
 #[cfg(target_os = "windows")]
 use accesskit_winit::{
@@ -987,6 +985,8 @@ impl DesktopApp {
                 unchanged = state.scale_factor == scale_factor
                     && state.suspended_size.take() == Some(physical_size);
                 state.scale_factor = scale_factor;
+                state.monitor = window.current_monitor();
+                state.refresh_interval = monitor_refresh_interval(state.monitor.as_ref());
                 state.display_capabilities_dirty = false;
                 state.redraw_requested = false;
                 state.redraw_requested_at_ms = None;
@@ -1166,6 +1166,7 @@ impl DesktopApp {
             window.set_ime_allowed(false);
 
             let host_id = window.id();
+            let monitor = window.current_monitor();
             let scale_factor = window.scale_factor();
             let size = physical_size_to_logical_size(
                 Self::initial_window_physical_size(&window),
@@ -1222,7 +1223,8 @@ impl DesktopApp {
                     present_pending: false,
                     ime_allowed: false,
                     scale_factor,
-                    refresh_interval: monitor_refresh_interval(&window),
+                    refresh_interval: monitor_refresh_interval(monitor.as_ref()),
+                    monitor,
                     cadence: FrameCadence::default(),
                     frame_pacing: FramePacing::Timer,
                     window,
@@ -1854,20 +1856,21 @@ impl DesktopApp {
             // A minimized Windows surface reports zero dimensions. Keep the
             // last valid layout and process the restoring nonzero resize.
             WinitWindowEvent::Resized(size) if size.width == 0 || size.height == 0 => Ok(()),
-            WinitWindowEvent::Resized(size) => self.process_event(
-                event_loop,
-                window_id,
-                Event::Window(WindowEvent::Resized(
-                    self.windows
-                        .get(&window_id)
-                        .map(|window| physical_size_to_logical_size(size, window.scale_factor))
-                        .unwrap_or_else(|| physical_size_to_logical_size(size, 1.0)),
-                )),
-            ),
+            WinitWindowEvent::Resized(size) => {
+                let scale_factor = self.windows.get_mut(&window_id).map_or(1.0, |window| {
+                    window.update_monitor();
+                    window.scale_factor
+                });
+                let size = physical_size_to_logical_size(size, scale_factor);
+                self.process_event(
+                    event_loop,
+                    window_id,
+                    Event::Window(WindowEvent::Resized(size)),
+                )
+            }
             WinitWindowEvent::Moved(position) => {
-                // The window may now be on a monitor with another refresh rate.
                 if let Some(window) = self.windows.get_mut(&window_id) {
-                    window.refresh_interval = monitor_refresh_interval(&window.window);
+                    window.update_monitor();
                 }
                 self.process_event(
                     event_loop,
@@ -1882,7 +1885,8 @@ impl DesktopApp {
                 let suggested_size = self.windows.get_mut(&window_id).map(|window| {
                     window.scale_factor = scale_factor;
                     window.display_capabilities_dirty = true;
-                    window.refresh_interval = monitor_refresh_interval(&window.window);
+                    window.monitor = window.window.current_monitor();
+                    window.refresh_interval = monitor_refresh_interval(window.monitor.as_ref());
                     physical_size_to_logical_size(window.window.inner_size(), scale_factor)
                 });
                 self.process_event(
@@ -2922,11 +2926,9 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopApp {
     }
 }
 
-/// The refresh period of the monitor showing `window`, in seconds, when the
-/// platform reports it.
-fn monitor_refresh_interval(window: &Window) -> Option<f64> {
-    window
-        .current_monitor()
+/// The monitor's refresh period in seconds, when the platform reports it.
+fn monitor_refresh_interval(monitor: Option<&MonitorHandle>) -> Option<f64> {
+    monitor
         .and_then(|monitor| monitor.refresh_rate_millihertz())
         .filter(|millihertz| *millihertz > 0)
         .map(|millihertz| 1000.0 / f64::from(millihertz))
@@ -2963,6 +2965,7 @@ struct WindowState {
     present_pending: bool,
     ime_allowed: bool,
     scale_factor: f64,
+    monitor: Option<MonitorHandle>,
     /// The monitor's refresh period, when the platform reports it.
     refresh_interval: Option<f64>,
     cadence: FrameCadence,
@@ -2971,6 +2974,18 @@ struct WindowState {
 }
 
 impl WindowState {
+    fn update_monitor(&mut self) {
+        // A move or resize can cross displays without a DPI change. Looking
+        // up the current Windows monitor is cheap; querying its mode is not.
+        let monitor = self.window.current_monitor();
+        if monitor != self.monitor {
+            self.refresh_interval = monitor_refresh_interval(monitor.as_ref());
+            self.monitor = monitor;
+            self.display_capabilities_dirty = true;
+            self.present_pending = true;
+        }
+    }
+
     fn snapshot(&self) -> PlatformWindow {
         PlatformWindow {
             id: self.id,

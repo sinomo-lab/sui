@@ -469,6 +469,14 @@ fn windows_adapter_rank(backend: wgpu::Backend, device_type: wgpu::DeviceType) -
 /// platform SUI supports, so GL is opt-in rather than eagerly probed.
 pub(crate) fn default_wgpu_instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    #[cfg(target_os = "windows")]
+    {
+        // Keep desktop windows in the compositor during moves and maximize/restore.
+        // A direct HWND swap chain can promote to independent flip on an HDR/VRR
+        // monitor and interrupt scanout when Windows takes the plane back.
+        descriptor.backend_options.dx12.presentation_system =
+            wgpu::Dx12SwapchainKind::DxgiFromVisual.with_env();
+    }
     if std::env::var_os("WGPU_BACKEND").is_none() {
         descriptor.backends -= wgpu::Backends::GL;
     }

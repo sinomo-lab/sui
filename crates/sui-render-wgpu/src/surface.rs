@@ -1,8 +1,3 @@
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)]
-#[path = "surface/windows.rs"]
-mod windows_surface;
-
 use crate::WgpuRenderer;
 use crate::diagnostics::RendererFrameStats;
 use crate::output::ColorManagementMode;
@@ -240,12 +235,30 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn configure_existing_surface(&mut self, window_id: WindowId) -> Result<()> {
-        let size = {
-            let surface = self.surfaces.get(&window_id).ok_or_else(|| {
-                Error::new(format!("missing surface for window {}", window_id.get()))
-            })?;
-            (surface.config.width.max(1), surface.config.height.max(1))
-        };
+        let shared = self
+            .shared
+            .as_ref()
+            .expect("renderer shared state initialized");
+        let surface = self
+            .surfaces
+            .get_mut(&window_id)
+            .ok_or_else(|| Error::new(format!("missing surface for window {}", window_id.get())))?;
+        surface.available_surface_formats =
+            surface.surface.get_capabilities(&shared.adapter).formats;
+        let strategy = select_output_strategy(
+            &surface.available_surface_formats,
+            surface.display_capabilities.clone(),
+            surface.color_management,
+        );
+        // Brightness, tone mapping and monitor metadata can change while the
+        // swap chain keeps the same format and its associated color space.
+        if strategy.surface_format() == surface.config.format
+            && surface.config.present_mode == present_mode(self.vsync_enabled)
+        {
+            surface.output_strategy = strategy;
+            return Ok(());
+        }
+        let size = (surface.config.width, surface.config.height);
         self.configure_surface(window_id, size)
     }
 
@@ -280,15 +293,18 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn recreate_surface(&mut self, window_id: WindowId, size: (u32, u32)) -> Result<()> {
-        let window = self
+        let state = self
             .surfaces
-            .get(&window_id)
-            .ok_or_else(|| Error::new(format!("missing surface for window {}", window_id.get())))?
-            .window
-            .clone();
-        let state = self.create_surface_state(window, size)?;
-        self.surfaces.insert(window_id, state);
-        Ok(())
+            .get_mut(&window_id)
+            .ok_or_else(|| Error::new(format!("missing surface for window {}", window_id.get())))?;
+        // Release the old composition target before configuring another on the
+        // same HWND. Keep the window's selected display and color management.
+        state.surface = Arc::new(
+            self.instance
+                .create_surface(Arc::clone(&state.window))
+                .map_err(|error| Error::new(format!("failed to recreate wgpu surface: {error}")))?,
+        );
+        self.configure_surface(window_id, size)
     }
 
     pub(crate) fn create_surface_state(
@@ -355,6 +371,14 @@ pub(crate) fn normalize_surface_size(width: u32, height: u32) -> (u32, u32) {
     (width.max(1), height.max(1))
 }
 
+fn present_mode(vsync_enabled: bool) -> wgpu::PresentMode {
+    if vsync_enabled {
+        wgpu::PresentMode::AutoVsync
+    } else {
+        wgpu::PresentMode::AutoNoVsync
+    }
+}
+
 pub(crate) fn configure_surface_for_strategy(
     surface: &wgpu::Surface<'static>,
     adapter: &wgpu::Adapter,
@@ -367,11 +391,7 @@ pub(crate) fn configure_surface_for_strategy(
         .get_default_config(adapter, size.0, size.1)
         .ok_or_else(|| Error::new("wgpu adapter does not support presenting to this surface"))?;
     config.format = strategy.surface_format();
-    config.present_mode = if vsync_enabled {
-        wgpu::PresentMode::AutoVsync
-    } else {
-        wgpu::PresentMode::AutoNoVsync
-    };
+    config.present_mode = present_mode(vsync_enabled);
     let capabilities = surface.get_capabilities(adapter);
     if capabilities
         .alpha_modes
@@ -385,30 +405,10 @@ pub(crate) fn configure_surface_for_strategy(
     {
         config.usage |= wgpu::TextureUsages::COPY_DST;
     }
+    // wgpu 30 configures DXGI's scRGB color space for Rgba16Float in Auto
+    // mode. A second SetColorSpace1 here repeats the display update on resize.
     surface.configure(device, &config);
-    configure_native_hdr_surface_color_space(surface, strategy)?;
     Ok(config)
-}
-
-pub(crate) fn configure_native_hdr_surface_color_space(
-    surface: &wgpu::Surface<'static>,
-    strategy: OutputStrategy,
-) -> Result<()> {
-    if !matches!(strategy, OutputStrategy::HdrNativeSurface { .. }) {
-        return Ok(());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        windows_surface::set_native_hdr_surface_color_space(surface)
-            .map_err(|error| Error::new(format!("failed to configure native HDR surface: {error}")))
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = surface;
-        Ok(())
-    }
 }
 
 pub(crate) fn configure_surface(
