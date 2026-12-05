@@ -32,7 +32,7 @@ use crate::controls::draw_icon_glyph;
 #[path = "docking_serde.rs"]
 mod serde_support;
 
-use crate::frame::{snap_to_pixels, stroke_border};
+use crate::frame::{snap_to_pixels, snap_width_to_pixels, stroke_border};
 use crate::{DefaultTheme, IconGlyph, text_align::paint_text_line};
 
 const MAX_DOCK_DEPTH: usize = 64;
@@ -2622,7 +2622,7 @@ impl Widget for DockWorkspace {
             self.paint_group(ctx, group, &theme);
         }
         for splitter in &layout.splitters {
-            ctx.fill_rect(splitter.bounds, theme.palette.border.with_alpha(0.88));
+            ctx.fill_rect(splitter_line(ctx, splitter), theme.palette.border);
         }
         for group in layout.groups.iter().filter(|group| group.is_floating()) {
             self.paint_group(ctx, group, &theme);
@@ -3513,6 +3513,28 @@ fn dock_group_semantics_id(parent: WidgetId, location: &DockGroupLocation) -> Wi
     WidgetId::new(TAG | (parent.get().wrapping_mul(433).wrapping_add(location_hash) & LOW_MASK))
 }
 
+/// What a splitter draws: a hairline along the middle of the strip that takes
+/// the pointer, on whole physical pixels.
+fn splitter_line(ctx: &PaintCtx, splitter: &DockSplitterLayout) -> Rect {
+    let strip = splitter.bounds;
+    let width = snap_width_to_pixels(ctx, 1.0);
+    let line = match splitter.axis {
+        Axis::Horizontal => Rect::new(
+            strip.x() + (strip.width() - width) * 0.5,
+            strip.y(),
+            width,
+            strip.height(),
+        ),
+        Axis::Vertical => Rect::new(
+            strip.x(),
+            strip.y() + (strip.height() - width) * 0.5,
+            strip.width(),
+            width,
+        ),
+    };
+    snap_to_pixels(ctx, line)
+}
+
 fn dock_splitter_semantics_id(parent: WidgetId, path: &[DockBranch]) -> WidgetId {
     const TAG: u64 = 7_u64 << 50;
     const LOW_MASK: u64 = (1_u64 << 50) - 1;
@@ -3947,6 +3969,51 @@ mod tests {
         assert_eq!(
             destination_active, VIEWPORT,
             "ArrowRight must cycle the destination group after the drag"
+        );
+    }
+
+    #[test]
+    fn splitter_draws_a_hairline_inside_the_strip_that_takes_the_pointer() {
+        let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::split(
+            Axis::Horizontal,
+            0.5,
+            DockNode::tabs([SCENE], SCENE),
+            DockNode::tabs([VIEWPORT], VIEWPORT),
+        )))
+        .expect("valid split");
+        let workspace = DockWorkspace::new(state)
+            .with_panel(SCENE, "Scene", panel("Scene"))
+            .with_panel(VIEWPORT, "Viewport", panel("Viewport"));
+        let (mut runtime, window_id) = build_runtime(workspace);
+        resize(&mut runtime, window_id, 800.0, 600.0);
+        let frame = runtime.render(window_id).expect("initial frame");
+        let strip = frame
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Splitter)
+            .expect("dock splitter semantics")
+            .bounds;
+        assert_eq!(strip.width(), DEFAULT_SPLITTER_THICKNESS);
+
+        let border = DefaultTheme::default().palette.border;
+        let mut lines = Vec::new();
+        frame.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillRect {
+                rect,
+                brush: sui_scene::Brush::Solid(fill),
+            } = command
+                && *fill == border
+                && rect.height() == strip.height()
+            {
+                lines.push(*rect);
+            }
+        });
+        assert_eq!(lines.len(), 1, "one line per splitter: {lines:?}");
+        let line = lines[0];
+        assert_eq!(line.width(), 1.0);
+        assert!(
+            line.x() > strip.x() && line.max_x() < strip.max_x(),
+            "the line runs inside the strip: {line:?} in {strip:?}"
         );
     }
 

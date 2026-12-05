@@ -32,6 +32,11 @@ Versioning, with the usual expectation that the API may change during the
   pinned stack, for galleries and documentation. The widget book uses it, so
   its notification examples scroll with the page instead of floating over it.
 
+### Docking
+
+- A `DockWorkspace` splitter is drawn as a hairline instead of a bar. The strip
+  that takes the pointer is as wide as before.
+
 ### Rich documents
 
 - `RichDocumentView` draws list bullets, numbers, and checkboxes in a column
