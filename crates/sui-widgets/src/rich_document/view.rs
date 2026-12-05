@@ -25,10 +25,10 @@ use sui_text::{
 use super::{
     BasicSyntaxHighlighter, RichBlockId, RichDocumentBlock, RichDocumentBlockKind,
     RichDocumentModel, RichDocumentSpan, RichDocumentStatus, RichInlineImage, RichInlineKind,
-    RichSyntaxHighlighter, RichSyntaxSpan, RichSyntaxTokenKind,
+    RichListItem, RichSyntaxHighlighter, RichSyntaxSpan, RichSyntaxTokenKind,
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
-use crate::frame::{snap_to_pixels, stroke_border};
+use crate::frame::{draw_control_shape, snap_to_pixels, stroke_border};
 use crate::{DefaultTheme, TextCommand, ThemeTextToken};
 
 const BLOCK_GAP: f32 = 8.0;
@@ -36,6 +36,8 @@ const TEXT_INSET: f32 = 2.0;
 const QUOTE_INSET: f32 = 14.0;
 const CODE_INSET: f32 = 10.0;
 const CODE_HEADER_HEIGHT: f32 = 30.0;
+/// Space between a list item's marker and its text.
+const LIST_MARKER_GAP: f32 = 8.0;
 const STRUCTURED_INSET: f32 = 10.0;
 const SYNTHETIC_RICH_DOCUMENT_TAG: u64 = 0x2d << 46;
 static NEXT_SYNTHETIC_ID: AtomicU64 = AtomicU64::new(1);
@@ -250,6 +252,9 @@ struct BlockTextHandle {
     origin: Point,
     layout: Option<PersistentTextLayout>,
     text: String,
+    /// What a list draws beside its text instead of in it: each item's
+    /// marker, with where the item starts in `text`.
+    prefixes: Vec<(usize, String)>,
     /// How far a code block's text has scrolled sideways, shared so the
     /// document's touch pans and hit tests see what the block draws.
     horizontal_offset: f32,
@@ -264,9 +269,39 @@ impl BlockTextHandle {
             origin: Point::ZERO,
             layout: None,
             text: String::new(),
+            prefixes: Vec::new(),
             horizontal_offset: 0.0,
             max_horizontal_offset: 0.0,
         }
+    }
+
+    /// The text of `range` as a selection copies it. A selection that
+    /// reaches past one list item gives each item it enters at its start
+    /// that item's marker; one inside a single item is the item's own text.
+    /// `from_above` tells that the selection began in an earlier block.
+    fn selected_text(&self, range: Range<usize>, from_above: bool) -> Option<String> {
+        let part = self.text.get(range.clone())?;
+        let crosses_items = from_above
+            || range == (0..self.text.len())
+            || self
+                .prefixes
+                .iter()
+                .any(|(offset, _)| *offset > range.start && *offset < range.end);
+        if !crosses_items {
+            return Some(part.to_string());
+        }
+        let mut text = String::with_capacity(part.len());
+        let mut cursor = range.start;
+        for (offset, prefix) in &self.prefixes {
+            if *offset < range.start || *offset >= range.end {
+                continue;
+            }
+            text.push_str(self.text.get(cursor..*offset)?);
+            text.push_str(prefix);
+            cursor = *offset;
+        }
+        text.push_str(self.text.get(cursor..range.end)?);
+        Some(text)
     }
 
     fn point(&self, point: Point, strict: bool) -> Option<DocumentPoint> {
@@ -602,8 +637,8 @@ impl RichDocumentView {
             } else {
                 0..text.len()
             };
-            if let Some(part) = text.get(range) {
-                parts.push(part.to_string());
+            if let Some(part) = handle.selected_text(range, *id != start.block) {
+                parts.push(part);
             }
         }
         parts.join("\n\n")
@@ -1008,11 +1043,26 @@ struct DefaultBlockView {
     theme: DefaultTheme,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     layout: Option<PersistentTextLayout>,
+    /// A list's markers, and the width of the column they are drawn in.
+    list_markers: Vec<ListMarker>,
+    list_column: f32,
     semantic_ids: HashMap<SemanticPart, WidgetId>,
     on_link: Option<StringAction>,
     on_image: Option<StringAction>,
     image_resolver: Option<ImageResolver>,
     on_attachment: Option<BlockAction>,
+}
+
+/// A list item's marker. It is drawn in a column of its own beside the
+/// item's text, so the lines an item wraps to start under its first.
+#[derive(Clone, Debug, PartialEq)]
+struct ListMarker {
+    text: String,
+    /// Where the item starts in the list's text.
+    offset: usize,
+    /// The paragraph of the list's text layout that the item starts.
+    paragraph: usize,
+    width: f32,
 }
 
 impl DefaultBlockView {
@@ -1035,6 +1085,8 @@ impl DefaultBlockView {
             theme,
             highlighter,
             layout: None,
+            list_markers: Vec::new(),
+            list_column: 0.0,
             semantic_ids: HashMap::new(),
             on_link,
             on_image,
@@ -1098,8 +1150,58 @@ impl DefaultBlockView {
                 STRUCTURED_INSET,
             ),
             RichDocumentBlockKind::ThematicBreak => (0.0, 0.0, 0.0, 0.0),
+            RichDocumentBlockKind::List { .. } => (
+                TEXT_INSET + self.list_column,
+                TEXT_INSET,
+                TEXT_INSET,
+                TEXT_INSET,
+            ),
             _ => (TEXT_INSET, TEXT_INSET, TEXT_INSET, TEXT_INSET),
         }
+    }
+
+    /// Measures the markers of `block`'s list items and the column that
+    /// holds them, which is as wide as the widest marker and its gap.
+    fn sync_list_markers(&mut self, ctx: &MeasureCtx, block: &RichDocumentBlock) {
+        let RichDocumentBlockKind::List { start, items } = &block.kind else {
+            self.list_markers.clear();
+            self.list_column = 0.0;
+            return;
+        };
+        let style = list_marker_style(self.theme);
+        let mut widths = HashMap::<String, f32>::new();
+        let mut offset = 0;
+        let mut paragraph = 0;
+        self.list_markers = list_marker_texts(*start, items)
+            .into_iter()
+            .zip(items)
+            .map(|(text, item)| {
+                let width = *widths.entry(text.clone()).or_insert_with(|| {
+                    ctx.layout()
+                        .measure_text_size(text.clone(), style.clone())
+                        .map_or(0.0, |size| size.width)
+                });
+                let marker = ListMarker {
+                    text,
+                    offset,
+                    paragraph,
+                    width,
+                };
+                // Items are joined by one line break, and a break inside
+                // an item starts a paragraph of its own.
+                let item_text = item.plain_text();
+                offset += item_text.len() + 1;
+                paragraph += item_text.matches('\n').count() + 1;
+                marker
+            })
+            .collect();
+        self.list_column = self
+            .list_markers
+            .iter()
+            .map(|marker| marker.width)
+            .fold(0.0_f32, f32::max)
+            .ceil()
+            + LIST_MARKER_GAP;
     }
 
     /// Where the text layout starts in `bounds`, before it scrolls sideways.
@@ -1318,6 +1420,7 @@ impl Widget for DefaultBlockView {
             let size = constraints.clamp(Size::new(constraints.max.width, 9.0));
             let mut handle = self.text_handle.borrow_mut();
             handle.text.clear();
+            handle.prefixes.clear();
             handle.layout = None;
             return size;
         }
@@ -1335,6 +1438,7 @@ impl Widget for DefaultBlockView {
         };
         let document = block_document(&block.kind, self.theme, self.highlighter.as_ref(), expanded);
         let text = document.plain_text();
+        self.sync_list_markers(ctx, &block);
         let (left, top, right, bottom) = self.text_insets(&block.kind);
         let available_width = (constraints.max.width - left - right).max(1.0);
         let request = if matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) {
@@ -1364,6 +1468,11 @@ impl Widget for DefaultBlockView {
         let size = constraints.clamp(Size::new(width, height));
         let mut shared = self.text_handle.borrow_mut();
         shared.text = text;
+        shared.prefixes = self
+            .list_markers
+            .iter()
+            .map(|marker| (marker.offset, format!("{} ", marker.text)))
+            .collect();
         shared.layout = self.layout.clone();
         shared.max_horizontal_offset =
             if matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) {
@@ -1394,12 +1503,15 @@ impl Widget for DefaultBlockView {
                 );
             }
             RichDocumentBlockKind::CodeBlock { language, .. } => {
-                let frame = snap_to_pixels(ctx, bounds);
-                ctx.fill_rect(frame, self.theme.surfaces.window_subtle);
-                stroke_border(ctx, frame, 0.0, 1.0, self.theme.surfaces.border_subtle);
-                ctx.fill_rect(
-                    Rect::new(bounds.x(), bounds.y(), bounds.width(), CODE_HEADER_HEIGHT),
-                    self.theme.surfaces.surface_2,
+                // One quiet surface: the header's labels sit on the same
+                // fill as the code they name.
+                draw_control_shape(
+                    ctx,
+                    bounds,
+                    self.theme.radius.md,
+                    1.0,
+                    self.theme.surfaces.window_subtle,
+                    self.theme.surfaces.border_subtle,
                 );
                 let label = code_header_language_text_style(self.theme);
                 ctx.draw_text(
@@ -1470,6 +1582,37 @@ impl Widget for DefaultBlockView {
         let text_bounds = self.text_bounds(bounds, &block.kind);
         let horizontal_offset = self.text_handle.borrow().horizontal_offset;
         let origin = self.layout_origin(bounds, &block.kind) + Vector::new(-horizontal_offset, 0.0);
+        if !self.list_markers.is_empty() {
+            // Each marker ends one gap before the text, on the first line
+            // of its item.
+            let style = list_marker_style(self.theme);
+            let column_end = text_bounds.x() - LIST_MARKER_GAP;
+            let mut markers = self.list_markers.iter().peekable();
+            let mut paragraph = None;
+            for line in layout.lines() {
+                if paragraph == Some(line.paragraph_index) {
+                    continue;
+                }
+                paragraph = Some(line.paragraph_index);
+                while let Some(marker) =
+                    markers.next_if(|marker| marker.paragraph <= line.paragraph_index)
+                {
+                    if marker.paragraph < line.paragraph_index {
+                        continue;
+                    }
+                    ctx.draw_text(
+                        Rect::new(
+                            column_end - marker.width,
+                            origin.y + line.rect.y(),
+                            marker.width + LIST_MARKER_GAP,
+                            line.rect.height(),
+                        ),
+                        marker.text.clone(),
+                        style.clone(),
+                    );
+                }
+            }
+        }
         ctx.push_clip_rect(text_bounds);
         let selection = self.selection_range(block.id, layout.text().len());
         if !selection.is_empty() {
@@ -1692,31 +1835,20 @@ fn block_document(
             style.style = FontStyle::Italic;
             document_from_spans(spans, style, theme)
         }
-        RichDocumentBlockKind::List { start, items } => {
+        RichDocumentBlockKind::List { items, .. } => {
+            // The markers are drawn beside this text, not in it.
             let mut spans = Vec::new();
-            let mut next = start.unwrap_or(1);
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     spans.push(TextSpan::new("\n", theme.body_text_style()));
                 }
-                let marker = match item.checked {
-                    Some(true) => "☑ ".to_string(),
-                    Some(false) => "☐ ".to_string(),
-                    None if start.is_some() => {
-                        let marker = format!("{next}. ");
-                        next = next.saturating_add(1);
-                        marker
-                    }
-                    None => "• ".to_string(),
-                };
-                let mut marker_style = theme.body_text_style();
-                marker_style.color = theme.palette.text_muted;
-                spans.push(TextSpan::new(marker, marker_style));
                 spans.extend(styled_spans(&item.spans, theme.body_text_style(), theme));
             }
             document_from_text_spans(spans)
         }
         RichDocumentBlockKind::CodeBlock { language, code } => {
+            // The line break that ends the last line is not a line of its own.
+            let code = code.strip_suffix('\n').unwrap_or(code);
             let base = theme.mono_text_style(theme.palette.text);
             let highlights = highlighter.highlight(language.as_deref(), code);
             document_from_text_spans(syntax_spans(code, &highlights, base, theme))
@@ -1753,6 +1885,30 @@ fn block_document(
             document_from_text_spans(spans)
         }
     }
+}
+
+/// The marker of each item of a list: its number, its checkbox or a bullet.
+fn list_marker_texts(start: Option<u64>, items: &[RichListItem]) -> Vec<String> {
+    let mut next = start.unwrap_or(1);
+    items
+        .iter()
+        .map(|item| match item.checked {
+            Some(true) => "☑".to_string(),
+            Some(false) => "☐".to_string(),
+            None if start.is_some() => {
+                let marker = format!("{next}.");
+                next = next.saturating_add(1);
+                marker
+            }
+            None => "•".to_string(),
+        })
+        .collect()
+}
+
+fn list_marker_style(theme: DefaultTheme) -> TextStyle {
+    let mut style = theme.body_text_style();
+    style.color = theme.palette.text_muted;
+    style
 }
 
 fn document_from_spans(
@@ -1887,23 +2043,13 @@ fn inline_targets(kind: &RichDocumentBlockKind) -> Vec<InlineTarget> {
         | RichDocumentBlockKind::BlockQuote { spans, .. } => {
             spans.iter().map(|span| (span, 0_usize)).collect::<Vec<_>>()
         }
-        RichDocumentBlockKind::List { start, items } => {
+        RichDocumentBlockKind::List { items, .. } => {
             let mut offset = 0;
-            let mut next = start.unwrap_or(1);
             let mut flattened = Vec::new();
             for (item_index, item) in items.iter().enumerate() {
                 if item_index > 0 {
                     offset += 1;
                 }
-                offset += match item.checked {
-                    Some(_) => "☐ ".len(),
-                    None if start.is_some() => {
-                        let len = format!("{next}. ").len();
-                        next = next.saturating_add(1);
-                        len
-                    }
-                    None => "• ".len(),
-                };
                 for span in &item.spans {
                     flattened.push((span, offset));
                     offset += span.text.len();
@@ -2013,11 +2159,14 @@ mod tests {
     use sui_scene::{Brush, RegisteredImage, SceneCommand};
 
     use super::{
-        CODE_HEADER_HEIGHT, CODE_INSET, RichDocumentBlock, RichDocumentBlockKind,
-        RichDocumentModel, RichDocumentRenderContext, RichDocumentRendererRegistry,
-        RichDocumentView, RichDocumentViewState, code_header_action_text_style,
-        code_header_language_text_style, heading_text_style, syntax_color,
+        BlockTextHandle, CODE_HEADER_HEIGHT, CODE_INSET, InlineTarget, LIST_MARKER_GAP,
+        RichBlockId, RichDocumentBlock, RichDocumentBlockKind, RichDocumentModel,
+        RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
+        RichDocumentViewState, TEXT_INSET, block_document, code_header_action_text_style,
+        code_header_language_text_style, heading_text_style, inline_targets, list_marker_texts,
+        syntax_color,
     };
+    use crate::BasicSyntaxHighlighter;
     use crate::RichSyntaxTokenKind;
     use crate::{
         DefaultTheme, RichAttachment, RichExtensionBlock, ScrollState, ScrollView, SizedBox,
@@ -2689,6 +2838,212 @@ mod tests {
         assert_eq!(
             runtime.clipboard().text().as_deref(),
             Some(selected.as_str())
+        );
+    }
+
+    /// Where each text of a frame is drawn, with the width of its ink.
+    fn text_draws(output: &RenderOutput) -> Vec<(Point, f32)> {
+        let mut draws = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(text) = command {
+                draws.push((text.origin, text.bounds.width()));
+            }
+        });
+        draws
+    }
+
+    fn list_kind(markdown: &str) -> RichDocumentBlockKind {
+        RichDocumentModel::from_markdown(markdown)
+            .blocks()
+            .into_iter()
+            .map(|block| block.kind)
+            .find(|kind| matches!(kind, RichDocumentBlockKind::List { .. }))
+            .expect("a list block")
+    }
+
+    #[test]
+    fn list_items_wrap_under_their_text_beside_a_marker_column() {
+        let model = RichDocumentModel::from_markdown(
+            "9. A first item that is long enough to wrap onto more lines of a narrow document\n\
+             10. Second",
+        );
+        let (mut runtime, window_id) = runtime(
+            SizedBox::new()
+                .width(260.0)
+                .child(RichDocumentView::new(model)),
+        );
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let list = output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::List)
+            .expect("list semantics")
+            .bounds;
+        let mut draws = text_draws(&output);
+        assert_eq!(draws.len(), 3, "the items' text and one marker each");
+        draws.sort_by(|left, right| right.1.total_cmp(&left.1));
+        let (text, text_width) = draws[0];
+        let mut markers = draws[1..].to_vec();
+        markers.sort_by(|left, right| left.0.y.total_cmp(&right.0.y));
+        let (nine, nine_width) = markers[0];
+        let (ten, ten_width) = markers[1];
+
+        // Every line of the list is one text laid out from the same edge, so
+        // a wrapped line starts under its item's first, clear of the markers.
+        let column = text.x - list.x() - TEXT_INSET;
+        assert!(
+            column >= ten_width + LIST_MARKER_GAP - 0.5,
+            "the column holds the wider marker and the gap: {column} for {ten_width}"
+        );
+        assert!(text_width <= list.width() - column - TEXT_INSET * 2.0 + 0.5);
+        assert!(
+            ten.x >= list.x() + TEXT_INSET - 0.5
+                && ten.x + ten_width <= text.x - LIST_MARKER_GAP + 0.5,
+            "the wider marker fills the column up to the gap: {ten:?} before {text:?}"
+        );
+        assert!(
+            ten_width > nine_width && nine.x > ten.x,
+            "markers end at the same edge, so the narrower one starts further in"
+        );
+        assert_close(nine.y, text.y);
+        let line_height = DefaultTheme::default().body_text_style().line_height;
+        assert!(
+            ten.y >= nine.y + line_height * 2.0 - 0.5,
+            "the second marker follows the first item's wrapped lines: {nine:?} {ten:?}"
+        );
+    }
+
+    #[test]
+    fn list_text_leaves_markers_to_the_column_and_keeps_link_offsets() {
+        let kind = list_kind("- plain\n- see [docs](https://example.com/docs)\n- [x] done");
+        let RichDocumentBlockKind::List { start, items } = &kind else {
+            unreachable!("list_kind returns a list");
+        };
+        assert_eq!(list_marker_texts(*start, items), ["•", "•", "☑"]);
+        let ordered = list_kind("3. three\n4. four");
+        let RichDocumentBlockKind::List { start, items } = &ordered else {
+            unreachable!("list_kind returns a list");
+        };
+        assert_eq!(list_marker_texts(*start, items), ["3.", "4."]);
+
+        let text = block_document(
+            &kind,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+        )
+        .plain_text();
+        assert_eq!(text, "plain\nsee docs\ndone");
+        let links = inline_targets(&kind)
+            .into_iter()
+            .filter_map(|target| match target {
+                InlineTarget::Link { range, .. } => Some(range),
+                InlineTarget::Image { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].clone()], "docs");
+    }
+
+    #[test]
+    fn selected_list_text_names_the_items_it_spans() {
+        let mut handle = BlockTextHandle::new(RichBlockId(1));
+        handle.text = "alpha\nbeta\ngamma".to_string();
+        handle.prefixes = vec![
+            (0, "1. ".to_string()),
+            (6, "2. ".to_string()),
+            (11, "3. ".to_string()),
+        ];
+        let all = 0..handle.text.len();
+        assert_eq!(
+            handle.selected_text(all, false).as_deref(),
+            Some("1. alpha\n2. beta\n3. gamma")
+        );
+        assert_eq!(
+            handle.selected_text(0..5, false).as_deref(),
+            Some("alpha"),
+            "a selection inside one item is the item's own text"
+        );
+        assert_eq!(
+            handle.selected_text(2..10, false).as_deref(),
+            Some("pha\n2. beta"),
+            "an item entered midway has no marker; the next one does"
+        );
+        assert_eq!(
+            handle.selected_text(0..3, true).as_deref(),
+            Some("1. alp"),
+            "a selection arriving from an earlier block enters the first item at its start"
+        );
+        assert_eq!(handle.selected_text(0..99, false), None);
+    }
+
+    #[test]
+    fn selecting_a_whole_document_copies_list_markers() {
+        let model = RichDocumentModel::from_markdown("Steps:\n\n1. Build\n2. Ship");
+        let state = RichDocumentViewState::new();
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(model).state(state.clone()));
+        let first = runtime.render(window_id).unwrap();
+        let paragraph = node(&first.semantics, SemanticsRole::Paragraph, "Steps:");
+        let list = first
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::List)
+            .expect("list semantics")
+            .bounds;
+        let start = Point::new(paragraph.bounds.x() + 2.0, paragraph.bounds.y() + 4.0);
+        let end = Point::new(list.max_x() - 4.0, list.max_y() - 4.0);
+        for (kind, position, pressed) in [
+            (PointerEventKind::Down, start, true),
+            (PointerEventKind::Move, end, true),
+            (PointerEventKind::Up, end, false),
+        ] {
+            runtime
+                .handle_event(window_id, primary_pointer(kind, position, pressed))
+                .unwrap();
+        }
+        assert_eq!(
+            state.selected_text().as_deref(),
+            Some("Steps:\n\n1. Build\n2. Ship")
+        );
+    }
+
+    #[test]
+    fn code_block_ends_on_its_last_line() {
+        let kind = RichDocumentModel::from_markdown("```text\none\ntwo\n```")
+            .blocks()
+            .into_iter()
+            .map(|block| block.kind)
+            .find(|kind| matches!(kind, RichDocumentBlockKind::CodeBlock { .. }))
+            .expect("a code block");
+        let RichDocumentBlockKind::CodeBlock { code, .. } = &kind else {
+            unreachable!("filtered to a code block");
+        };
+        assert_eq!(code, "one\ntwo\n", "the model keeps the code as written");
+        let document = block_document(
+            &kind,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+        );
+        assert_eq!(document.plain_text(), "one\ntwo");
+        assert_eq!(
+            document.paragraphs.len(),
+            2,
+            "no empty line follows the last"
+        );
+
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(
+            RichDocumentModel::from_markdown("```text\none\ntwo\n```"),
+        ));
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let line_height = DefaultTheme::default()
+            .mono_text_style(DefaultTheme::default().palette.text)
+            .line_height;
+        assert_close(
+            code_bounds(&output).height(),
+            CODE_HEADER_HEIGHT + CODE_INSET * 2.0 + line_height * 2.0,
         );
     }
 

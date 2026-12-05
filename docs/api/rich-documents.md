@@ -71,6 +71,12 @@ selection. `Control/Command+A`, `Control/Command+C`, `TextCommand::SelectAll`,
 and `TextCommand::Copy` operate on the whole document. The selected plain text
 is also available from `RichDocumentViewState::selected_text`.
 
+A list draws its bullets, numbers, and checkboxes in a column beside the item
+text, so the lines an item wraps to start under its first line and the items
+of a numbered list line up. The markers are not part of the selectable text.
+A selection that spans list items copies each item it enters at its start
+with that item's marker; a selection inside one item copies only its text.
+
 Links and images are inert until the application supplies `on_link` or
 `on_image`; SUI never opens an external URL by itself. Both pointer activation
 and accessibility activation use the same callbacks. To open a link in the
@@ -106,6 +112,10 @@ screens, a drag that starts on an overflowing code block and moves mostly
 sideways pans its code; other touch drags select text as before, or scroll an
 enclosing `ScrollView` when they start outside the text. Selection and
 pointer hits follow the scrolled code.
+
+The block ends on its last line of code: the line break before the closing
+fence is not shown as an empty line. The copy action copies the code as
+written, with that line break.
 
 Replace highlighting without replacing the code renderer:
 

@@ -32,6 +32,17 @@ Versioning, with the usual expectation that the API may change during the
   pinned stack, for galleries and documentation. The widget book uses it, so
   its notification examples scroll with the page instead of floating over it.
 
+### Rich documents
+
+- `RichDocumentView` draws list bullets, numbers, and checkboxes in a column
+  beside the item text. Lines that an item wraps to start under its first
+  line, and the items of a numbered list line up. The markers are no longer
+  part of the selectable text: a selection that spans list items still copies
+  them, and a selection inside one item copies only the item's text.
+- A code block ends on its last line instead of an empty one, and has rounded
+  corners with its language and copy labels on the same surface as the code.
+  The copy action still copies the code as written.
+
 ## [0.7.1] - 2026-11-30
 
 Dock tabs can now move between a workspace and other drag-and-drop widgets.
