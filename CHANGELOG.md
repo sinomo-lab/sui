@@ -92,9 +92,11 @@ Versioning, with the usual expectation that the API may change during the
   on the press with nothing to show for it.
 - Markdown tables are parsed into `RichDocumentBlockKind::Table`, a new
   variant that exhaustive matches on the block kind need to handle. The view
-  sets a table as a grid of fixed-width text with a bold header row, and
-  scrolls it sideways when it is wider than the view. Before, the cells of a
-  table ran together in one paragraph.
+  lays a table out in columns of body text under a heavier header row.
+  Columns are as wide as their cells need and follow their alignment, cells
+  wrap when the table would not fit, and a table with more columns than fit
+  scrolls sideways. A selection copies the cells a tab apart. Before, the
+  cells of a table ran together in one paragraph.
 
 ## [0.7.1] - 2026-11-30
 

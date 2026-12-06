@@ -19,8 +19,8 @@ use sui_runtime::{
     WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 use sui_text::{
-    FontStyle, FontWeight, PersistentTextLayout, TextDocument, TextLayoutRequest, TextParagraph,
-    TextSpan, TextStyle,
+    FontStyle, FontWeight, PersistentTextLayout, TextAlign, TextDocument, TextLayoutRequest,
+    TextParagraph, TextSpan, TextStyle,
 };
 
 use super::{
@@ -40,8 +40,14 @@ const CODE_INSET: f32 = 10.0;
 const CODE_HEADER_HEIGHT: f32 = 30.0;
 /// Space between a list item's marker and its text.
 const LIST_MARKER_GAP: f32 = 8.0;
-/// What separates the columns of a table, which is set as a grid of text.
-const TABLE_COLUMN_GAP: &str = "   ";
+/// The space between the columns of a table.
+const TABLE_COLUMN_GAP: f32 = 20.0;
+/// The space above and below the text of a table row.
+const TABLE_ROW_INSET: f32 = 5.0;
+/// How many body-text sizes wide a column stays however little room there
+/// is. A table whose columns cannot all be that wide is wider than its block
+/// and scrolls sideways.
+const TABLE_COLUMN_FLOOR_EMS: f32 = 6.0;
 /// The copy control in a code block's header.
 const CODE_COPY_WIDTH: f32 = 60.0;
 const CODE_COPY_INSET: f32 = 4.0;
@@ -253,13 +259,40 @@ impl Default for RichDocumentViewState {
     }
 }
 
+/// A part of a block's text that has a layout of its own: a table has one
+/// for each cell. Every other block has its whole text in one layout.
+#[derive(Clone)]
+struct TextPiece {
+    /// The part of the block's text that the piece holds.
+    range: Range<usize>,
+    /// The area the piece answers the pointer for and where its layout
+    /// starts, both measured from where the block's text starts.
+    area: Rect,
+    origin: Point,
+    layout: PersistentTextLayout,
+}
+
+impl TextPiece {
+    /// How far `point` is from the piece, up or down before sideways, so
+    /// that a point beside a row of pieces belongs to that row.
+    fn distance(&self, point: Point) -> (f32, f32) {
+        let outside = |value: f32, start: f32, end: f32| (start - value).max(value - end).max(0.0);
+        (
+            outside(point.y, self.area.y(), self.area.max_y()),
+            outside(point.x, self.area.x(), self.area.max_x()),
+        )
+    }
+}
+
 #[derive(Clone)]
 struct BlockTextHandle {
     block: RichBlockId,
     bounds: Rect,
-    /// Where the text layout starts before it scrolls sideways.
+    /// Where the text starts before it scrolls sideways.
     origin: Point,
     layout: Option<PersistentTextLayout>,
+    /// The layouts of a table's cells, which stand in for `layout`.
+    pieces: Vec<TextPiece>,
     text: String,
     /// What a list draws beside its text instead of in it: each item's
     /// marker, with where the item starts in `text`.
@@ -277,6 +310,7 @@ impl BlockTextHandle {
             bounds: Rect::ZERO,
             origin: Point::ZERO,
             layout: None,
+            pieces: Vec::new(),
             text: String::new(),
             prefixes: Vec::new(),
             horizontal_offset: 0.0,
@@ -317,15 +351,37 @@ impl BlockTextHandle {
         if strict && !self.bounds.contains(point) {
             return None;
         }
-        let layout = self.layout.as_ref()?;
-        let cursor = layout.hit_test_point(Point::new(
+        let local = Point::new(
             point.x - self.origin.x + self.horizontal_offset,
             point.y - self.origin.y,
-        ));
+        );
+        if !self.pieces.is_empty() {
+            // The piece under the point, or the one nearest to it.
+            let piece = self.pieces.iter().min_by(|a, b| {
+                a.distance(local)
+                    .partial_cmp(&b.distance(local))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+            let cursor = piece.layout.hit_test_point(Point::new(
+                local.x - piece.origin.x,
+                local.y - piece.origin.y,
+            ));
+            return Some(DocumentPoint {
+                block: self.block,
+                offset: piece.range.start + cursor.utf8_offset.min(piece.range.len()),
+            });
+        }
+        let layout = self.layout.as_ref()?;
+        let cursor = layout.hit_test_point(local);
         Some(DocumentPoint {
             block: self.block,
             offset: cursor.utf8_offset.min(self.text.len()),
         })
+    }
+
+    /// Whether the block has text a pointer can land in.
+    fn has_text(&self) -> bool {
+        self.layout.is_some() || !self.pieces.is_empty()
     }
 
     /// Scrolls the text sideways by `delta`, as far as it overflows,
@@ -590,7 +646,7 @@ impl RichDocumentView {
                 continue;
             };
             let handle = block.text.borrow();
-            if handle.layout.is_none() {
+            if !handle.has_text() {
                 continue;
             }
             if handle.bounds.contains(point) {
@@ -1052,6 +1108,8 @@ struct DefaultBlockView {
     theme: DefaultTheme,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     layout: Option<PersistentTextLayout>,
+    /// A table's cells, which each have a layout in place of `layout`.
+    table: Option<TableLayout>,
     /// A list's markers, and the width of the column they are drawn in.
     list_markers: Vec<ListMarker>,
     list_column: f32,
@@ -1065,6 +1123,26 @@ struct DefaultBlockView {
     on_image: Option<StringAction>,
     image_resolver: Option<ImageResolver>,
     on_attachment: Option<BlockAction>,
+}
+
+/// A table as it is laid out: a text layout for each cell, in columns as
+/// wide as their cells need and rows as deep as their deepest cell.
+struct TableLayout {
+    cells: Vec<TableCellLayout>,
+    /// Where each row starts, and where the last one ends.
+    row_edges: Vec<f32>,
+    width: f32,
+}
+
+struct TableCellLayout {
+    row: usize,
+    column: usize,
+    piece: TextPiece,
+    /// What the layout was made from and for, to tell when it still holds.
+    source: RichTableCell,
+    align: RichTableAlignment,
+    natural_width: f32,
+    width: f32,
 }
 
 /// A list item's marker. It is drawn in a column of its own beside the
@@ -1101,6 +1179,7 @@ impl DefaultBlockView {
             theme,
             highlighter,
             layout: None,
+            table: None,
             list_markers: Vec::new(),
             list_column: 0.0,
             copy_hovered: false,
@@ -1233,6 +1312,164 @@ impl DefaultBlockView {
             .fold(0.0_f32, f32::max)
             .ceil()
             + LIST_MARKER_GAP;
+    }
+
+    /// Lays out a table: its columns first, from what their cells need and
+    /// what the block has room for, then each cell's text within its column.
+    fn measure_table(
+        &mut self,
+        ctx: &mut MeasureCtx,
+        constraints: Constraints,
+        kind: &RichDocumentBlockKind,
+        table: &RichTable,
+    ) -> Size {
+        struct Pending<'a> {
+            row: usize,
+            column: usize,
+            range: Range<usize>,
+            source: &'a RichTableCell,
+            align: RichTableAlignment,
+            document: TextDocument,
+            natural_width: f32,
+            /// The cell's last layout, and whether its text is unchanged.
+            kept: Option<TableCellLayout>,
+            unchanged: bool,
+        }
+
+        let (left, top, right, bottom) = self.text_insets(kind);
+        let available_width = (constraints.max.width - left - right).max(1.0);
+        let (text, ranges) = table_text(table);
+        let mut previous = self
+            .table
+            .take()
+            .map(|table| table.cells)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|cell| ((cell.row, cell.column), cell))
+            .collect::<HashMap<_, _>>();
+
+        // What each cell needs when nothing makes it wrap. A cell whose text
+        // has not changed keeps what it measured before.
+        let columns = table
+            .all_rows()
+            .map(<[RichTableCell]>::len)
+            .max()
+            .unwrap_or(0);
+        let mut natural = vec![0.0_f32; columns];
+        let mut pending = Vec::new();
+        for (row, (cells, cell_ranges)) in table.all_rows().zip(ranges).enumerate() {
+            for (column, (source, range)) in cells.iter().zip(cell_ranges).enumerate() {
+                let align = table.alignments.get(column).copied().unwrap_or_default();
+                let document = table_cell_document(source, row == 0, align, self.theme);
+                let kept = previous.remove(&(row, column));
+                let unchanged = kept
+                    .as_ref()
+                    .is_some_and(|kept| kept.source == *source && kept.align == align);
+                let natural_width = match &kept {
+                    Some(kept) if unchanged => kept.natural_width,
+                    _ => ctx
+                        .layout()
+                        .measure_document_size(TextLayoutRequest::new(document.clone()))
+                        .map_or(0.0, |size| size.width.ceil()),
+                };
+                natural[column] = natural[column].max(natural_width);
+                pending.push(Pending {
+                    row,
+                    column,
+                    range,
+                    source,
+                    align,
+                    document,
+                    natural_width,
+                    kept,
+                    unchanged,
+                });
+            }
+        }
+
+        let floor = (self.theme.text.base.size * TABLE_COLUMN_FLOOR_EMS).ceil();
+        let widths = table_column_widths(&natural, available_width, floor);
+        let mut column_starts = Vec::with_capacity(columns);
+        let mut table_width = 0.0_f32;
+        for (column, width) in widths.iter().enumerate() {
+            if column > 0 {
+                table_width += TABLE_COLUMN_GAP;
+            }
+            column_starts.push(table_width);
+            table_width += width;
+        }
+
+        // A row is as deep as its deepest cell, and never shallower than a
+        // line of text.
+        let rows = table.rows.len() + 1;
+        let mut row_heights = vec![self.theme.body_text_style().line_height; rows];
+        let mut cells = Vec::with_capacity(pending.len());
+        for cell in pending {
+            let width = widths[cell.column];
+            let layout = match cell.kept {
+                Some(kept) if cell.unchanged && (kept.width - width).abs() <= f32::EPSILON => {
+                    Some(kept.piece.layout)
+                }
+                kept => ctx
+                    .layout()
+                    .layout_document_persistent(
+                        kept.map(|kept| kept.piece.layout.handle()),
+                        TextLayoutRequest::new(cell.document).with_box_size(Size::new(width, 1.0)),
+                    )
+                    .ok(),
+            };
+            let Some(layout) = layout else {
+                continue;
+            };
+            row_heights[cell.row] = row_heights[cell.row].max(layout.measurement().height);
+            cells.push(TableCellLayout {
+                row: cell.row,
+                column: cell.column,
+                piece: TextPiece {
+                    range: cell.range,
+                    area: Rect::ZERO,
+                    origin: Point::ZERO,
+                    layout,
+                },
+                source: cell.source.clone(),
+                align: cell.align,
+                natural_width: cell.natural_width,
+                width,
+            });
+        }
+        let mut row_edges = Vec::with_capacity(rows + 1);
+        let mut table_height = 0.0_f32;
+        for height in row_heights {
+            row_edges.push(table_height);
+            table_height += height + TABLE_ROW_INSET * 2.0;
+        }
+        row_edges.push(table_height);
+        for cell in &mut cells {
+            let x = column_starts[cell.column];
+            let y = row_edges[cell.row];
+            cell.piece.origin = Point::new(x, y + TABLE_ROW_INSET);
+            cell.piece.area = Rect::new(x, y, cell.width, row_edges[cell.row + 1] - y);
+        }
+
+        let mut shared = self.text_handle.borrow_mut();
+        shared.text = text;
+        shared.prefixes.clear();
+        shared.layout = None;
+        shared.pieces = cells.iter().map(|cell| cell.piece.clone()).collect();
+        shared.max_horizontal_offset = (table_width - available_width).max(0.0);
+        shared.horizontal_offset = shared.horizontal_offset.min(shared.max_horizontal_offset);
+        self.layout = None;
+        self.table = Some(TableLayout {
+            cells,
+            row_edges,
+            width: table_width,
+        });
+        let width = if constraints.max.width.is_finite() {
+            constraints.max.width
+        } else {
+            table_width + left + right
+        };
+        constraints.clamp(Size::new(width, table_height + top + bottom))
     }
 
     /// Where the text layout starts in `bounds`, before it scrolls sideways.
@@ -1498,13 +1735,21 @@ impl Widget for DefaultBlockView {
         self.sync_semantic_ids(&block);
         if matches!(block.kind, RichDocumentBlockKind::ThematicBreak) {
             self.layout = None;
+            self.table = None;
             let size = constraints.clamp(Size::new(constraints.max.width, 9.0));
             let mut handle = self.text_handle.borrow_mut();
             handle.text.clear();
             handle.prefixes.clear();
             handle.layout = None;
+            handle.pieces.clear();
             return size;
         }
+        if let RichDocumentBlockKind::Table(table) = &block.kind {
+            self.list_markers.clear();
+            self.list_column = 0.0;
+            return self.measure_table(ctx, constraints, &block.kind, table);
+        }
+        self.table = None;
 
         let expanded = match &block.kind {
             RichDocumentBlockKind::Extension(extension) => self
@@ -1561,6 +1806,7 @@ impl Widget for DefaultBlockView {
             .map(|marker| (marker.offset, format!("{} ", marker.text)))
             .collect();
         shared.layout = self.layout.clone();
+        shared.pieces.clear();
         shared.max_horizontal_offset = if scrolls_sideways(&block.kind) {
             (measured_width - available_width).max(0.0)
         } else {
@@ -1685,13 +1931,51 @@ impl Widget for DefaultBlockView {
             _ => {}
         }
 
-        let Some(layout) = &self.layout else {
-            return;
-        };
         let text_bounds = self.text_bounds(bounds, &block.kind);
         let horizontal_offset = self.text_handle.borrow().horizontal_offset;
         let origin = self.layout_origin(bounds, &block.kind) + Vector::new(-horizontal_offset, 0.0);
-        if !self.list_markers.is_empty() {
+        // The block's text is one layout, or a table's one for each cell.
+        let pieces: Vec<(Range<usize>, Point, &PersistentTextLayout)> =
+            match (&self.table, &self.layout) {
+                (Some(table), _) => table
+                    .cells
+                    .iter()
+                    .map(|cell| {
+                        (
+                            cell.piece.range.clone(),
+                            origin + cell.piece.origin.to_vector(),
+                            &cell.piece.layout,
+                        )
+                    })
+                    .collect(),
+                (None, Some(layout)) => vec![(0..layout.text().len(), origin, layout)],
+                (None, None) => return,
+            };
+        let text_len = pieces
+            .iter()
+            .map(|(range, ..)| range.end)
+            .max()
+            .unwrap_or(0);
+        // Where a part of the block's text is drawn.
+        let rects = |range: Range<usize>| {
+            let mut rects = Vec::new();
+            for (piece, origin, layout) in &pieces {
+                let start = range.start.max(piece.start);
+                let end = range.end.min(piece.end);
+                if start < end {
+                    rects.extend(
+                        layout
+                            .selection_rects(start - piece.start..end - piece.start)
+                            .into_iter()
+                            .map(|rect| rect.translate(origin.to_vector())),
+                    );
+                }
+            }
+            rects
+        };
+        if let Some(layout) = &self.layout
+            && !self.list_markers.is_empty()
+        {
             // Each marker ends one gap before the text, on the first line
             // of its item.
             let style = list_marker_style(self.theme);
@@ -1724,20 +2008,18 @@ impl Widget for DefaultBlockView {
             }
         }
         ctx.push_clip_rect(text_bounds);
-        let selection = self.selection_range(block.id, layout.text().len());
+        let selection = self.selection_range(block.id, text_len);
         if !selection.is_empty() {
-            for rect in layout.selection_rects(selection) {
-                ctx.fill_rect(
-                    rect.translate(origin.to_vector()),
-                    self.theme.palette.selection,
-                );
+            for rect in rects(selection) {
+                ctx.fill_rect(rect, self.theme.palette.selection);
             }
         }
-        ctx.draw_persistent_text_layout(origin, layout);
+        for (_, origin, layout) in &pieces {
+            ctx.draw_persistent_text_layout(*origin, layout);
+        }
         for range in struck_ranges(&block.kind) {
             // A line through the middle of each piece of struck text.
-            for piece in layout.selection_rects(range) {
-                let piece = piece.translate(origin.to_vector());
+            for piece in rects(range) {
                 let thickness = snap_width_to_pixels(ctx, (piece.height() / 18.0).max(1.0));
                 ctx.fill_rect(
                     snap_to_pixels(
@@ -1753,20 +2035,30 @@ impl Widget for DefaultBlockView {
                 );
             }
         }
-        if matches!(block.kind, RichDocumentBlockKind::Table(_))
-            && let Some(header) = layout.lines().first()
-            && layout.lines().len() > 1
-        {
-            // A rule sets the header row off from the rows under it.
-            ctx.fill_rect(
-                Rect::new(
-                    origin.x,
-                    origin.y + header.rect.max_y() - 0.5,
-                    layout.measurement().width,
-                    1.0,
-                ),
-                self.theme.surfaces.border_subtle,
-            );
+        if let Some(table) = &self.table {
+            // A rule sets the header row off from the rows under it, and a
+            // fainter one parts each of those from the next.
+            let thickness = snap_width_to_pixels(ctx, 1.0);
+            let rules = table.row_edges.len().saturating_sub(2);
+            for (row, edge) in table.row_edges.iter().enumerate().skip(1).take(rules) {
+                let color = if row == 1 {
+                    self.theme.palette.border
+                } else {
+                    self.theme.surfaces.border_subtle
+                };
+                ctx.fill_rect(
+                    snap_to_pixels(
+                        ctx,
+                        Rect::new(
+                            origin.x,
+                            origin.y + edge - thickness * 0.5,
+                            table.width,
+                            thickness,
+                        ),
+                    ),
+                    color,
+                );
+            }
         }
         if let Some(resolver) = &self.image_resolver {
             for target in inline_targets(&block.kind) {
@@ -1776,8 +2068,7 @@ impl Widget for DefaultBlockView {
                 let Some(handle) = resolver(&image) else {
                     continue;
                 };
-                for rect in layout.selection_rects(range) {
-                    let rect = rect.translate(origin.to_vector());
+                for rect in rects(range) {
                     ctx.fill_rect(rect, self.theme.palette.surface);
                     ctx.draw_image(rect, handle);
                 }
@@ -2007,7 +2298,12 @@ fn block_document(
             }
             TextDocument { paragraphs }
         }
-        RichDocumentBlockKind::Table(table) => table_document(table, theme),
+        // A table lays each cell out on its own. This is its text whole, as
+        // a selection copies it.
+        RichDocumentBlockKind::Table(table) => document_from_text_spans(vec![TextSpan::new(
+            table_text(table).0,
+            theme.body_text_style(),
+        )]),
         RichDocumentBlockKind::CodeBlock { language, code } => {
             // The line break that ends the last line is not a line of its own.
             let code = code.strip_suffix('\n').unwrap_or(code);
@@ -2076,8 +2372,8 @@ fn list_marker_texts(start: Option<u64>, items: &[RichListItem]) -> Vec<String> 
         .collect()
 }
 
-/// Whether a block's text keeps its lines whole and scrolls sideways when
-/// they are wider than the block.
+/// Whether a block scrolls sideways when what it holds is wider than it:
+/// code keeps its lines whole, and a table's columns only narrow so far.
 fn scrolls_sideways(kind: &RichDocumentBlockKind) -> bool {
     matches!(
         kind,
@@ -2085,112 +2381,92 @@ fn scrolls_sideways(kind: &RichDocumentBlockKind) -> bool {
     )
 }
 
-/// How many cells of a fixed-width grid `text` takes: two for a wide East
-/// Asian character or an emoji, one for anything else that is drawn.
-fn text_cells(text: &str) -> usize {
-    text.chars()
-        .map(|character| match character as u32 {
-            0x0300..=0x036F | 0x200B..=0x200D | 0xFE00..=0xFE0F => 0,
-            0x1100..=0x115F
-            | 0x2E80..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1FAFF
-            | 0x20000..=0x3FFFD => 2,
-            _ => 1,
-        })
-        .sum()
-}
-
-/// Where a table cell's text sits in its row of the grid: the spaces set
-/// before and after it to fill its column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TableCellPadding {
-    before: usize,
-    after: usize,
-}
-
-/// The padding of every cell of `table`, header row first. A column is as
-/// wide as its widest cell, and the last column is not filled out.
-fn table_cell_padding(table: &RichTable) -> Vec<Vec<TableCellPadding>> {
-    let columns = table
-        .all_rows()
-        .map(<[RichTableCell]>::len)
-        .max()
-        .unwrap_or(0);
-    let mut widths = vec![0_usize; columns];
-    for row in table.all_rows() {
-        for (column, cell) in row.iter().enumerate() {
-            widths[column] = widths[column].max(text_cells(&cell.plain_text()));
+/// A table's text as a selection copies it, with the part of it that each
+/// cell is: cells are a tab apart and rows a line apart, header row first.
+fn table_text(table: &RichTable) -> (String, Vec<Vec<Range<usize>>>) {
+    let mut text = String::new();
+    let mut ranges = Vec::new();
+    for (row, cells) in table.all_rows().enumerate() {
+        if row > 0 {
+            text.push('\n');
         }
+        let mut row_ranges = Vec::with_capacity(cells.len());
+        for (column, cell) in cells.iter().enumerate() {
+            if column > 0 {
+                text.push('\t');
+            }
+            let start = text.len();
+            for span in &cell.spans {
+                text.push_str(&span.text);
+            }
+            row_ranges.push(start..text.len());
+        }
+        ranges.push(row_ranges);
     }
-    table
-        .all_rows()
-        .map(|row| {
-            row.iter()
-                .enumerate()
-                .map(|(column, cell)| {
-                    let spare = widths[column] - text_cells(&cell.plain_text());
-                    let before = match table.alignments.get(column) {
-                        Some(RichTableAlignment::End) => spare,
-                        Some(RichTableAlignment::Center) => spare / 2,
-                        Some(RichTableAlignment::Start) | None => 0,
-                    };
-                    let after = if column + 1 == row.len() {
-                        0
-                    } else {
-                        spare - before
-                    };
-                    TableCellPadding { before, after }
-                })
-                .collect()
+    (text, ranges)
+}
+
+/// The text of one table cell: body text, heavier in the header row, set to
+/// the side of its column that the column's alignment names.
+fn table_cell_document(
+    cell: &RichTableCell,
+    header: bool,
+    align: RichTableAlignment,
+    theme: DefaultTheme,
+) -> TextDocument {
+    let mut base = theme.body_text_style();
+    if header {
+        base.weight = FontWeight::SEMIBOLD;
+    }
+    let mut spans = styled_spans(&cell.spans, base.clone(), theme);
+    if spans.is_empty() {
+        spans.push(TextSpan::new("", base));
+    }
+    let mut document = document_from_text_spans(spans);
+    let align = match align {
+        RichTableAlignment::Start => TextAlign::Start,
+        RichTableAlignment::Center => TextAlign::Center,
+        RichTableAlignment::End => TextAlign::End,
+    };
+    for paragraph in &mut document.paragraphs {
+        paragraph.style.align = align;
+    }
+    document
+}
+
+/// How wide the text of each column of a table is, given what each needs
+/// to keep its cells on one line. The columns take that while it fits in
+/// `available`. When it does not, those wider than `floor` give up the
+/// difference in proportion to how far past it they reach, and their cells
+/// wrap. None goes below `floor`, so a table of many columns is wider than
+/// `available` instead.
+fn table_column_widths(natural: &[f32], available: f32, floor: f32) -> Vec<f32> {
+    let gaps = TABLE_COLUMN_GAP * natural.len().saturating_sub(1) as f32;
+    let available = (available - gaps).max(0.0);
+    let total = natural.iter().sum::<f32>();
+    if total <= available {
+        return natural.to_vec();
+    }
+    let floors = natural
+        .iter()
+        .map(|width| width.min(floor))
+        .collect::<Vec<_>>();
+    let floor_total = floors.iter().sum::<f32>();
+    let spare = (available - floor_total).max(0.0);
+    let excess = total - floor_total;
+    natural
+        .iter()
+        .zip(floors)
+        .map(|(width, floor)| {
+            if excess > 0.0 {
+                (floor + spare * (width - floor) / excess)
+                    .floor()
+                    .max(floor)
+            } else {
+                floor
+            }
         })
         .collect()
-}
-
-/// A table as a grid of fixed-width text: one line per row, each cell
-/// filled out to its column, the header row in bold.
-fn table_document(table: &RichTable, theme: DefaultTheme) -> TextDocument {
-    let base = theme.mono_text_style(theme.palette.text);
-    let mut header = base.clone();
-    header.weight = FontWeight::BOLD;
-    let padding = table_cell_padding(table);
-    let mut paragraphs = Vec::new();
-    for (row_index, (row, row_padding)) in table.all_rows().zip(&padding).enumerate() {
-        let style = if row_index == 0 { &header } else { &base };
-        let mut spans = Vec::new();
-        for (column, (cell, cell_padding)) in row.iter().zip(row_padding).enumerate() {
-            if column > 0 {
-                spans.push(TextSpan::new(TABLE_COLUMN_GAP, style.clone()));
-            }
-            if cell_padding.before > 0 {
-                spans.push(TextSpan::new(
-                    " ".repeat(cell_padding.before),
-                    style.clone(),
-                ));
-            }
-            for mut span in styled_spans(&cell.spans, style.clone(), theme) {
-                // A cell is one line of its row.
-                span.text = span.text.replace('\n', " ");
-                span.style.font_families = style.font_families;
-                spans.push(span);
-            }
-            if cell_padding.after > 0 {
-                spans.push(TextSpan::new(" ".repeat(cell_padding.after), style.clone()));
-            }
-        }
-        if spans.is_empty() {
-            spans.push(TextSpan::new("", style.clone()));
-        }
-        paragraphs.push(TextParagraph::from_spans(spans));
-    }
-    if paragraphs.is_empty() {
-        return document_from_text_spans(Vec::new());
-    }
-    TextDocument { paragraphs }
 }
 
 fn list_marker_style(theme: DefaultTheme) -> TextStyle {
@@ -2376,24 +2652,21 @@ fn span_ranges(kind: &RichDocumentBlockKind) -> Vec<(&RichDocumentSpan, Range<us
             flattened
         }
         RichDocumentBlockKind::Table(table) => {
+            // Cells are a tab apart and rows a line apart, as in `table_text`.
             let mut offset = 0;
             let mut flattened = Vec::new();
-            for (row_index, (row, row_padding)) in
-                table.all_rows().zip(table_cell_padding(table)).enumerate()
-            {
-                if row_index > 0 {
+            for (row, cells) in table.all_rows().enumerate() {
+                if row > 0 {
                     offset += 1;
                 }
-                for (column, (cell, cell_padding)) in row.iter().zip(row_padding).enumerate() {
+                for (column, cell) in cells.iter().enumerate() {
                     if column > 0 {
-                        offset += TABLE_COLUMN_GAP.len();
+                        offset += 1;
                     }
-                    offset += cell_padding.before;
                     for span in &cell.spans {
                         flattened.push((span, offset));
                         offset += span.text.len();
                     }
-                    offset += cell_padding.after;
                 }
             }
             flattened
@@ -2491,9 +2764,10 @@ mod tests {
         BlockTextHandle, CODE_COPIED_SECONDS, CODE_HEADER_HEIGHT, CODE_INSET, InlineTarget,
         LIST_MARKER_GAP, RichBlockId, RichDocumentBlock, RichDocumentBlockKind, RichDocumentModel,
         RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
-        RichDocumentViewState, TEXT_INSET, block_document, code_header_action_text_style,
-        code_header_language_text_style, heading_text_style, inline_targets, list_marker_texts,
-        struck_ranges, syntax_color, text_cells,
+        RichDocumentViewState, TABLE_COLUMN_GAP, TABLE_ROW_INSET, TEXT_INSET, block_document,
+        code_header_action_text_style, code_header_language_text_style, heading_text_style,
+        inline_targets, list_marker_texts, struck_ranges, syntax_color, table_cell_document,
+        table_column_widths, table_text,
     };
     use crate::BasicSyntaxHighlighter;
     use crate::RichSyntaxTokenKind;
@@ -2501,7 +2775,7 @@ mod tests {
         DefaultTheme, RichAttachment, RichExtensionBlock, ScrollState, ScrollView, SizedBox,
         TEXT_COMMAND, TextCommand, ThemeTextToken,
     };
-    use sui_text::FontWeight;
+    use sui_text::{FontWeight, TextAlign};
 
     fn runtime<W>(root: W) -> (Runtime, sui_core::WindowId)
     where
@@ -3342,40 +3616,92 @@ mod tests {
             .expect("a table block")
     }
 
-    #[test]
-    fn table_is_set_as_a_grid_with_its_columns_filled_out() {
-        let kind = table_kind("| Name | Qty |\n|:--|--:|\n| Bolt | 12 |\n| Hex nut | 7 |");
-        let document = block_document(
-            &kind,
-            DefaultTheme::default(),
-            &BasicSyntaxHighlighter,
-            false,
-            0.0,
-        );
-        assert_eq!(
-            document.plain_text(),
-            "Name      Qty\nBolt       12\nHex nut     7",
-            "the first column fills from its start and the second from its end"
-        );
-        assert!(
-            document.paragraphs[0]
-                .spans
-                .iter()
-                .all(|span| span.style.weight == FontWeight::BOLD),
-            "the header row is bold"
-        );
-        assert_eq!(text_cells("日本"), 4, "wide characters take two cells each");
+    /// Where the ink of each piece of shaped text is drawn, in drawing order.
+    fn text_ink(output: &RenderOutput) -> Vec<Rect> {
+        let mut ink = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(text) = command {
+                ink.push(text.translated_bounds());
+            }
+        });
+        ink
+    }
 
-        let linked = table_kind("| Tool | Guide |\n|--|--|\n| sui | [docs](https://example.com) |");
-        let text = block_document(
-            &linked,
-            DefaultTheme::default(),
-            &BasicSyntaxHighlighter,
-            false,
-            0.0,
-        )
-        .plain_text();
-        let links = inline_targets(&linked)
+    fn fills(output: &RenderOutput, color: sui_core::Color) -> Vec<Rect> {
+        let mut rects = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillRect {
+                rect,
+                brush: Brush::Solid(fill),
+            } = command
+                && *fill == color
+            {
+                rects.push(*rect);
+            }
+        });
+        rects
+    }
+
+    fn table_bounds(output: &RenderOutput) -> Rect {
+        output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Table)
+            .expect("table semantics")
+            .bounds
+    }
+
+    fn middle(rect: Rect) -> f32 {
+        rect.y() + rect.height() * 0.5
+    }
+
+    fn drag(runtime: &mut Runtime, window_id: WindowId, from: Point, to: Point) {
+        for event in [
+            primary_pointer(PointerEventKind::Down, from, true),
+            primary_pointer(PointerEventKind::Move, to, true),
+            primary_pointer(PointerEventKind::Up, to, false),
+        ] {
+            runtime.handle_event(window_id, event).unwrap();
+        }
+    }
+
+    #[test]
+    fn table_columns_take_what_their_cells_need_and_share_what_is_short() {
+        let gap = TABLE_COLUMN_GAP;
+        // With room for both, each column is as wide as its widest cell.
+        assert_eq!(
+            table_column_widths(&[40.0, 60.0], 400.0, 84.0),
+            [40.0, 60.0]
+        );
+        // With too little, the wide column gives way and the narrow one
+        // keeps what it needs.
+        assert_eq!(
+            table_column_widths(&[40.0, 900.0], 300.0 + gap, 84.0),
+            [40.0, 260.0]
+        );
+        // Two wide columns give way in proportion and fill the room.
+        let widths = table_column_widths(&[300.0, 900.0], 600.0 + gap, 84.0);
+        assert!(widths[0] > 84.0 && widths[0] < widths[1], "{widths:?}");
+        let total = widths.iter().sum::<f32>();
+        assert!(total <= 600.0 && total > 598.0, "{widths:?}");
+        // No column goes below the floor: the table is wider than its room.
+        assert_eq!(table_column_widths(&[200.0; 6], 300.0, 84.0), [84.0; 6]);
+    }
+
+    #[test]
+    fn table_text_keeps_cells_a_tab_apart_and_its_link_and_strike_offsets() {
+        let kind = table_kind(
+            "| Tool | Guide |\n|--|--:|\n| sui | [docs](https://example.com) |\n| ~~old~~ | gone |",
+        );
+        let RichDocumentBlockKind::Table(table) = &kind else {
+            unreachable!("table_kind finds a table");
+        };
+        let (text, ranges) = table_text(table);
+        assert_eq!(text, "Tool\tGuide\nsui\tdocs\nold\tgone");
+        assert_eq!(text, kind.plain_text(), "the view and the model agree");
+        assert_eq!(&text[ranges[1][1].clone()], "docs");
+
+        let links = inline_targets(&kind)
             .into_iter()
             .filter_map(|target| match target {
                 InlineTarget::Link { range, .. } => Some(range),
@@ -3384,58 +3710,252 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(links.len(), 1);
         assert_eq!(&text[links[0].clone()], "docs");
+        let struck = struck_ranges(&kind);
+        assert_eq!(struck.len(), 1);
+        assert_eq!(&text[struck[0].clone()], "old");
+
+        // A cell is body text, heavier in the header row, set to the side
+        // its column names.
+        let theme = DefaultTheme::default();
+        let header = table_cell_document(&table.header[1], true, table.alignments[1], theme);
+        let body = table_cell_document(&table.rows[1][1], false, table.alignments[1], theme);
+        assert_eq!(
+            header.paragraphs[0].spans[0].style.weight,
+            FontWeight::SEMIBOLD
+        );
+        assert_eq!(body.paragraphs[0].spans[0].style, theme.body_text_style());
+        assert_eq!(header.paragraphs[0].style.align, TextAlign::End);
+        assert_eq!(body.paragraphs[0].style.align, TextAlign::End);
     }
 
     #[test]
-    fn table_renders_as_one_selectable_block_that_scrolls_sideways() {
+    fn table_cells_wrap_in_columns_that_fit_the_block() {
         let model = RichDocumentModel::from_markdown(
-            "| Setting | What it does |\n|--|--|\n| placement | Chooses the nodes that hold each replica of a file |",
+            "| Setting | What it does |\n|--|--|\n\
+             | placement | Chooses the nodes that hold each replica of a file |\n\
+             | quorum | Sets how many must agree |",
         );
-        let state = RichDocumentViewState::new();
         let (mut runtime, window_id) = runtime(
             SizedBox::new()
-                .width(220.0)
-                .child(RichDocumentView::new(model).state(state.clone())),
+                .width(260.0)
+                .child(RichDocumentView::new(model)),
         );
         runtime.render(window_id).unwrap();
         let output = runtime.render(window_id).unwrap();
-        let table = output
-            .semantics
-            .iter()
-            .find(|node| node.role == SemanticsRole::Table)
-            .expect("table semantics");
-        assert_eq!(
-            table.name.as_deref(),
-            Some(
-                "Setting\tWhat it does\nplacement\tChooses the nodes that hold each replica of a file"
-            )
-        );
-        let line_height = DefaultTheme::default()
-            .mono_text_style(DefaultTheme::default().palette.text)
-            .line_height;
-        assert_close(table.bounds.height(), line_height * 2.0 + TEXT_INSET * 2.0);
+        let table = table_bounds(&output);
+        let theme = DefaultTheme::default();
+        let line_height = theme.body_text_style().line_height;
+        let row = line_height + TABLE_ROW_INSET * 2.0;
 
-        // Its rows stay whole, so a wheel pans the grid instead of wrapping it.
-        let before = text_draws(&output)
-            .into_iter()
-            .map(|(origin, _)| origin.x)
-            .fold(f32::INFINITY, f32::min);
+        // Six cells, drawn row by row, all within the block.
+        let ink = text_ink(&output);
+        assert_eq!(ink.len(), 6);
+        for cell in &ink {
+            assert!(
+                cell.x() >= table.x() && cell.max_x() <= table.max_x() + 0.5,
+                "{cell:?} is outside {table:?}"
+            );
+        }
+        // The long cell wraps under itself, in its own column.
+        assert!(ink[3].height() > line_height, "{:?}", ink[3]);
+        assert!((ink[3].x() - ink[1].x()).abs() < 1.5);
+        assert!((ink[5].x() - ink[1].x()).abs() < 1.5);
+        assert!(ink[1].x() > ink[0].max_x() && ink[3].x() > ink[2].max_x());
+
+        // A rule under the header row, and a fainter one between the rows
+        // under it, which the wrapped cell pushes down.
+        let header_rule = fills(&output, theme.palette.border);
+        assert_eq!(header_rule.len(), 1);
+        assert!((header_rule[0].y() - (table.y() + TEXT_INSET + row)).abs() <= 1.0);
+        let row_rule = fills(&output, theme.surfaces.border_subtle);
+        assert_eq!(row_rule.len(), 1);
+        assert!(row_rule[0].y() >= header_rule[0].y() + row + line_height - 1.0);
+        assert!(table.max_y() >= row_rule[0].y() + row + TEXT_INSET - 1.0);
+
+        // Everything fits, so there is nothing to pan.
         let mut scroll = PointerEvent::new(
             PointerEventKind::Scroll,
-            Point::new(table.bounds.x() + 20.0, table.bounds.y() + 10.0),
+            Point::new(table.x() + 20.0, table.y() + 10.0),
         );
         scroll.scroll_delta = Some(sui_core::ScrollDelta::Pixels(Vector::new(-60.0, 0.0)));
         runtime
             .handle_event(window_id, Event::Pointer(scroll))
             .unwrap();
-        let after = text_draws(&runtime.render(window_id).unwrap())
-            .into_iter()
-            .map(|(origin, _)| origin.x)
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            after < before - 1.0,
-            "the grid moved from {before} to {after}"
+        assert_eq!(text_ink(&runtime.render(window_id).unwrap()), ink);
+    }
+
+    #[test]
+    fn table_columns_set_their_cells_to_the_side_they_name() {
+        let model = RichDocumentModel::from_markdown(
+            "| Name | Qty | State |\n|:--|--:|:-:|\n| Bolt | 12 | in stock |\n| Hex nut | 7 | low |",
         );
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(model));
+        runtime.render(window_id).unwrap();
+        let ink = text_ink(&runtime.render(window_id).unwrap());
+        assert_eq!(ink.len(), 9);
+        let column = |index: usize| [ink[index], ink[index + 3], ink[index + 6]];
+        for cell in column(0) {
+            assert!((cell.x() - ink[0].x()).abs() < 1.5, "starts line up");
+        }
+        for cell in column(1) {
+            assert!((cell.max_x() - ink[1].max_x()).abs() < 1.5, "ends line up");
+        }
+        let center = |rect: Rect| rect.x() + rect.width() * 0.5;
+        for cell in column(2) {
+            assert!(
+                (center(cell) - center(ink[2])).abs() < 1.5,
+                "middles line up"
+            );
+        }
+    }
+
+    #[test]
+    fn table_selection_reads_its_cells_in_order() {
+        let model = RichDocumentModel::from_markdown(
+            "| Name | Qty |\n|:--|--:|\n| Bolt | 12 |\n| Hex nut | 7 |",
+        );
+        let state = RichDocumentViewState::new();
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(model).state(state.clone()));
+        runtime.render(window_id).unwrap();
+        let ink = text_ink(&runtime.render(window_id).unwrap());
+
+        // From the first cell to past the end of the last one.
+        drag(
+            &mut runtime,
+            window_id,
+            Point::new(ink[0].x(), middle(ink[0])),
+            Point::new(ink[5].max_x() + 3.0, middle(ink[5])),
+        );
+        assert_eq!(
+            state.selected_text().as_deref(),
+            Some("Name\tQty\nBolt\t12\nHex nut\t7")
+        );
+        let selection = DefaultTheme::default().palette.selection;
+        assert_eq!(
+            fills(&runtime.render(window_id).unwrap(), selection).len(),
+            6,
+            "each cell marks its own text"
+        );
+
+        // Within one cell, and no further than it.
+        drag(
+            &mut runtime,
+            window_id,
+            Point::new(ink[4].x(), middle(ink[4])),
+            Point::new(ink[4].max_x() + 3.0, middle(ink[4])),
+        );
+        assert_eq!(state.selected_text().as_deref(), Some("Hex nut"));
+        assert_eq!(
+            fills(&runtime.render(window_id).unwrap(), selection).len(),
+            1
+        );
+
+        // From the middle of one row into the next.
+        drag(
+            &mut runtime,
+            window_id,
+            Point::new(ink[3].x() - 1.0, middle(ink[3])),
+            Point::new(ink[4].max_x() + 3.0, middle(ink[4])),
+        );
+        assert_eq!(state.selected_text().as_deref(), Some("12\nHex nut"));
+    }
+
+    #[test]
+    fn table_link_opens_from_its_cell() {
+        let model = RichDocumentModel::from_markdown(
+            "| Tool | Guide |\n|--|--|\n| sui | [docs](https://example.com) |",
+        );
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let opened_link = Rc::clone(&opened);
+        let (mut runtime, window_id) =
+            runtime(RichDocumentView::new(model).on_link(move |destination| {
+                opened_link.borrow_mut().push(destination.to_string())
+            }));
+        runtime.render(window_id).unwrap();
+        let ink = text_ink(&runtime.render(window_id).unwrap());
+        let link = Point::new(ink[3].x() + ink[3].width() * 0.5, middle(ink[3]));
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, link, true),
+            )
+            .unwrap();
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Up, link, false),
+            )
+            .unwrap();
+        assert_eq!(*opened.borrow(), ["https://example.com"]);
+    }
+
+    #[test]
+    fn table_of_more_columns_than_fit_scrolls_sideways() {
+        let model = RichDocumentModel::from_markdown(
+            "| First column | Second column | Third column | Fourth column | Fifth column |\n\
+             |--|--|--|--|--|\n\
+             | first value | second value | third value | fourth value | fifth value |",
+        );
+        let (mut runtime, window_id) = runtime(
+            SizedBox::new()
+                .width(220.0)
+                .child(RichDocumentView::new(model)),
+        );
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let table = table_bounds(&output);
+        let before = text_ink(&output);
+        assert_eq!(before.len(), 10);
+        assert!(
+            before[4].x() > table.max_x(),
+            "the last column starts past the block: {:?}",
+            before[4]
+        );
+
+        // The columns stay wide enough to read, so a wheel pans the table.
+        let mut scroll = PointerEvent::new(
+            PointerEventKind::Scroll,
+            Point::new(table.x() + 20.0, table.y() + 10.0),
+        );
+        scroll.scroll_delta = Some(sui_core::ScrollDelta::Pixels(Vector::new(-60.0, 0.0)));
+        runtime
+            .handle_event(window_id, Event::Pointer(scroll))
+            .unwrap();
+        let after = text_ink(&runtime.render(window_id).unwrap());
+        assert!(
+            (before[0].x() - after[0].x() - 60.0).abs() < 0.5,
+            "the table moved from {:?} to {:?}",
+            before[0],
+            after[0]
+        );
+    }
+
+    #[test]
+    fn table_takes_rows_as_they_stream_in() {
+        let model = RichDocumentModel::from_markdown("| Name | Qty |\n|--|--:|\n| Bolt | 12 |");
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(model.clone()));
+        runtime.render(window_id).unwrap();
+        let first = runtime.render(window_id).unwrap();
+        let before = text_ink(&first);
+        assert_eq!(before.len(), 4);
+
+        // A longer cell arrives: the first column widens for it, and the
+        // cells already there stay where their rows are.
+        assert!(model.append_markdown("\n| Hexagonal nut | 7 |"));
+        runtime.render(window_id).unwrap();
+        let second = runtime.render(window_id).unwrap();
+        let after = text_ink(&second);
+        assert_eq!(after.len(), 6);
+        assert!(table_bounds(&second).height() > table_bounds(&first).height());
+        assert!((after[0].x() - before[0].x()).abs() < 0.5);
+        assert!((after[2].y() - before[2].y()).abs() < 0.5);
+        assert!(
+            after[1].max_x() > before[1].max_x() + 10.0,
+            "the second column moved over: {:?} then {:?}",
+            before[1],
+            after[1]
+        );
+        assert!((after[5].max_x() - after[1].max_x()).abs() < 1.5);
     }
 
     #[test]

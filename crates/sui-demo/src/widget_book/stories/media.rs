@@ -230,14 +230,31 @@ document.append_markdown("incremental tail");
     operation.summary = Some("2,000 keyed rows ready".into());
     operation.body = "documents  184\nassets      37\nerrors       0".into();
     document.append_extension(operation);
-    vec![example(
-        "",
-        SizedBox::new().width(620.0).height(320.0).child(
-            ScrollView::vertical(RichDocumentView::new(document).theme(theme))
-                .retain_content_layer()
-                .theme(theme),
+    // Narrow enough that the long cell wraps within its column.
+    let table = RichDocumentModel::from_markdown(
+        r#"| Stage | What it covers | Wait |
+|:--|:--|--:|
+| canary | One rack, starting with the nodes that rejoined most recently | 30 min |
+| zone | Every rack in the first zone | 2 h |
+| fleet | Everything else, **after** the zone reports settled | 1 day |
+"#,
+    );
+    vec![
+        example(
+            "",
+            SizedBox::new().width(620.0).height(320.0).child(
+                ScrollView::vertical(RichDocumentView::new(document).theme(theme))
+                    .retain_content_layer()
+                    .theme(theme),
+            ),
         ),
-    )]
+        example(
+            "Table",
+            SizedBox::new()
+                .width(420.0)
+                .child(RichDocumentView::new(table).theme(theme)),
+        ),
+    ]
 }
 
 fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {

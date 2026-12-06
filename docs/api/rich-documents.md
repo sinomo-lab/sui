@@ -113,10 +113,21 @@ otherwise act on them.
 ## Tables
 
 A Markdown table is one block, a `RichTable` of header cells, rows, and column
-alignments. The view sets it as a grid of fixed-width text: one line per row,
-each cell filled out to its column, the header row in bold above a rule. Rows
-are not wrapped. A table wider than the view scrolls sideways the way a code
-block does, and its text selects and copies as the grid it shows.
+alignments. The view lays it out in columns of body text. Each cell is set to
+the side of its column that the column's alignment names. The header row is
+heavier and sits above a rule, and a fainter rule parts each row under it from
+the next.
+
+A column is as wide as its widest cell while the table fits the view. When it
+does not fit, the wide columns narrow and their cells wrap, and a row is as
+deep as its deepest cell. Columns stop narrowing at a width that still reads:
+a table with more columns than fit that way is wider than the view and scrolls
+sideways the way a code block does.
+
+A selection runs through the cells in reading order. It copies them a tab
+apart with a line for each row, which pastes into a spreadsheet as the table
+it was. Links, images, and struck text work in a cell as they do in a
+paragraph.
 
 ## Code blocks and highlighting
 
