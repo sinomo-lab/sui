@@ -144,6 +144,7 @@ pub(super) fn easing_label(easing: Easing) -> String {
 pub(super) fn gallery(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
     CURVES.into_iter().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(14.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Start),

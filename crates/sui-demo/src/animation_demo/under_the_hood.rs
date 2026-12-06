@@ -63,6 +63,7 @@ pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
     let layer_counters = Rc::new(StageCounters::default());
     let repaint_counters = Rc::new(StageCounters::default());
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Start)

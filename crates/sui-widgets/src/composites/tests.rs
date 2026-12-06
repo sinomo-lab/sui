@@ -110,6 +110,7 @@ fn filling_surface_measures_flex_text_at_its_arranged_width() {
         crate::SizedBox::new().width(640.0).height(78.0).child(
             Surface::window(
                 crate::Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .with_item(crate::Label::new(TEXT), sui_layout::FlexItem::flex(1.0))
                     .with_child(crate::Label::new("1 promoted")),
             )

@@ -8,9 +8,18 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Upgrading from 0.7.1
 
-`Flex` follows CSS flexbox more closely, and two of the changes move
+`Flex` follows CSS flexbox more closely, and three of the changes move
 existing layouts.
 
+- **Children stretch by default.** `align_items` defaults to
+  `Alignment::Stretch` and `align_content` to `FlexAlignContent::Stretch`.
+  Both were `Start`. To keep a row or column as it was, add
+  `.align_items(Alignment::Start)` to each `Flex`, `FlexStyle`, `row![]`, and
+  `column![]` that does not set `align_items`, and
+  `.align_content(FlexAlignContent::Start)` to each wrapping one that does not
+  set `align_content`. Python and JavaScript rows and columns stretch their
+  children too; pass `align_items="start"` or `alignItems: "start"` to keep
+  them as they were.
 - **`Stretch` no longer fills a depth that the parent left free.** A row or
   column with `Alignment::Stretch` was as deep as its parent allowed. It is
   now as deep as its deepest child unless the parent sets its depth. Where a
@@ -48,8 +57,11 @@ existing layouts.
   of items that grow from a set basis, such as `FlexItem::flex(1.0)` and
   `FlexItem::fill()`. Before, such an item was given no room there: a label
   with `flex(1.0)` in a row sized by its content was laid out at zero width.
-- A `Flex` child that stretches is as deep as its line: the deepest child's
-  depth, or the depth of the flex where a parent sets it.
+- `Flex` children stretch across their line unless `align_items` says
+  otherwise, and the lines of a wrapping `Flex` share its spare depth unless
+  `align_content` says otherwise, as in CSS. A stretched child is as deep as
+  its line: the deepest child's depth, or the depth of the flex where a
+  parent sets it.
 - A `FlexItem` flexes from its basis, with `min_*` as a floor and `max_*` as
   a ceiling on the result. An item sized by its content takes that content
   size as its basis even where a limit holds the item to less or more.

@@ -37,6 +37,7 @@ pub(super) fn section(state: MotionDemoState, theme_reader: DevThemeReader) -> i
     let selected = Rc::clone(&spring_choice);
     let change = Rc::clone(&spring_choice);
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Start)

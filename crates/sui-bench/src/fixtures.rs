@@ -3,7 +3,7 @@ use sui_core::{
     Color, Event, FontHandle, Point, PointerEvent, PointerEventKind, Rect, ScrollDelta,
     SemanticsNode, SemanticsRole, Size, Vector, WindowEvent, WindowId,
 };
-use sui_layout::{Constraints, GridTrack};
+use sui_layout::{Alignment, Constraints, GridTrack};
 use sui_reactive::Signal;
 use sui_runtime::{
     Application, ArrangeCtx, MeasureCtx, PaintCtx, Runtime, SemanticsCtx, SingleChild, Widget,
@@ -256,7 +256,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
     let child = match config.fixture.as_str() {
         "controls-grid" | "scene-properties" => boxed(grid()),
         "nested-flex" => {
-            let mut leaf = Flex::vertical().gap(2.0);
+            let mut leaf = Flex::vertical().align_items(Alignment::Start).gap(2.0);
             for value in &labels {
                 leaf = leaf.with_child(
                     Label::new("")
@@ -268,6 +268,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
             for depth in 0..config.depth {
                 child = boxed(
                     Flex::horizontal()
+                        .align_items(Alignment::Start)
                         .gap(2.0)
                         .with_child(Label::new(format!("Depth {depth}")))
                         .with_child(Padding::all(1.0, Child(child))),

@@ -683,6 +683,7 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
         .alignment(Alignment::Stretch)
         .with_child(
             Flex::horizontal()
+                .align_content(FlexAlignContent::Start)
                 .gap(8.0)
                 .wrap(FlexWrap::Wrap)
                 .align_items(Alignment::Center)

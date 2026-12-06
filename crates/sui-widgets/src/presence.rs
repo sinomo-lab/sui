@@ -1008,6 +1008,7 @@ mod tests {
     fn presence_fades_out_then_takes_no_space() {
         let shown = Signal::new(true);
         let root = Flex::vertical()
+            .align_items(Alignment::Start)
             .with_child(Presence::new(Block(30.0)).shown_from(shown.clone()))
             .with_child(Block(20.0));
         let (mut runtime, window) = app(root);
@@ -1060,6 +1061,7 @@ mod tests {
     fn collapsing_presence_closes_its_space_smoothly() {
         let shown = Signal::new(true);
         let root = Flex::vertical()
+            .align_items(Alignment::Start)
             .with_child(
                 Presence::new(Block(40.0))
                     .shown_from(shown.clone())
@@ -1086,6 +1088,7 @@ mod tests {
     fn reduced_motion_fades_without_collapsing_or_scaling() {
         let shown = Signal::new(true);
         let root = Flex::vertical()
+            .align_items(Alignment::Start)
             .with_child(
                 Presence::new(Block(40.0))
                     .shown_from(shown.clone())
@@ -1117,7 +1120,9 @@ mod tests {
 
     #[test]
     fn presence_can_animate_in_when_it_first_appears() {
-        let root = Flex::vertical().with_child(Presence::new(Block(30.0)).appear(true));
+        let root = Flex::vertical()
+            .align_items(Alignment::Start)
+            .with_child(Presence::new(Block(30.0)).appear(true));
         let (mut runtime, window) = app(root);
         let enter = DefaultTheme::default().motion.entrance_spec().duration();
         let presence = nodes_named(&graph(&runtime, window), "Presence")[0].id;

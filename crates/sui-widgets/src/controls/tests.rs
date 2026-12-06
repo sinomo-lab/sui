@@ -1112,6 +1112,7 @@ fn control_labels_follow_label_when_readers() -> Result<()> {
     };
     let (mut runtime, window_id) = build_runtime(
         crate::Flex::new(sui_layout::Axis::Vertical)
+            .align_items(Alignment::Start)
             .with_child(Button::new("--").label_when(reader()))
             .with_child(Checkbox::new("--").label_when(reader()))
             .with_child(Switch::new("--").label_when(reader()))
@@ -6572,6 +6573,7 @@ fn bound_text_input_updates_validation_and_resets_without_change_callbacks() -> 
     let model = name.clone();
     let (mut runtime, window) = build_runtime(
         crate::containers::Flex::vertical()
+            .align_items(Alignment::Start)
             .with_child(
                 TextInput::new("Name")
                     .on_change(move |text| {
@@ -8467,6 +8469,7 @@ fn focus_scope_request_focus_takes_focus_from_outside_the_scope() -> Result<()> 
     let scope = FocusScopeState::new();
     let (mut runtime, window_id) = build_runtime(
         crate::Flex::new(sui_layout::Axis::Vertical)
+            .align_items(Alignment::Start)
             .with_child(Button::new("Outside"))
             .with_child(FocusScope::new(Button::new("Inside")).state(scope.clone())),
     );

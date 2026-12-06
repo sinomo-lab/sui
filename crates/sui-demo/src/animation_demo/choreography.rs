@@ -53,6 +53,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         .basis_gap_aware_fraction(1.0 / 2.0)
         .min_width(320.0);
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Stretch)
@@ -167,6 +168,8 @@ fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             .alignment(Alignment::Stretch)
             .with_child(
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
+                    .align_content(FlexAlignContent::Start)
                     .gap(6.0)
                     .wrap(FlexWrap::Wrap)
                     .with_child(button(ADD_TASK_LABEL, theme(), move || add.add(1)))
@@ -443,6 +446,7 @@ fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + u
             )
             .with_child(
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .gap(6.0)
                     .with_child(
                         Button::new(REOPEN_LABEL)

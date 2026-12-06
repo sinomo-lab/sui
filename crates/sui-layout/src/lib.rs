@@ -105,6 +105,8 @@ pub struct FlexStyle {
 }
 
 impl FlexStyle {
+    /// A flex along `axis` that starts as a CSS flex container does: one
+    /// line with no gaps, items packed at its start and stretched across it.
     pub const fn new(axis: Axis) -> Self {
         Self {
             axis,
@@ -112,8 +114,8 @@ impl FlexStyle {
             main_gap: 0.0,
             cross_gap: 0.0,
             justify: FlexJustify::Start,
-            align_items: Alignment::Start,
-            align_content: FlexAlignContent::Start,
+            align_items: Alignment::Stretch,
+            align_content: FlexAlignContent::Stretch,
         }
     }
 
@@ -152,15 +154,21 @@ impl FlexStyle {
         self
     }
 
-    /// Where items sit across their line. In a flex that does not wrap the
-    /// line is the whole flex, so `Center` centers an item in a flex that is
-    /// deeper than its content.
+    /// Where items sit across their line. Unless this is set they stretch:
+    /// each is as deep as its line, which is as deep as its deepest item.
+    /// `Start`, `Center` and `End` leave each item as deep as its content.
+    ///
+    /// In a flex that does not wrap the line is the whole flex. Where the
+    /// flex has a set depth, items stretch to that depth, and `Center`
+    /// centers an item in a flex that is deeper than its content.
     pub fn align_items(mut self, alignment: Alignment) -> Self {
         self.align_items = alignment;
         self
     }
 
     /// Where the lines of a wrapping flex sit across the room they leave.
+    /// Unless this is set they stretch: the lines share that room, each
+    /// growing deeper by an equal part of it.
     pub fn align_content(mut self, alignment: FlexAlignContent) -> Self {
         self.align_content = alignment;
         self
@@ -1473,7 +1481,7 @@ mod tests {
         let constraints = Constraints::tight(Size::ZERO);
         let mut phases = Vec::new();
         let layout = flex_layout_with_probes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             constraints,
             |_, c, phase| {
@@ -1487,9 +1495,12 @@ mod tests {
         assert_eq!(phases[0].1, phases[1].1);
         assert_eq!(
             layout,
-            flex_layout(FlexStyle::horizontal(), &items, constraints, |_, _| {
-                Size::ZERO
-            })
+            flex_layout(
+                FlexStyle::horizontal().align_items(Alignment::Start),
+                &items,
+                constraints,
+                |_, _| { Size::ZERO }
+            )
         );
     }
 
@@ -1506,7 +1517,7 @@ mod tests {
             Size::new(10.0, 10.0),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::tight(Size::new(100.0, 20.0)),
             |index, _| measured[index],
@@ -1525,9 +1536,12 @@ mod tests {
             Constraints::new(Size::new(80.0, 30.0), Size::new(40.0, 10.0)),
             Constraints::new(Size::new(f32::NAN, 0.0), Size::new(100.0, f32::NAN)),
         ] {
-            let layout = flex_layout(FlexStyle::horizontal(), &items, constraints, |_, _| {
-                Size::new(f32::NAN, 12.0)
-            });
+            let layout = flex_layout(
+                FlexStyle::horizontal().align_items(Alignment::Start),
+                &items,
+                constraints,
+                |_, _| Size::new(f32::NAN, 12.0),
+            );
             assert!(!layout.size.width.is_nan() && !layout.size.height.is_nan());
         }
     }
@@ -1536,7 +1550,7 @@ mod tests {
     fn flex_item_fill_creates_equal_columns() {
         let items = [FlexItem::fill(), FlexItem::fill()];
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::tight(Size::new(100.0, 12.0)),
             |_, _| Size::new(20.0, 10.0),
@@ -1551,7 +1565,7 @@ mod tests {
         let items = [FlexItem::flex(1.0)];
         let mut seen = Vec::new();
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::new(Size::new(240.0, 0.0), Size::new(240.0, 200.0)),
             |_, constraints| {
@@ -1580,7 +1594,7 @@ mod tests {
             FlexItem::new().basis_fraction(0.75),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::tight(Size::new(200.0, 12.0)),
             |_, _| Size::new(10.0, 10.0),
@@ -1598,7 +1612,9 @@ mod tests {
             FlexItem::new().basis_gap_aware_fraction(1.0 / 3.0),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal().gap(10.0),
+            FlexStyle::horizontal()
+                .align_items(Alignment::Start)
+                .gap(10.0),
             &items,
             Constraints::tight(Size::new(320.0, 12.0)),
             |_, _| Size::new(10.0, 10.0),
@@ -1619,7 +1635,11 @@ mod tests {
             FlexItem::new().basis_gap_aware_fraction(0.5),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal().wrap(FlexWrap::Wrap).gap(10.0),
+            FlexStyle::horizontal()
+                .align_items(Alignment::Start)
+                .align_content(FlexAlignContent::Start)
+                .wrap(FlexWrap::Wrap)
+                .gap(10.0),
             &items,
             Constraints::tight(Size::new(320.0, 100.0)),
             |_, _| Size::new(10.0, 10.0),
@@ -1638,7 +1658,7 @@ mod tests {
     fn flex_layout_redistributes_grow_space_after_max_clamp() {
         let items = [FlexItem::fill().max_width(20.0), FlexItem::fill()];
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::tight(Size::new(100.0, 12.0)),
             |_, _| Size::new(0.0, 10.0),
@@ -1655,7 +1675,7 @@ mod tests {
             FlexItem::new().min_width(20.0),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Constraints::tight(Size::new(100.0, 12.0)),
             |index, _| {
@@ -1704,7 +1724,7 @@ mod tests {
         // Both would give up 40, but the first stops at 90: the second
         // gives up the rest, and the line fits.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new().min_width(90.0), FlexItem::new()],
             Constraints::tight(Size::new(120.0, 20.0)),
             &[wide, wide],
@@ -1713,7 +1733,7 @@ mod tests {
 
         // The same with one item of three held at its minimum.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[
                 FlexItem::new(),
                 FlexItem::new().min_width(80.0),
@@ -1726,7 +1746,7 @@ mod tests {
 
         // Items that cannot all fit at their minimums stay at them.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[
                 FlexItem::new().min_width(90.0),
                 FlexItem::new().min_width(70.0),
@@ -1741,7 +1761,7 @@ mod tests {
     fn flex_layout_shares_out_again_what_an_item_at_its_maximum_cannot_take() {
         let narrow = Size::new(20.0, 10.0);
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[
                 FlexItem::new().grow(1.0).max_width(40.0),
                 FlexItem::new().grow(1.0),
@@ -1757,7 +1777,7 @@ mod tests {
     fn flex_factors_share_out_all_the_space_whatever_they_add_up_to() {
         // CSS would share out half of the 80 that is free.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new().grow(0.5)],
             Constraints::tight(Size::new(100.0, 20.0)),
             &[Size::new(20.0, 10.0)],
@@ -1767,7 +1787,7 @@ mod tests {
         // Laid out again from the sizes it gave, as when a flex is
         // arranged, the line stays as it is.
         let again = arrange_flex(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new().grow(0.5)],
             Size::new(100.0, 20.0),
             &[Size::new(100.0, 10.0)],
@@ -1783,7 +1803,7 @@ mod tests {
         // A filling item is as wide as what it holds, where before it was
         // given no room.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new(), FlexItem::fill()],
             free(200.0),
             &[boxed(40.0), boxed(40.0)],
@@ -1794,7 +1814,9 @@ mod tests {
         // Items that share the room equally are each as wide as the widest
         // needs, with the gap between them.
         let layout = layout_boxes(
-            FlexStyle::horizontal().gap(10.0),
+            FlexStyle::horizontal()
+                .align_items(Alignment::Start)
+                .gap(10.0),
             &[FlexItem::flex(1.0), FlexItem::flex(1.0)],
             free(400.0),
             &[boxed(40.0), boxed(100.0)],
@@ -1804,7 +1826,7 @@ mod tests {
 
         // An item with twice the share needs half the room for each unit.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::flex(1.0), FlexItem::flex(2.0)],
             free(400.0),
             &[boxed(30.0), boxed(100.0)],
@@ -1814,7 +1836,7 @@ mod tests {
 
         // The flex is still no longer than it may be.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new(), FlexItem::fill()],
             free(120.0),
             &[boxed(40.0), boxed(100.0)],
@@ -1824,7 +1846,7 @@ mod tests {
 
         // A spacer holds nothing and asks for nothing.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new(), FlexItem::fill(), FlexItem::new()],
             free(200.0),
             &[boxed(40.0), boxed(0.0), boxed(30.0)],
@@ -1834,7 +1856,7 @@ mod tests {
 
         // Down a column the same holds for depth.
         let layout = layout_boxes(
-            FlexStyle::vertical(),
+            FlexStyle::vertical().align_items(Alignment::Start),
             &[FlexItem::new(), FlexItem::fill()],
             Constraints::new(Size::ZERO, Size::new(60.0, 200.0)),
             &[Size::new(20.0, 10.0), Size::new(20.0, 30.0)],
@@ -1846,7 +1868,7 @@ mod tests {
     fn flex_of_a_set_size_gives_filling_items_the_room_that_is_left() {
         // The size is set: what a filling item holds does not change it.
         let layout = layout_boxes(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &[FlexItem::new(), FlexItem::fill()],
             Constraints::tight(Size::new(200.0, 20.0)),
             &[Size::new(40.0, 10.0), Size::new(300.0, 10.0)],
@@ -1864,7 +1886,11 @@ mod tests {
             Size::new(30.0, 10.0),
         ];
         let layout = flex_layout(
-            FlexStyle::horizontal().wrap(FlexWrap::Wrap).gap(5.0),
+            FlexStyle::horizontal()
+                .align_items(Alignment::Start)
+                .align_content(FlexAlignContent::Start)
+                .wrap(FlexWrap::Wrap)
+                .gap(5.0),
             &items,
             Constraints::tight(Size::new(50.0, 40.0)),
             |index, _| measured[index],
@@ -1880,7 +1906,9 @@ mod tests {
     fn flex_layout_justifies_remaining_space_between_items() {
         let items = [FlexItem::new(), FlexItem::new(), FlexItem::new()];
         let layout = flex_layout(
-            FlexStyle::horizontal().justify(FlexJustify::SpaceBetween),
+            FlexStyle::horizontal()
+                .align_items(Alignment::Start)
+                .justify(FlexJustify::SpaceBetween),
             &items,
             Constraints::tight(Size::new(100.0, 10.0)),
             |_, _| Size::new(10.0, 10.0),
@@ -1965,6 +1993,7 @@ mod tests {
         // centered in its line, and the lines start at the top.
         let layout = flex_layout(
             FlexStyle::horizontal()
+                .align_content(FlexAlignContent::Start)
                 .wrap(FlexWrap::Wrap)
                 .align_items(Alignment::Center),
             &[FlexItem::new(), FlexItem::new(), FlexItem::new()],
@@ -1983,11 +2012,21 @@ mod tests {
     }
 
     #[test]
+    fn flex_style_starts_as_a_css_flex_container_does() {
+        for style in [FlexStyle::horizontal(), FlexStyle::vertical()] {
+            assert_eq!(style.wrap, FlexWrap::NoWrap);
+            assert_eq!(style.justify, FlexJustify::Start);
+            assert_eq!(style.align_items, Alignment::Stretch);
+            assert_eq!(style.align_content, FlexAlignContent::Stretch);
+        }
+    }
+
+    #[test]
     fn stretched_items_are_as_deep_as_their_line_where_the_depth_is_free() {
         // A row that may be up to 300 deep is as deep as its deepest item,
         // and the other item stretches to that.
         let layout = layout_boxes(
-            FlexStyle::horizontal().align_items(Alignment::Stretch),
+            FlexStyle::horizontal(),
             &[FlexItem::new(), FlexItem::new()],
             Constraints::new(Size::ZERO, Size::new(200.0, 300.0)),
             &[Size::new(40.0, 10.0), Size::new(40.0, 30.0)],
@@ -1998,7 +2037,7 @@ mod tests {
 
         // Across a column the same holds for width.
         let layout = layout_boxes(
-            FlexStyle::vertical().align_items(Alignment::Stretch),
+            FlexStyle::vertical(),
             &[FlexItem::new(), FlexItem::new()],
             Constraints::new(Size::ZERO, Size::new(300.0, 200.0)),
             &[Size::new(60.0, 10.0), Size::new(90.0, 10.0)],
@@ -2011,7 +2050,7 @@ mod tests {
     #[test]
     fn stretched_items_fill_a_flex_of_a_set_depth_within_their_own_limits() {
         let layout = layout_boxes(
-            FlexStyle::horizontal().align_items(Alignment::Stretch),
+            FlexStyle::horizontal(),
             &[
                 FlexItem::new(),
                 FlexItem::new().max_height(15.0),
@@ -2031,7 +2070,7 @@ mod tests {
         let natural = [Size::new(40.0, 10.0), Size::new(40.0, 30.0)];
         let mut asked = [Vec::new(), Vec::new()];
         let layout = flex_layout_with_probes(
-            FlexStyle::horizontal().align_items(Alignment::Stretch),
+            FlexStyle::horizontal(),
             &[FlexItem::new(), FlexItem::new()],
             Constraints::new(Size::ZERO, Size::new(200.0, 300.0)),
             |index, constraints, phase| {
@@ -2058,7 +2097,7 @@ mod tests {
         // that depth.
         let mut asked = Vec::new();
         flex_layout_with_probes(
-            FlexStyle::horizontal().align_items(Alignment::Stretch),
+            FlexStyle::horizontal(),
             &[FlexItem::new()],
             Constraints::tight(Size::new(100.0, 40.0)),
             |_, constraints, phase| {
@@ -2076,10 +2115,7 @@ mod tests {
         // Two lines of 10 and 20 deep in a flex 50 deep: each takes half of
         // the 20 to spare, and the item in it stretches to fill it.
         let layout = layout_boxes(
-            FlexStyle::horizontal()
-                .wrap(FlexWrap::Wrap)
-                .align_items(Alignment::Stretch)
-                .align_content(FlexAlignContent::Stretch),
+            FlexStyle::horizontal().wrap(FlexWrap::Wrap),
             &[FlexItem::new(), FlexItem::new()],
             Constraints::tight(Size::new(50.0, 50.0)),
             &[Size::new(30.0, 10.0), Size::new(30.0, 20.0)],
@@ -2092,10 +2128,7 @@ mod tests {
         // Where the depth is free there is none to spare, and each line is
         // as deep as its deepest item.
         let layout = layout_boxes(
-            FlexStyle::horizontal()
-                .wrap(FlexWrap::Wrap)
-                .align_items(Alignment::Stretch)
-                .align_content(FlexAlignContent::Stretch),
+            FlexStyle::horizontal().wrap(FlexWrap::Wrap),
             &[FlexItem::new(), FlexItem::new(), FlexItem::new()],
             Constraints::new(Size::ZERO, Size::new(50.0, 200.0)),
             &[
@@ -2189,7 +2222,7 @@ mod tests {
     fn arrange_flex_uses_existing_measured_sizes() {
         let items = [FlexItem::new(), FlexItem::new().grow(1.0)];
         let layout = arrange_flex(
-            FlexStyle::horizontal(),
+            FlexStyle::horizontal().align_items(Alignment::Start),
             &items,
             Size::new(80.0, 12.0),
             &[Size::new(20.0, 8.0), Size::new(10.0, 8.0)],

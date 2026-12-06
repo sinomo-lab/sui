@@ -206,6 +206,7 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
         .alignment(Alignment::Stretch)
         .with_child(
             Flex::horizontal()
+                .align_content(FlexAlignContent::Start)
                 .gap(24.0)
                 .wrap(FlexWrap::Wrap)
                 .align_items(Alignment::End)
@@ -287,6 +288,7 @@ where
 /// Controls in a row that wraps on narrow pages.
 fn control_row() -> Flex {
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(20.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::End)
@@ -927,6 +929,7 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
         "Safe area",
         "Content stays clear of the status bar, home indicator, and keyboard. Here SafeArea::minimum stands in for the insets a phone reports; SafeArea uses whichever is larger.",
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(32.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Start)

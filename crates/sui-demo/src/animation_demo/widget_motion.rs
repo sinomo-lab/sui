@@ -20,6 +20,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         .basis_gap_aware_fraction(1.0 / 3.0)
         .min_width(CARD_WIDTH);
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Stretch)
@@ -34,6 +35,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                     )
                 },
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .gap(8.0)
                     .with_child(Button::new("Secondary").theme_when(theme()))
                     .with_child(Button::primary("Primary").theme_when(theme())),

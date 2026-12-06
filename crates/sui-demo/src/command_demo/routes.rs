@@ -599,6 +599,7 @@ pub(super) fn section(
 ) -> impl Widget + use<> {
     let routes = &state.routes;
     let lanes = Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(16.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Start)
@@ -702,6 +703,7 @@ fn controls(theme_reader: &DevThemeReader, routes: &RouteState) -> impl Widget +
             .on_press_with_ctx(move |ctx| routes.send(ctx))
     };
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(20.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::End)

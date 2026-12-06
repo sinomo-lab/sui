@@ -186,6 +186,7 @@ pub(crate) fn build_drag_drop_demo_with_theme(theme_reader: DevThemeReader) -> i
         .with_child(event_log(&page))
         .with_child(
             Flex::horizontal()
+                .align_content(FlexAlignContent::Start)
                 .gap(20.0)
                 .wrap(FlexWrap::Wrap)
                 .align_items(Alignment::Start)
@@ -490,6 +491,7 @@ fn shelf(page: &Page) -> impl Widget + use<> {
 
 fn board_view(page: &Page) -> impl Widget + use<> {
     let mut columns = Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Start);
@@ -763,7 +765,11 @@ fn card_content(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
 }
 
 fn attachment_chips(theme_reader: &DevThemeReader, attachments: &[Asset]) -> Flex {
-    let mut chips = Flex::horizontal().gap(6.0).wrap(FlexWrap::Wrap);
+    let mut chips = Flex::horizontal()
+        .align_items(Alignment::Start)
+        .align_content(FlexAlignContent::Start)
+        .gap(6.0)
+        .wrap(FlexWrap::Wrap);
     for asset in attachments {
         let color = Rc::clone(theme_reader);
         chips.push(
@@ -912,6 +918,7 @@ fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
 fn zones(page: &Page) -> impl Widget + use<> {
     let item = || FlexItem::new().grow(1.0).basis(240.0).min_width(220.0);
     Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(16.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Stretch)

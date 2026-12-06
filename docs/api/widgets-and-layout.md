@@ -97,14 +97,23 @@ fn search_bar() -> impl Widget {
 ```
 
 `align_items` places children across the flex: up and down in a row, side to
-side in a column. A flex that does not wrap is one line as deep as the flex
-itself, so `Alignment::Center` centers children in a row that a parent or a
-`SizedBox` has made taller than its content. `Alignment::Stretch` makes each
-child as deep as its line. A line is as deep as its deepest child, so in a
-row whose height is left free the children are all as tall as the tallest of
-them, and in a row with a set height they fill it. `FlexItem::align_self`
-does the same for one child. A wrapping flex aligns children within each of
-its lines, and `align_content` places those lines in the flex.
+side in a column. Unless it is set, children stretch, as they do in CSS: each
+is as deep as its line, and a line is as deep as its deepest child. A flex
+that does not wrap is one line as deep as the flex itself. So children fill a
+row that a parent or a `SizedBox` has made taller than its content, and in a
+row whose height is left free they are all as tall as the tallest of them.
+`Alignment::Start`, `Center`, and `End` leave each child at the size it asks
+for and place it within the line. `FlexItem::align_self` sets this for one
+child.
+
+A wrapping flex aligns children within each of its lines, and `align_content`
+places those lines in the flex. Unless it is set, the lines share any depth
+the flex has to spare.
+
+A column stretches its children to its own width, and that width is the
+widest child's unless the parent sets it. To have a column fill the width it
+is offered, let its parent stretch it: a parent `Flex` does by default, and a
+`Stack` does with `Alignment::Stretch`.
 
 Frequently used `FlexItem` policies are:
 

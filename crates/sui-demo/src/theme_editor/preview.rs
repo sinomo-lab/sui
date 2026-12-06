@@ -197,6 +197,7 @@ fn contrast_report(theme: DefaultTheme) -> impl Widget {
     };
     let cells = checks.into_iter().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(10.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Start),
@@ -295,6 +296,7 @@ fn surfaces(theme: DefaultTheme) -> impl Widget {
     ];
     let row = tiers.into_iter().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(12.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Start),
@@ -363,6 +365,7 @@ fn surface_tile(theme: DefaultTheme, name: &'static str, fill: Color) -> impl Wi
 fn decorative(theme: DefaultTheme) -> impl Widget {
     let tags = DecorativeHue::ALL.into_iter().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Center),
@@ -390,6 +393,7 @@ fn decorative(theme: DefaultTheme) -> impl Widget {
     );
     let solids = DecorativeHue::ALL.into_iter().enumerate().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Center),

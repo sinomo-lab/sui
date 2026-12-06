@@ -154,6 +154,7 @@ pub(crate) fn build_animation_demo_with_theme(theme_reader: DevThemeReader) -> i
 fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
     let traces_state = state;
     let controls = Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(28.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::End)

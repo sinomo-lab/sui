@@ -76,6 +76,7 @@ fn header(
     let reset_state = state.clone();
     let export_state = state.clone();
     let mut actions = Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(8.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Center)
@@ -238,6 +239,7 @@ fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widg
         .collect::<Vec<_>>();
     let chips = tokens.iter().fold(
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(6.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Center),
@@ -309,6 +311,7 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
         Token::Role(_) => "Remove override",
     };
     let controls = Flex::horizontal()
+        .align_content(FlexAlignContent::Start)
         .gap(8.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Center)

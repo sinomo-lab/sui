@@ -114,6 +114,8 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                 )
                 .with_child(
                     Flex::horizontal()
+                        .align_items(Alignment::Start)
+                        .align_content(FlexAlignContent::Start)
                         .gap(8.0)
                         .wrap(FlexWrap::Wrap)
                         .with_item(
@@ -143,6 +145,7 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                 )
                 .with_child(
                     Flex::horizontal()
+                        .align_content(FlexAlignContent::Start)
                         .gap(12.0)
                         .wrap(FlexWrap::Wrap)
                         .align_items(Alignment::Center)

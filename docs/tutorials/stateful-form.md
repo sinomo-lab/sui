@@ -72,8 +72,9 @@ let form = column![
 ].gap(12.0);
 ```
 
-The example places the form inside a padded panel and window. Use
-`align_items(Alignment::Stretch)` to stretch fields along the cross axis.
+The example places the form inside a padded panel and window. The fields
+stretch across the column, as children of a flex do unless told otherwise. Use
+`align_items(Alignment::Start)` to leave each field at its own width.
 
 ## Apply a theme
 

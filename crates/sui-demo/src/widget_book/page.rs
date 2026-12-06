@@ -244,6 +244,7 @@ pub(crate) fn story_block(story: &'static Story, theme: DefaultTheme) -> impl Wi
             .alignment(Alignment::Stretch)
             .with_child(
                 Flex::horizontal()
+                    .align_content(FlexAlignContent::Start)
                     .gap(12.0)
                     .wrap(FlexWrap::Wrap)
                     .align_items(Alignment::Center)

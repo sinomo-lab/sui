@@ -510,6 +510,7 @@ fn toolbar(page: &Page) -> impl Widget + use<> {
         20.0,
         8.0,
         Flex::horizontal()
+            .align_content(FlexAlignContent::Start)
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Center)

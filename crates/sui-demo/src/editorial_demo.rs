@@ -434,6 +434,8 @@ impl Editorial {
         let pause = state.clone();
         let reset = state.clone();
         let controls = Flex::horizontal()
+            .align_items(Alignment::Start)
+            .align_content(FlexAlignContent::Start)
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
             .with_item(

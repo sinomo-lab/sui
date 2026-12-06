@@ -169,7 +169,9 @@ JavaScript factories use `lowerCamelCase` and collect optional values in an
 options object.
 
 Interactive controls accept `enabled`, a boolean or a `State`. `column(...)`
-and `row(...)` take `justify`, `alignItems`, and `wrap`; wrap a direct child in
+and `row(...)` take `justify`, `alignItems`, and `wrap`. Children stretch
+across a row or column unless `alignItems` says otherwise, as in CSS. Wrap a
+direct child in
 `flexItem(child, { grow: 1 })` to size it along the main axis, and use
 `spacer()` to fill the remaining space. `rebuildOnChange(states, build)`
 rebuilds a subtree whenever one of `states` changes. Host-driven tests can

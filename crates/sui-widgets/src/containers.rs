@@ -1528,11 +1528,17 @@ impl Flex {
         self
     }
 
+    /// Where children sit across the flex: up and down in a row, side to
+    /// side in a column. Unless this is set they stretch, each as deep as
+    /// its line. See [`FlexStyle::align_items`].
     pub fn align_items(mut self, alignment: Alignment) -> Self {
         self.style = self.style.align_items(alignment);
         self
     }
 
+    /// Where the lines of a wrapping flex sit across the room they leave.
+    /// Unless this is set they share that room. See
+    /// [`FlexStyle::align_content`].
     pub fn align_content(mut self, alignment: FlexAlignContent) -> Self {
         self.style = self.style.align_content(alignment);
         self
@@ -5543,7 +5549,9 @@ mod tests {
         ScrollDelta, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
         SemanticsValue, Size, Vector, WidgetId, WindowEvent,
     };
-    use sui_layout::{Alignment, Axis, Constraints, FlexItem, FlexWrap, Padding as Insets};
+    use sui_layout::{
+        Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexWrap, Padding as Insets,
+    };
     use sui_reactive::Signal;
     use sui_runtime::{
         Application, ArrangeCtx, EventCtx, EventPhase, LayerOptions, MeasureCtx, PaintBoundaryMode,
@@ -5555,6 +5563,7 @@ mod tests {
     #[test]
     fn flex_reads_and_replaces_each_childs_flex_item() {
         let mut flex = Flex::horizontal()
+            .align_items(Alignment::Start)
             .with_child(crate::Label::new("Fixed"))
             .with_item(crate::Label::new("Fill"), FlexItem::flex(1.0));
         assert_eq!(flex.flex_items().len(), 2);
@@ -5737,11 +5746,13 @@ mod tests {
         fn tree(legacy: bool, depth: usize, text: Signal<String>) -> ProbeMode {
             let flex = if depth == 0 {
                 Flex::vertical()
+                    .align_items(Alignment::Start)
                     .gap(2.0)
                     .with_child(Label::new("").text_from(text))
                     .with_child(Label::new("A second wrapping label with several words"))
             } else {
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .gap(2.0)
                     .with_child(Label::new(format!("Depth {depth}")))
                     .with_child(Padding::all(1.0, tree(legacy, depth - 1, text)))
@@ -5811,6 +5822,7 @@ mod tests {
                 for width in [31.25, 117.5, 480.0] {
                     for alignment in [Alignment::Start, Alignment::Stretch] {
                         let style = FlexStyle::new(axis)
+                            .align_content(FlexAlignContent::Start)
                             .wrap(wrap)
                             .gap(3.5)
                             .align_items(alignment);
@@ -5836,7 +5848,7 @@ mod tests {
                             Responsive(index).measure_size(&mut ctx, c)
                         })
                         .size;
-                        let mut flex = Flex::new(axis);
+                        let mut flex = Flex::new(axis).align_items(Alignment::Start);
                         flex.style = style;
                         for (index, item) in items.into_iter().enumerate() {
                             flex.push_item(Responsive(index), item);
@@ -5924,7 +5936,9 @@ mod tests {
         let mut child = WidgetPod::new(Leaf(commits.clone(), width.clone()));
         for _ in 0..6 {
             child = WidgetPod::new(
-                Flex::horizontal().with_child(Padding::all(1.0, SizeForwarder(child))),
+                Flex::horizontal()
+                    .align_items(Alignment::Start)
+                    .with_child(Padding::all(1.0, SizeForwarder(child))),
             );
         }
         let mut runtime = Runtime::new();
@@ -7019,6 +7033,7 @@ mod tests {
         let (output, graph) = render_root(
             SizedBox::new().size(Size::new(100.0, 20.0)).child(
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .with_child(FixedBox::new(
                         Size::new(20.0, 10.0),
                         Color::rgba(0.7, 0.2, 0.2, 1.0),
@@ -7040,9 +7055,11 @@ mod tests {
         const TEXT: &str =
             "Provider verification status and usage limits are shared across the cluster.";
         let (output, _) = render_root(
-            SizedBox::new()
-                .width(240.0)
-                .child(Flex::horizontal().with_item(crate::Label::new(TEXT), FlexItem::flex(1.0))),
+            SizedBox::new().width(240.0).child(
+                Flex::horizontal()
+                    .align_items(Alignment::Start)
+                    .with_item(crate::Label::new(TEXT), FlexItem::flex(1.0)),
+            ),
         );
 
         let label = output
@@ -7076,8 +7093,9 @@ mod tests {
         // as what it holds: the box, and the label that fills the rest.
         let (output, _) = render_root(
             SizedBox::new().size(Size::new(300.0, 60.0)).child(
-                Flex::vertical().with_child(
+                Flex::vertical().align_items(Alignment::Start).with_child(
                     Flex::horizontal()
+                        .align_items(Alignment::Start)
                         .with_child(FixedBox::new(
                             Size::new(20.0, 10.0),
                             Color::rgba(0.7, 0.2, 0.2, 1.0),
@@ -7131,9 +7149,8 @@ mod tests {
         // stretches to that.
         let (_, graph) = render_root(
             SizedBox::new().size(Size::new(200.0, 100.0)).child(
-                Flex::vertical().align_items(Alignment::Stretch).with_child(
+                Flex::vertical().with_child(
                     Flex::horizontal()
-                        .align_items(Alignment::Stretch)
                         .with_child(FixedBox::new(
                             Size::new(20.0, 10.0),
                             Color::rgba(0.7, 0.2, 0.2, 1.0),
@@ -7156,6 +7173,7 @@ mod tests {
         let (_, graph) = render_root(
             SizedBox::new().size(Size::new(100.0, 10.0)).child(
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
                     .with_child(FixedBox::new(
                         Size::new(10.0, 10.0),
                         Color::rgba(0.7, 0.2, 0.2, 1.0),
@@ -7177,6 +7195,8 @@ mod tests {
         let (output, graph) = render_root(
             SizedBox::new().size(Size::new(70.0, 25.0)).child(
                 Flex::horizontal()
+                    .align_items(Alignment::Start)
+                    .align_content(FlexAlignContent::Start)
                     .wrap(FlexWrap::Wrap)
                     .main_gap(5.0)
                     .cross_gap(5.0)
