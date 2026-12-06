@@ -6,6 +6,23 @@ Versioning, with the usual expectation that the API may change during the
 
 ## [Unreleased]
 
+### Upgrading from 0.7.1
+
+`Flex` follows CSS flexbox more closely, and two of the changes move
+existing layouts.
+
+- **`Stretch` no longer fills a depth that the parent left free.** A row or
+  column with `Alignment::Stretch` was as deep as its parent allowed. It is
+  now as deep as its deepest child unless the parent sets its depth. Where a
+  column should still fill the width it is offered, have the parent set that
+  width: stretch the column in a parent `Flex`, or put it in a `Stack` with
+  `Alignment::Stretch` or in a `SizedBox`.
+- **A minimum or maximum on a `FlexItem` is a limit, not a starting point.**
+  An item that grows or shrinks starts from its basis and is then held within
+  its `min_*` and `max_*`. Three `FlexItem::flex(1.0)` panes in a row 900
+  wide are 300 each when one has `min_width(200.0)`. Before, the minimum gave
+  that pane a head start of 200 over the others.
+
 ### Layout and state
 
 - Rust `sui::row![]` and `sui::column![]` build flex containers from child
@@ -31,6 +48,11 @@ Versioning, with the usual expectation that the API may change during the
   of items that grow from a set basis, such as `FlexItem::flex(1.0)` and
   `FlexItem::fill()`. Before, such an item was given no room there: a label
   with `flex(1.0)` in a row sized by its content was laid out at zero width.
+- A `Flex` child that stretches is as deep as its line: the deepest child's
+  depth, or the depth of the flex where a parent sets it.
+- A `FlexItem` flexes from its basis, with `min_*` as a floor and `max_*` as
+  a ceiling on the result. An item sized by its content takes that content
+  size as its basis even where a limit holds the item to less or more.
 
 ### Overlays
 

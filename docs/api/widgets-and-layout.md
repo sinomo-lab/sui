@@ -99,9 +99,12 @@ fn search_bar() -> impl Widget {
 `align_items` places children across the flex: up and down in a row, side to
 side in a column. A flex that does not wrap is one line as deep as the flex
 itself, so `Alignment::Center` centers children in a row that a parent or a
-`SizedBox` has made taller than its content. `FlexItem::align_self` does the
-same for one child. A wrapping flex aligns children within each of its lines,
-and `align_content` places those lines in the flex.
+`SizedBox` has made taller than its content. `Alignment::Stretch` makes each
+child as deep as its line. A line is as deep as its deepest child, so in a
+row whose height is left free the children are all as tall as the tallest of
+them, and in a row with a set height they fill it. `FlexItem::align_self`
+does the same for one child. A wrapping flex aligns children within each of
+its lines, and `align_content` places those lines in the flex.
 
 Frequently used `FlexItem` policies are:
 
@@ -119,6 +122,11 @@ that shrink, in proportion to their shrink factor times their size. An item
 that reaches its minimum or maximum stays there, and the others take up the
 difference. Factors smaller than one are not special: they still share out
 all of the space.
+
+Items flex from their basis, and `min_*` and `max_*` are limits on where they
+end up. Three `FlexItem::flex(1.0)` panes in a row 900 wide are 300 each even
+when one of them has `min_width(200.0)`. Give that pane `min_width(400.0)`
+and it takes 400, leaving 250 to each of the others.
 
 A flex whose parent leaves its main size free is as long as its children's
 base sizes, with room for what growing items such as `FlexItem::flex(1.0)`

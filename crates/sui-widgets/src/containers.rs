@@ -7053,6 +7053,33 @@ mod tests {
     }
 
     #[test]
+    fn flex_children_stretch_to_the_depth_of_their_line() {
+        // The column gives its row all of its width and leaves the height
+        // free, so the row is as tall as its tallest box, and the other box
+        // stretches to that.
+        let (_, graph) = render_root(
+            SizedBox::new().size(Size::new(200.0, 100.0)).child(
+                Flex::vertical().align_items(Alignment::Stretch).with_child(
+                    Flex::horizontal()
+                        .align_items(Alignment::Stretch)
+                        .with_child(FixedBox::new(
+                            Size::new(20.0, 10.0),
+                            Color::rgba(0.7, 0.2, 0.2, 1.0),
+                        ))
+                        .with_child(FixedBox::new(
+                            Size::new(20.0, 30.0),
+                            Color::rgba(0.2, 0.2, 0.7, 1.0),
+                        )),
+                ),
+            ),
+        );
+
+        assert_eq!(graph.nodes[2].bounds, Rect::new(0.0, 0.0, 200.0, 30.0));
+        assert_eq!(graph.nodes[3].bounds, Rect::new(0.0, 0.0, 20.0, 30.0));
+        assert_eq!(graph.nodes[4].bounds, Rect::new(20.0, 0.0, 20.0, 30.0));
+    }
+
+    #[test]
     fn flex_spacer_pushes_following_children_to_remaining_edge() {
         let (_, graph) = render_root(
             SizedBox::new().size(Size::new(100.0, 10.0)).child(
