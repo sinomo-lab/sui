@@ -23,6 +23,7 @@ use sui_text::{
     TextParagraph, TextSpan, TextStyle,
 };
 
+use super::style::{RichDocumentStyle, text_style_for_token};
 use super::{
     BasicSyntaxHighlighter, RichBlockId, RichDocumentBlock, RichDocumentBlockKind,
     RichDocumentModel, RichDocumentSpan, RichDocumentStatus, RichInlineImage, RichInlineKind,
@@ -31,19 +32,14 @@ use super::{
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
 use crate::frame::{draw_control_shape, snap_to_pixels, snap_width_to_pixels, stroke_border};
-use crate::{DefaultTheme, TextCommand, ThemeTextToken};
+use crate::{DefaultTheme, TextCommand};
 
-const BLOCK_GAP: f32 = 8.0;
 const TEXT_INSET: f32 = 2.0;
 const QUOTE_INSET: f32 = 14.0;
 const CODE_INSET: f32 = 10.0;
 const CODE_HEADER_HEIGHT: f32 = 30.0;
 /// Space between a list item's marker and its text.
 const LIST_MARKER_GAP: f32 = 8.0;
-/// The space between the columns of a table.
-const TABLE_COLUMN_GAP: f32 = 20.0;
-/// The space above and below the text of a table row.
-const TABLE_ROW_INSET: f32 = 5.0;
 /// How many body-text sizes wide a column stays however little room there
 /// is. A table whose columns cannot all be that wide is wider than its block
 /// and scrolls sideways.
@@ -62,6 +58,7 @@ type Renderer = Rc<dyn Fn(RichDocumentRenderContext) -> WidgetPod>;
 type StringAction = Rc<RefCell<Box<dyn FnMut(&mut EventCtx, &str)>>>;
 type BlockAction = Rc<RefCell<Box<dyn FnMut(&mut EventCtx, RichBlockId)>>>;
 type ImageResolver = Rc<dyn Fn(&RichInlineImage) -> Option<ImageHandle>>;
+type StyleSource = Rc<dyn Fn(DefaultTheme) -> RichDocumentStyle>;
 
 /// Context passed to an application-defined rich-document block renderer.
 ///
@@ -73,6 +70,9 @@ pub struct RichDocumentRenderContext {
     pub block: Signal<RichDocumentBlock>,
     pub state: RichDocumentViewState,
     pub theme: DefaultTheme,
+    /// The typography and spacing of the document the block is part of, for
+    /// a renderer that sets text to match the blocks around it.
+    pub style: RichDocumentStyle,
 }
 
 /// Registry of block renderers keyed by architecture-neutral names.
@@ -422,9 +422,15 @@ pub struct RichDocumentView {
     registry: RichDocumentRendererRegistry,
     theme: DefaultTheme,
     theme_reader: Option<Rc<dyn Fn() -> DefaultTheme>>,
+    /// What makes the document's style from its theme, and the style made.
+    style_source: Option<StyleSource>,
+    style: Rc<RichDocumentStyle>,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     blocks: HashMap<RichBlockId, RetainedBlock>,
     order: Vec<RichBlockId>,
+    /// The space each block of `order` has above it on top of the gap
+    /// between blocks.
+    space_above: Vec<f32>,
     measured_heights: HashMap<RichBlockId, f32>,
     dragging: bool,
     drag_anchor: Option<DocumentPoint>,
@@ -444,9 +450,12 @@ impl RichDocumentView {
             registry: RichDocumentRendererRegistry::new(),
             theme: DefaultTheme::default(),
             theme_reader: None,
+            style_source: None,
+            style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
             highlighter: Rc::new(BasicSyntaxHighlighter),
             blocks: HashMap::new(),
             order: Vec::new(),
+            space_above: Vec::new(),
             measured_heights: HashMap::new(),
             dragging: false,
             drag_anchor: None,
@@ -480,6 +489,21 @@ impl RichDocumentView {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme_reader = Some(Rc::new(theme));
+        self
+    }
+
+    /// Set the document's typography and spacing, made from the view's
+    /// theme. The view asks for the style whenever it lays the document
+    /// out, so the style follows a theme that changes.
+    ///
+    /// Pass a preset such as [`RichDocumentStyle::compact`], or a closure
+    /// that starts from one and changes what should differ. A view that is
+    /// given no style sets its document as [`RichDocumentStyle::article`].
+    pub fn style<F>(mut self, style: F) -> Self
+    where
+        F: Fn(DefaultTheme) -> RichDocumentStyle + 'static,
+    {
+        self.style_source = Some(Rc::new(style));
         self
     }
 
@@ -572,15 +596,33 @@ impl RichDocumentView {
     }
 
     fn sync_blocks(&mut self) {
-        if let Some(theme) = self.theme_reader.as_ref().map(|reader| reader())
-            && theme != self.theme
-        {
+        let theme = self
+            .theme_reader
+            .as_ref()
+            .map_or(self.theme, |reader| reader());
+        let style = match &self.style_source {
+            Some(source) => source(theme),
+            None => RichDocumentStyle::article(theme),
+        };
+        if theme != self.theme || style != *self.style {
+            // Blocks are built for one theme and style: start them over.
             self.theme = theme;
+            self.style = Rc::new(style);
             self.blocks.clear();
             self.measured_heights.clear();
         }
         let blocks = self.model.blocks();
         let order = blocks.iter().map(|block| block.id).collect::<Vec<_>>();
+        self.space_above = blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| match &block.kind {
+                RichDocumentBlockKind::Heading { level, .. } if index > 0 => {
+                    self.style.heading(*level).space_above.max(0.0)
+                }
+                _ => 0.0,
+            })
+            .collect();
         let live = order.iter().copied().collect::<HashSet<_>>();
         self.blocks.retain(|id, _| live.contains(id));
         self.measured_heights.retain(|id, _| live.contains(id));
@@ -601,6 +643,7 @@ impl RichDocumentView {
                 block: signal.clone(),
                 state: self.state.clone(),
                 theme: self.theme,
+                style: (*self.style).clone(),
             };
             let pod = self.registry.renderer(&key).map_or_else(
                 || {
@@ -609,6 +652,7 @@ impl RichDocumentView {
                         self.state.clone(),
                         Rc::clone(&text),
                         self.theme,
+                        Rc::clone(&self.style),
                         Rc::clone(&self.highlighter),
                         self.on_link.clone(),
                         self.on_image.clone(),
@@ -630,6 +674,15 @@ impl RichDocumentView {
         }
         self.order = order;
         self.state.set_order(self.order.clone());
+    }
+
+    /// The space between the block at `index` of `order` and the one
+    /// before it.
+    fn gap_before(&self, index: usize) -> f32 {
+        if index == 0 {
+            return 0.0;
+        }
+        self.style.block_gap.max(0.0) + self.space_above.get(index).copied().unwrap_or(0.0)
     }
 
     fn point_at(&self, point: Point, strict: bool) -> Option<DocumentPoint> {
@@ -1005,16 +1058,14 @@ impl Widget for RichDocumentView {
         let mut width = 0.0_f32;
         let mut height = 0.0_f32;
         for (index, id) in self.order.iter().enumerate() {
+            let gap = self.gap_before(index);
             let Some(block) = self.blocks.get_mut(id) else {
                 continue;
             };
             let size = block.pod.measure(ctx, child_constraints);
             width = width.max(size.width);
-            height += size.height;
+            height += gap + size.height;
             self.measured_heights.insert(*id, size.height);
-            if index + 1 < self.order.len() {
-                height += BLOCK_GAP;
-            }
         }
         let selection = self.state.selection();
         if let (Some(anchor), Some(focus)) = (selection.anchor, selection.focus) {
@@ -1025,14 +1076,15 @@ impl Widget for RichDocumentView {
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         let mut y = bounds.y();
-        for id in &self.order {
+        for (index, id) in self.order.iter().enumerate() {
+            y += self.gap_before(index);
             let height = self.measured_heights.get(id).copied().unwrap_or(0.0);
             if let Some(block) = self.blocks.get_mut(id) {
                 block
                     .pod
                     .arrange(ctx, Rect::new(bounds.x(), y, bounds.width(), height));
             }
-            y += height + BLOCK_GAP;
+            y += height;
         }
     }
 
@@ -1106,6 +1158,7 @@ struct DefaultBlockView {
     state: RichDocumentViewState,
     text_handle: Rc<RefCell<BlockTextHandle>>,
     theme: DefaultTheme,
+    style: Rc<RichDocumentStyle>,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     layout: Option<PersistentTextLayout>,
     /// A table's cells, which each have a layout in place of `layout`.
@@ -1166,6 +1219,7 @@ impl DefaultBlockView {
         state: RichDocumentViewState,
         text_handle: Rc<RefCell<BlockTextHandle>>,
         theme: DefaultTheme,
+        style: Rc<RichDocumentStyle>,
         highlighter: Rc<dyn RichSyntaxHighlighter>,
         on_link: Option<StringAction>,
         on_image: Option<StringAction>,
@@ -1177,6 +1231,7 @@ impl DefaultBlockView {
             state,
             text_handle,
             theme,
+            style,
             highlighter,
             layout: None,
             table: None,
@@ -1277,7 +1332,7 @@ impl DefaultBlockView {
             self.list_column = 0.0;
             return;
         };
-        let style = list_marker_style(self.theme);
+        let style = self.style.list_marker.clone();
         let mut widths = HashMap::<String, f32>::new();
         let mut offset = 0;
         let mut paragraph = 0;
@@ -1338,6 +1393,8 @@ impl DefaultBlockView {
 
         let (left, top, right, bottom) = self.text_insets(kind);
         let available_width = (constraints.max.width - left - right).max(1.0);
+        let column_gap = self.style.table_column_gap.max(0.0);
+        let row_inset = self.style.table_row_inset.max(0.0);
         let (text, ranges) = table_text(table);
         let mut previous = self
             .table
@@ -1360,7 +1417,8 @@ impl DefaultBlockView {
         for (row, (cells, cell_ranges)) in table.all_rows().zip(ranges).enumerate() {
             for (column, (source, range)) in cells.iter().zip(cell_ranges).enumerate() {
                 let align = table.alignments.get(column).copied().unwrap_or_default();
-                let document = table_cell_document(source, row == 0, align, self.theme);
+                let document =
+                    table_cell_document(source, row == 0, align, &self.style, self.theme);
                 let kept = previous.remove(&(row, column));
                 let unchanged = kept
                     .as_ref()
@@ -1387,13 +1445,13 @@ impl DefaultBlockView {
             }
         }
 
-        let floor = (self.theme.text.base.size * TABLE_COLUMN_FLOOR_EMS).ceil();
-        let widths = table_column_widths(&natural, available_width, floor);
+        let floor = (self.style.body.font_size * TABLE_COLUMN_FLOOR_EMS).ceil();
+        let widths = table_column_widths(&natural, available_width, column_gap, floor);
         let mut column_starts = Vec::with_capacity(columns);
         let mut table_width = 0.0_f32;
         for (column, width) in widths.iter().enumerate() {
             if column > 0 {
-                table_width += TABLE_COLUMN_GAP;
+                table_width += column_gap;
             }
             column_starts.push(table_width);
             table_width += width;
@@ -1402,7 +1460,7 @@ impl DefaultBlockView {
         // A row is as deep as its deepest cell, and never shallower than a
         // line of text.
         let rows = table.rows.len() + 1;
-        let mut row_heights = vec![self.theme.body_text_style().line_height; rows];
+        let mut row_heights = vec![self.style.body.line_height; rows];
         let mut cells = Vec::with_capacity(pending.len());
         for cell in pending {
             let width = widths[cell.column];
@@ -1441,13 +1499,13 @@ impl DefaultBlockView {
         let mut table_height = 0.0_f32;
         for height in row_heights {
             row_edges.push(table_height);
-            table_height += height + TABLE_ROW_INSET * 2.0;
+            table_height += height + row_inset * 2.0;
         }
         row_edges.push(table_height);
         for cell in &mut cells {
             let x = column_starts[cell.column];
             let y = row_edges[cell.row];
-            cell.piece.origin = Point::new(x, y + TABLE_ROW_INSET);
+            cell.piece.origin = Point::new(x, y + row_inset);
             cell.piece.area = Rect::new(x, y, cell.width, row_edges[cell.row + 1] - y);
         }
 
@@ -1766,6 +1824,7 @@ impl Widget for DefaultBlockView {
         let document = block_document(
             &block.kind,
             self.theme,
+            &self.style,
             self.highlighter.as_ref(),
             expanded,
             self.list_column,
@@ -1978,7 +2037,7 @@ impl Widget for DefaultBlockView {
         {
             // Each marker ends one gap before the text, on the first line
             // of its item.
-            let style = list_marker_style(self.theme);
+            let style = self.style.list_marker.clone();
             let mut markers = self.list_markers.iter().peekable();
             let mut paragraph = None;
             for line in layout.lines() {
@@ -2223,25 +2282,6 @@ fn code_copy_rect(bounds: Rect) -> Rect {
     )
 }
 
-fn text_style_for_token(mut style: TextStyle, token: ThemeTextToken) -> TextStyle {
-    style.font_size = token.size.max(1.0);
-    style.line_height = token.line_height.max(1.0);
-    style
-}
-
-fn heading_text_style(theme: DefaultTheme, level: u8) -> TextStyle {
-    let token = match level {
-        1 => theme.text._3xl,
-        2 => theme.text._2xl,
-        3 => theme.text.xl,
-        4 => theme.text.lg,
-        _ => theme.text.base,
-    };
-    let mut style = text_style_for_token(theme.body_text_style(), token);
-    style.weight = FontWeight::BOLD;
-    style
-}
-
 fn code_header_language_text_style(theme: DefaultTheme) -> TextStyle {
     text_style_for_token(
         theme.mono_text_style(theme.palette.text_muted),
@@ -2256,36 +2296,42 @@ fn code_header_action_text_style(theme: DefaultTheme) -> TextStyle {
     )
 }
 
-/// The text a block lays out. `list_indent` is how far each level of a
-/// nested list moves its items in.
+/// The text a block lays out, set in `style`. `list_indent` is how far each
+/// level of a nested list moves its items in.
 fn block_document(
     kind: &RichDocumentBlockKind,
     theme: DefaultTheme,
+    style: &RichDocumentStyle,
     highlighter: &dyn RichSyntaxHighlighter,
     expanded: bool,
     list_indent: f32,
 ) -> TextDocument {
+    let muted = || TextStyle {
+        color: theme.palette.text_muted,
+        ..style.body.clone()
+    };
+    let title = || TextStyle {
+        weight: FontWeight::SEMIBOLD,
+        ..style.body.clone()
+    };
     match kind {
         RichDocumentBlockKind::Paragraph { spans } => {
-            document_from_spans(spans, theme.body_text_style(), theme)
+            document_from_spans(spans, style.body.clone(), style, theme)
         }
         RichDocumentBlockKind::Heading { level, spans } => {
-            document_from_spans(spans, heading_text_style(theme, *level), theme)
+            document_from_spans(spans, style.heading(*level).text.clone(), style, theme)
         }
         RichDocumentBlockKind::BlockQuote { spans, .. } => {
-            let mut style = theme.body_text_style();
-            style.color = theme.palette.text_muted;
-            style.style = FontStyle::Italic;
-            document_from_spans(spans, style, theme)
+            document_from_spans(spans, style.quote.clone(), style, theme)
         }
         RichDocumentBlockKind::List { items, .. } => {
             // The markers are drawn beside this text, not in it. Each item
             // is its own paragraphs, moved in by its level.
             let mut paragraphs = Vec::new();
             for item in items {
-                let mut spans = styled_spans(&item.spans, theme.body_text_style(), theme);
+                let mut spans = styled_spans(&item.spans, style.body.clone(), style, theme);
                 if spans.is_empty() {
-                    spans.push(TextSpan::new("", theme.body_text_style()));
+                    spans.push(TextSpan::new("", style.body.clone()));
                 }
                 let mut item_paragraphs = document_from_text_spans(spans).paragraphs;
                 for paragraph in &mut item_paragraphs {
@@ -2300,44 +2346,32 @@ fn block_document(
         }
         // A table lays each cell out on its own. This is its text whole, as
         // a selection copies it.
-        RichDocumentBlockKind::Table(table) => document_from_text_spans(vec![TextSpan::new(
-            table_text(table).0,
-            theme.body_text_style(),
-        )]),
+        RichDocumentBlockKind::Table(table) => {
+            document_from_text_spans(vec![TextSpan::new(table_text(table).0, style.body.clone())])
+        }
         RichDocumentBlockKind::CodeBlock { language, code } => {
             // The line break that ends the last line is not a line of its own.
             let code = code.strip_suffix('\n').unwrap_or(code);
-            let base = theme.mono_text_style(theme.palette.text);
             let highlights = highlighter.highlight(language.as_deref(), code);
-            document_from_text_spans(syntax_spans(code, &highlights, base, theme))
+            document_from_text_spans(syntax_spans(code, &highlights, style.code.clone(), theme))
         }
         RichDocumentBlockKind::ThematicBreak => TextDocument::new(),
         RichDocumentBlockKind::Attachment(attachment) => {
-            let mut spans = vec![TextSpan::new(format!("📎 {}", attachment.name), {
-                let mut style = theme.body_text_style();
-                style.weight = FontWeight::SEMIBOLD;
-                style
-            })];
+            let mut spans = vec![TextSpan::new(format!("📎 {}", attachment.name), title())];
             if let Some(description) = &attachment.description {
-                let mut style = theme.body_text_style();
-                style.color = theme.palette.text_muted;
-                spans.push(TextSpan::new(format!("\n{description}"), style));
+                spans.push(TextSpan::new(format!("\n{description}"), muted()));
             }
             document_from_text_spans(spans)
         }
         RichDocumentBlockKind::Extension(extension) => {
-            let mut title = theme.body_text_style();
-            title.weight = FontWeight::SEMIBOLD;
-            let mut spans = vec![TextSpan::new(extension.title.clone(), title)];
+            let mut spans = vec![TextSpan::new(extension.title.clone(), title())];
             if let Some(summary) = &extension.summary {
-                let mut style = theme.body_text_style();
-                style.color = theme.palette.text_muted;
-                spans.push(TextSpan::new(format!("\n{summary}"), style));
+                spans.push(TextSpan::new(format!("\n{summary}"), muted()));
             }
             if expanded && !extension.body.is_empty() {
                 spans.push(TextSpan::new(
                     format!("\n\n{}", extension.body),
-                    theme.mono_text_style(theme.palette.text),
+                    style.code.clone(),
                 ));
             }
             document_from_text_spans(spans)
@@ -2406,19 +2440,21 @@ fn table_text(table: &RichTable) -> (String, Vec<Vec<Range<usize>>>) {
     (text, ranges)
 }
 
-/// The text of one table cell: body text, heavier in the header row, set to
-/// the side of its column that the column's alignment names.
+/// The text of one table cell: body text, changed as the style has it in
+/// the header row, set to the side of its column that the column's
+/// alignment names.
 fn table_cell_document(
     cell: &RichTableCell,
     header: bool,
     align: RichTableAlignment,
+    style: &RichDocumentStyle,
     theme: DefaultTheme,
 ) -> TextDocument {
-    let mut base = theme.body_text_style();
+    let mut base = style.body.clone();
     if header {
-        base.weight = FontWeight::SEMIBOLD;
+        style.table_header.apply(&mut base);
     }
-    let mut spans = styled_spans(&cell.spans, base.clone(), theme);
+    let mut spans = styled_spans(&cell.spans, base.clone(), style, theme);
     if spans.is_empty() {
         spans.push(TextSpan::new("", base));
     }
@@ -2435,13 +2471,14 @@ fn table_cell_document(
 }
 
 /// How wide the text of each column of a table is, given what each needs
-/// to keep its cells on one line. The columns take that while it fits in
-/// `available`. When it does not, those wider than `floor` give up the
+/// to keep its cells on one line and the `gap` between columns. The columns
+/// take that while it fits in `available`. When it does not, those wider
+/// than `floor` give up the
 /// difference in proportion to how far past it they reach, and their cells
 /// wrap. None goes below `floor`, so a table of many columns is wider than
 /// `available` instead.
-fn table_column_widths(natural: &[f32], available: f32, floor: f32) -> Vec<f32> {
-    let gaps = TABLE_COLUMN_GAP * natural.len().saturating_sub(1) as f32;
+fn table_column_widths(natural: &[f32], available: f32, gap: f32, floor: f32) -> Vec<f32> {
+    let gaps = gap * natural.len().saturating_sub(1) as f32;
     let available = (available - gaps).max(0.0);
     let total = natural.iter().sum::<f32>();
     if total <= available {
@@ -2469,18 +2506,13 @@ fn table_column_widths(natural: &[f32], available: f32, floor: f32) -> Vec<f32> 
         .collect()
 }
 
-fn list_marker_style(theme: DefaultTheme) -> TextStyle {
-    let mut style = theme.body_text_style();
-    style.color = theme.palette.text_muted;
-    style
-}
-
 fn document_from_spans(
     spans: &[RichDocumentSpan],
     base: TextStyle,
+    style: &RichDocumentStyle,
     theme: DefaultTheme,
 ) -> TextDocument {
-    document_from_text_spans(styled_spans(spans, base, theme))
+    document_from_text_spans(styled_spans(spans, base, style, theme))
 }
 
 fn document_from_text_spans(spans: Vec<TextSpan>) -> TextDocument {
@@ -2516,33 +2548,34 @@ fn document_from_text_spans(spans: Vec<TextSpan>) -> TextDocument {
     TextDocument { paragraphs }
 }
 
-fn styled_spans(spans: &[RichDocumentSpan], base: TextStyle, theme: DefaultTheme) -> Vec<TextSpan> {
+/// The spans of a block as text: each is `base`, changed as `style` has
+/// it for what the span is.
+fn styled_spans(
+    spans: &[RichDocumentSpan],
+    base: TextStyle,
+    style: &RichDocumentStyle,
+    theme: DefaultTheme,
+) -> Vec<TextSpan> {
     spans
         .iter()
         .map(|span| {
-            let mut style = base.clone();
+            let mut text = base.clone();
             if span.style.strong {
-                style.weight = FontWeight::BOLD;
+                style.strong.apply(&mut text);
             }
             if span.style.emphasis {
-                style.style = FontStyle::Italic;
+                style.emphasis.apply(&mut text);
             }
             match &span.kind {
-                RichInlineKind::Code => {
-                    style.font_families = Some(theme.fonts.mono.into());
-                    style.color = theme.palette.accent_soft_text;
-                }
-                RichInlineKind::Link(_) => {
-                    style.color = theme.palette.accent_soft_text;
-                    style.weight = FontWeight::SEMIBOLD;
-                }
+                RichInlineKind::Code => style.inline_code.apply(&mut text),
+                RichInlineKind::Link(_) => style.link.apply(&mut text),
                 RichInlineKind::Image(_) => {
-                    style.color = theme.palette.text_muted;
-                    style.style = FontStyle::Italic;
+                    text.color = theme.palette.text_muted;
+                    text.style = FontStyle::Italic;
                 }
                 RichInlineKind::Text => {}
             }
-            TextSpan::new(span.text.clone(), style)
+            TextSpan::new(span.text.clone(), text)
         })
         .collect()
 }
@@ -2763,11 +2796,11 @@ mod tests {
     use super::{
         BlockTextHandle, CODE_COPIED_SECONDS, CODE_HEADER_HEIGHT, CODE_INSET, InlineTarget,
         LIST_MARKER_GAP, RichBlockId, RichDocumentBlock, RichDocumentBlockKind, RichDocumentModel,
-        RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
-        RichDocumentViewState, TABLE_COLUMN_GAP, TABLE_ROW_INSET, TEXT_INSET, block_document,
-        code_header_action_text_style, code_header_language_text_style, heading_text_style,
-        inline_targets, list_marker_texts, struck_ranges, syntax_color, table_cell_document,
-        table_column_widths, table_text,
+        RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentStyle,
+        RichDocumentView, RichDocumentViewState, TEXT_INSET, block_document,
+        code_header_action_text_style, code_header_language_text_style, inline_targets,
+        list_marker_texts, struck_ranges, syntax_color, table_cell_document, table_column_widths,
+        table_text,
     };
     use crate::BasicSyntaxHighlighter;
     use crate::RichSyntaxTokenKind;
@@ -2806,26 +2839,6 @@ mod tests {
             PointerButtons::NONE
         };
         Event::Pointer(pointer)
-    }
-
-    #[test]
-    fn heading_text_styles_follow_theme_ramp_pairs() {
-        let theme = DefaultTheme::default();
-        let expected = [
-            (1, theme.text._3xl),
-            (2, theme.text._2xl),
-            (3, theme.text.xl),
-            (4, theme.text.lg),
-            (5, theme.text.base),
-            (6, theme.text.base),
-        ];
-
-        for (level, token) in expected {
-            let style = heading_text_style(theme, level);
-            assert_eq!(style.font_size, token.size);
-            assert_eq!(style.line_height, token.line_height);
-            assert_eq!(style.weight, FontWeight::BOLD);
-        }
     }
 
     #[test]
@@ -3533,6 +3546,7 @@ mod tests {
         let text = block_document(
             &kind,
             DefaultTheme::default(),
+            &RichDocumentStyle::article(DefaultTheme::default()),
             &BasicSyntaxHighlighter,
             false,
             0.0,
@@ -3562,6 +3576,7 @@ mod tests {
         let document = block_document(
             &kind,
             DefaultTheme::default(),
+            &RichDocumentStyle::article(DefaultTheme::default()),
             &BasicSyntaxHighlighter,
             false,
             20.0,
@@ -3667,25 +3682,28 @@ mod tests {
 
     #[test]
     fn table_columns_take_what_their_cells_need_and_share_what_is_short() {
-        let gap = TABLE_COLUMN_GAP;
+        let gap = 20.0;
         // With room for both, each column is as wide as its widest cell.
         assert_eq!(
-            table_column_widths(&[40.0, 60.0], 400.0, 84.0),
+            table_column_widths(&[40.0, 60.0], 400.0, gap, 84.0),
             [40.0, 60.0]
         );
         // With too little, the wide column gives way and the narrow one
         // keeps what it needs.
         assert_eq!(
-            table_column_widths(&[40.0, 900.0], 300.0 + gap, 84.0),
+            table_column_widths(&[40.0, 900.0], 300.0 + gap, gap, 84.0),
             [40.0, 260.0]
         );
         // Two wide columns give way in proportion and fill the room.
-        let widths = table_column_widths(&[300.0, 900.0], 600.0 + gap, 84.0);
+        let widths = table_column_widths(&[300.0, 900.0], 600.0 + gap, gap, 84.0);
         assert!(widths[0] > 84.0 && widths[0] < widths[1], "{widths:?}");
         let total = widths.iter().sum::<f32>();
         assert!(total <= 600.0 && total > 598.0, "{widths:?}");
         // No column goes below the floor: the table is wider than its room.
-        assert_eq!(table_column_widths(&[200.0; 6], 300.0, 84.0), [84.0; 6]);
+        assert_eq!(
+            table_column_widths(&[200.0; 6], 300.0, gap, 84.0),
+            [84.0; 6]
+        );
     }
 
     #[test]
@@ -3717,8 +3735,10 @@ mod tests {
         // A cell is body text, heavier in the header row, set to the side
         // its column names.
         let theme = DefaultTheme::default();
-        let header = table_cell_document(&table.header[1], true, table.alignments[1], theme);
-        let body = table_cell_document(&table.rows[1][1], false, table.alignments[1], theme);
+        let style = RichDocumentStyle::article(theme);
+        let align = table.alignments[1];
+        let header = table_cell_document(&table.header[1], true, align, &style, theme);
+        let body = table_cell_document(&table.rows[1][1], false, align, &style, theme);
         assert_eq!(
             header.paragraphs[0].spans[0].style.weight,
             FontWeight::SEMIBOLD
@@ -3745,7 +3765,7 @@ mod tests {
         let table = table_bounds(&output);
         let theme = DefaultTheme::default();
         let line_height = theme.body_text_style().line_height;
-        let row = line_height + TABLE_ROW_INSET * 2.0;
+        let row = line_height + RichDocumentStyle::article(theme).table_row_inset * 2.0;
 
         // Six cells, drawn row by row, all within the block.
         let ink = text_ink(&output);
@@ -4035,6 +4055,7 @@ mod tests {
         let document = block_document(
             &kind,
             DefaultTheme::default(),
+            &RichDocumentStyle::article(DefaultTheme::default()),
             &BasicSyntaxHighlighter,
             false,
             0.0,
@@ -4069,6 +4090,7 @@ mod tests {
         let text = block_document(
             &kind,
             DefaultTheme::default(),
+            &RichDocumentStyle::article(DefaultTheme::default()),
             &BasicSyntaxHighlighter,
             false,
             0.0,
@@ -4191,6 +4213,175 @@ mod tests {
             None,
             "the answer gives way to the control again"
         );
+    }
+
+    #[test]
+    fn document_style_sets_heading_sizes_and_the_space_between_blocks() {
+        let markdown = "# Title\n\nBody\n\n## Section\n\nMore";
+        let blocks = |view: RichDocumentView| {
+            let (mut runtime, window_id) = runtime(view);
+            runtime.render(window_id).unwrap();
+            let output = runtime.render(window_id).unwrap();
+            let bounds = |role, name: &str| node(&output.semantics, role, name).bounds;
+            (
+                bounds(SemanticsRole::Heading, "Title"),
+                bounds(SemanticsRole::Paragraph, "Body"),
+                bounds(SemanticsRole::Heading, "Section"),
+            )
+        };
+        let theme = DefaultTheme::default();
+        let article = RichDocumentStyle::article(theme);
+        let compact = RichDocumentStyle::compact(theme);
+
+        // A view that is given no style sets its document as an article.
+        let (title, body, section) = blocks(RichDocumentView::new(
+            RichDocumentModel::from_markdown(markdown),
+        ));
+        assert_close(title.y(), 0.0);
+        // A line of large type can be a little deeper than its line height.
+        let article_title = title.height();
+        let line = article.headings[0].text.line_height + TEXT_INSET * 2.0;
+        assert!(
+            (line..line + 1.5).contains(&article_title),
+            "{article_title}"
+        );
+        assert_close(body.y() - title.max_y(), article.block_gap);
+        assert_close(section.y() - body.max_y(), article.block_gap);
+
+        // Compact headings are smaller, and one that is not the first block
+        // has its space above.
+        let (title, body, section) = blocks(
+            RichDocumentView::new(RichDocumentModel::from_markdown(markdown))
+                .style(RichDocumentStyle::compact),
+        );
+        assert_close(title.y(), 0.0);
+        let line = compact.headings[0].text.line_height + TEXT_INSET * 2.0;
+        assert!(
+            (line..line + 1.5).contains(&title.height()),
+            "{}",
+            title.height()
+        );
+        assert!(title.height() < article_title - 4.0);
+        assert_close(body.y() - title.max_y(), compact.block_gap);
+        assert_close(
+            section.y() - body.max_y(),
+            compact.block_gap + compact.headings[1].space_above,
+        );
+    }
+
+    #[test]
+    fn document_style_says_what_spans_change_of_their_text() {
+        let theme = DefaultTheme::default();
+        let mut style = RichDocumentStyle::article(theme);
+        style.strong.weight = Some(FontWeight::SEMIBOLD);
+        style.link.color = Some(theme.palette.danger_soft_text);
+        style.link.weight = None;
+        style.inline_code.color = None;
+        let kind = |markdown: &str| {
+            RichDocumentModel::from_markdown(markdown)
+                .blocks()
+                .remove(0)
+                .kind
+        };
+        let document = |markdown: &str| {
+            block_document(
+                &kind(markdown),
+                theme,
+                &style,
+                &BasicSyntaxHighlighter,
+                false,
+                0.0,
+            )
+        };
+
+        let paragraph = document("plain **strong** [link](https://example.com) `code`");
+        let span = |text: &str| {
+            paragraph.paragraphs[0]
+                .spans
+                .iter()
+                .find(|span| span.text == text)
+                .unwrap_or_else(|| panic!("no span {text:?}"))
+                .style
+                .clone()
+        };
+        assert_eq!(span("plain "), style.body);
+        assert_eq!(span("strong").weight, FontWeight::SEMIBOLD);
+        assert_eq!(span("link").color, theme.palette.danger_soft_text);
+        assert_eq!(span("link").weight, style.body.weight);
+        assert_eq!(span("code").color, style.body.color);
+        assert_eq!(span("code").font_families, Some(theme.fonts.mono.into()));
+
+        // A span in a heading keeps the heading's size.
+        let heading = document("# A [linked](https://example.com) title");
+        for span in &heading.paragraphs[0].spans {
+            assert_eq!(span.style.font_size, style.headings[0].text.font_size);
+        }
+    }
+
+    #[test]
+    fn document_style_spaces_the_columns_and_rows_of_a_table() {
+        let ink = |view: RichDocumentView| {
+            let (mut runtime, window_id) = runtime(view);
+            runtime.render(window_id).unwrap();
+            text_ink(&runtime.render(window_id).unwrap())
+        };
+        let model = || RichDocumentModel::from_markdown("| Name | Qty |\n|--|--|\n| Bolt | 12 |");
+        let article = RichDocumentStyle::article(DefaultTheme::default());
+        let plain = ink(RichDocumentView::new(model()));
+        let spaced = ink(
+            RichDocumentView::new(model()).style(|theme| RichDocumentStyle {
+                table_column_gap: 60.0,
+                table_row_inset: 15.0,
+                ..RichDocumentStyle::article(theme)
+            }),
+        );
+        let wider = 60.0 - article.table_column_gap;
+        let deeper = 15.0 - article.table_row_inset;
+        assert_close(spaced[1].x() - plain[1].x(), wider);
+        assert_close(spaced[0].y() - plain[0].y(), deeper);
+        assert_close(spaced[2].y() - plain[2].y(), deeper * 3.0);
+    }
+
+    #[test]
+    fn document_style_follows_the_theme_and_reaches_block_renderers() {
+        let theme = Rc::new(Cell::new(DefaultTheme::default()));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let registry = RichDocumentRendererRegistry::new();
+        registry.register("paragraph", {
+            let seen = Rc::clone(&seen);
+            move |context: RichDocumentRenderContext| {
+                seen.borrow_mut().push(context.style.clone());
+                SizedBox::new()
+            }
+        });
+        let mut view = RichDocumentView::new(RichDocumentModel::from_markdown("# Title\n\nBody"))
+            .renderer_registry(registry)
+            .theme_when({
+                let theme = Rc::clone(&theme);
+                move || theme.get()
+            })
+            .style(RichDocumentStyle::compact);
+        view.sync_blocks();
+        let compact = RichDocumentStyle::compact(theme.get());
+        assert_eq!(*view.style, compact);
+        assert_eq!(*seen.borrow(), [compact]);
+
+        // The theme's ramp grows: the style is made again from it, and the
+        // blocks are built again for the new style.
+        let mut larger = theme.get();
+        larger.text.xl = ThemeTextToken {
+            size: 30.0,
+            line_height: 40.0,
+        };
+        theme.set(larger);
+        view.sync_blocks();
+        assert_eq!(view.style.headings[0].text.font_size, 30.0);
+        assert_eq!(seen.borrow().len(), 2);
+        assert_eq!(seen.borrow()[1], RichDocumentStyle::compact(larger));
+
+        // Nothing changed: the blocks stay as they are.
+        view.sync_blocks();
+        assert_eq!(seen.borrow().len(), 2);
     }
 
     struct ExtensionProbe {

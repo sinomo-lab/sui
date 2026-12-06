@@ -10,8 +10,10 @@ use pulldown_cmark::{
 };
 use sui_reactive::{Observable, Observer, Signal, SourceId, Subscription};
 
+mod style;
 mod view;
 
+pub use style::{RichDocumentStyle, RichHeadingStyle, RichSpanStyle};
 pub use view::{
     RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
     RichDocumentViewState,

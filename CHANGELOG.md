@@ -97,6 +97,16 @@ Versioning, with the usual expectation that the API may change during the
   wrap when the table would not fit, and a table with more columns than fit
   scrolls sideways. A selection copies the cells a tab apart. Before, the
   cells of a table ran together in one paragraph.
+- `RichDocumentView::style` sets a document's typography and spacing with a
+  `RichDocumentStyle` made from the view's theme: the text of paragraphs,
+  headings, quotes, code, and list markers, what strong, emphasized, linked,
+  and inline-code text change, the gap between blocks, the space above
+  headings, and the spacing of tables. `RichDocumentStyle::article` is the
+  look a view has had and still has by default.
+  `RichDocumentStyle::compact` keeps headings near body size, for a chat
+  message or a note in a side panel. `RichDocumentRenderContext` has a new
+  `style` field for block renderers, which code that builds the context by
+  hand needs to set.
 
 ## [0.7.1] - 2026-11-30
 

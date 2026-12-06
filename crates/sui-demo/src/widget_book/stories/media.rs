@@ -239,6 +239,24 @@ document.append_markdown("incremental tail");
 | fleet | Everything else, **after** the zone reports settled | 1 day |
 "#,
     );
+    let headed = || {
+        RichDocumentModel::from_markdown(
+            r#"# Rollout plan
+
+Stage the policy on one rack before the fleet takes it.
+
+## Before you start
+
+- Confirm every node reports the same manifest.
+- Pause rebalancing.
+
+### Apply
+
+Watch the status until the stage reports **settled**.
+"#,
+        )
+    };
+    let styled = |view: RichDocumentView| boxed(SizedBox::new().width(300.0).child(view));
     vec![
         example(
             "",
@@ -253,6 +271,24 @@ document.append_markdown("incremental tail");
             SizedBox::new()
                 .width(420.0)
                 .child(RichDocumentView::new(table).theme(theme)),
+        ),
+        strip(
+            theme,
+            "Style",
+            vec![
+                (
+                    "Article",
+                    styled(RichDocumentView::new(headed()).theme(theme)),
+                ),
+                (
+                    "Compact",
+                    styled(
+                        RichDocumentView::new(headed())
+                            .theme(theme)
+                            .style(RichDocumentStyle::compact),
+                    ),
+                ),
+            ],
         ),
     ]
 }

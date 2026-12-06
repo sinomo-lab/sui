@@ -130,10 +130,11 @@ pub use reorderable::{ReorderableList, ReorderableListChange};
 pub use rich_document::{
     BasicSyntaxHighlighter, RichAttachment, RichBlockId, RichDocumentBlock, RichDocumentBlockKind,
     RichDocumentModel, RichDocumentRenderContext, RichDocumentRendererRegistry,
-    RichDocumentSnapshot, RichDocumentSpan, RichDocumentStatus, RichDocumentUpdate,
-    RichDocumentView, RichDocumentViewState, RichExtensionBlock, RichInlineImage, RichInlineKind,
-    RichInlineStyle, RichLink, RichListItem, RichSyntaxHighlighter, RichSyntaxSpan,
-    RichSyntaxTokenKind, RichTable, RichTableAlignment, RichTableCell,
+    RichDocumentSnapshot, RichDocumentSpan, RichDocumentStatus, RichDocumentStyle,
+    RichDocumentUpdate, RichDocumentView, RichDocumentViewState, RichExtensionBlock,
+    RichHeadingStyle, RichInlineImage, RichInlineKind, RichInlineStyle, RichLink, RichListItem,
+    RichSpanStyle, RichSyntaxHighlighter, RichSyntaxSpan, RichSyntaxTokenKind, RichTable,
+    RichTableAlignment, RichTableCell,
 };
 pub use rich_text::{RichText, RichTextSourceMap, RichTextSourceSpan};
 pub use selection::{

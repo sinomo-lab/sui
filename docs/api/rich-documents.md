@@ -110,6 +110,56 @@ retains image semantics and activation. Attachments similarly carry portable
 metadata; `on_attachment` lets the application present, save, preview, or
 otherwise act on them.
 
+## Typography and spacing
+
+A view sets its document in a `RichDocumentStyle`: the text of paragraphs,
+headings, quotes, code, and list markers, what strong, emphasized, linked, and
+inline-code spans change of the text around them, and the space between
+blocks and inside tables. The view makes the style from its theme whenever it
+lays the document out, so the style follows a theme that changes.
+
+Two presets cover the common cases:
+
+- `RichDocumentStyle::article` is for a document read on its own, such as a
+  report or a help page. Headings climb the theme's type ramp to `text._3xl`.
+  A view that is given no style uses it.
+- `RichDocumentStyle::compact` is for a document set among other things, such
+  as a chat message or a note in a side panel. Headings stay near the size of
+  the text they head and get space above instead.
+
+```rust,no_run
+# use sui::prelude::*;
+# let document = RichDocumentModel::new();
+let message = RichDocumentView::new(document).style(RichDocumentStyle::compact);
+# let _ = message;
+```
+
+To change part of a preset, pass a closure that starts from it:
+
+```rust,no_run
+# use sui::prelude::*;
+# let document = RichDocumentModel::new();
+let view = RichDocumentView::new(document).style(|theme| {
+    let mut style = RichDocumentStyle::article(theme);
+    style.block_gap = 12.0;
+    style.headings[0].space_above = 16.0;
+    // Links keep the weight of the text around them.
+    style.link.weight = None;
+    style
+});
+# let _ = view;
+```
+
+A heading's `space_above` is added to `block_gap` above it; the first block of
+a document has none. A `RichSpanStyle` names only what a span changes: its
+color, weight, slant, or font. Strong text in a heading therefore keeps the
+heading's size.
+
+Surfaces, rules, the selection, and syntax colors are not part of the style.
+The view takes those from its theme. A block renderer receives the document's
+style as `context.style`, so a custom block can set its text to match the
+blocks around it.
+
 ## Tables
 
 A Markdown table is one block, a `RichTable` of header cells, rows, and column
