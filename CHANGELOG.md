@@ -53,6 +53,10 @@ existing layouts.
 - A `FlexItem` flexes from its basis, with `min_*` as a floor and `max_*` as
   a ceiling on the result. An item sized by its content takes that content
   size as its basis even where a limit holds the item to less or more.
+- A `Flex` arranged at the size it was measured at places its children where
+  that measure put them. Before, it resolved their sizes a second time from
+  the sizes the first pass gave, which moved children when an item that
+  grows from its content shared a row with one that grows from nothing.
 
 ### Overlays
 

@@ -8,9 +8,9 @@ use sui_core::{
     SemanticsValue, Size, Vector, WakeEvent, WidgetId, WindowEvent,
 };
 use sui_layout::{
-    Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexJustify, FlexMeasurePhase,
-    FlexStyle, FlexWrap, IntrinsicSize, Padding as Insets, arrange_flex, flex_layout,
-    flex_layout_with_probes,
+    Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexJustify, FlexLayout,
+    FlexMeasurePhase, FlexStyle, FlexWrap, IntrinsicSize, Padding as Insets, arrange_flex,
+    flex_layout, flex_layout_with_probes,
 };
 use sui_reactive::Observable;
 use sui_runtime::{
@@ -1468,6 +1468,16 @@ pub struct Flex {
     style: FlexStyle,
     items: Vec<FlexItem>,
     children: WidgetChildren,
+    measured: Option<MeasuredFlex>,
+}
+
+/// Where a committed measure put the children of a [`Flex`], with what that
+/// layout was made from, so that arranging can tell whether it still holds.
+struct MeasuredFlex {
+    style: FlexStyle,
+    items: Vec<FlexItem>,
+    child_sizes: Vec<Size>,
+    layout: FlexLayout,
 }
 
 impl Flex {
@@ -1476,6 +1486,7 @@ impl Flex {
             style: FlexStyle::new(axis),
             items: Vec::new(),
             children: WidgetChildren::new(),
+            measured: None,
         }
     }
 
@@ -1616,21 +1627,52 @@ impl Flex {
         commit: bool,
     ) -> Size {
         let axis = self.style.axis;
-        flex_layout_with_probes(self.style, &self.items, constraints, |index, c, phase| {
-            let child = &mut self.children.as_mut_slice()[index];
-            match phase {
-                FlexMeasurePhase::Probe => {
-                    let main = child.probe_measure_axis(ctx, c, axis);
-                    match axis {
-                        Axis::Horizontal => Size::new(main, 0.0),
-                        Axis::Vertical => Size::new(0.0, main),
+        let mut child_sizes = vec![Size::ZERO; self.items.len()];
+        let layout =
+            flex_layout_with_probes(self.style, &self.items, constraints, |index, c, phase| {
+                let child = &mut self.children.as_mut_slice()[index];
+                match phase {
+                    FlexMeasurePhase::Probe => {
+                        let main = child.probe_measure_axis(ctx, c, axis);
+                        match axis {
+                            Axis::Horizontal => Size::new(main, 0.0),
+                            Axis::Vertical => Size::new(0.0, main),
+                        }
                     }
+                    FlexMeasurePhase::Commit if commit => {
+                        let size = child.measure(ctx, c);
+                        child_sizes[index] = size;
+                        size
+                    }
+                    FlexMeasurePhase::Commit => child.probe_measure(ctx, c),
                 }
-                FlexMeasurePhase::Commit if commit => child.measure(ctx, c),
-                FlexMeasurePhase::Commit => child.probe_measure(ctx, c),
-            }
-        })
-        .size
+            });
+        let size = layout.size;
+        if commit {
+            self.measured = Some(MeasuredFlex {
+                style: self.style,
+                items: self.items.clone(),
+                child_sizes,
+                layout,
+            });
+        }
+        size
+    }
+
+    /// Where the last committed measure put each child, if the flex is still
+    /// what that measure laid out and `size` is the size it came to.
+    fn measured_rects(&self, size: Size) -> Option<Vec<Rect>> {
+        let measured = self.measured.as_ref()?;
+        let children = self.children.as_slice();
+        let holds = measured.layout.size == size
+            && measured.style == self.style
+            && measured.items == self.items
+            && measured.child_sizes.len() == children.len()
+            && children
+                .iter()
+                .zip(&measured.child_sizes)
+                .all(|(child, size)| child.measured_size() == *size);
+        holds.then(|| measured.layout.items.iter().map(|item| item.rect).collect())
     }
 }
 
@@ -1672,20 +1714,27 @@ impl Widget for Flex {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let measured_sizes = self
-            .children
-            .as_slice()
-            .iter()
-            .map(WidgetPod::measured_size)
-            .collect::<Vec<_>>();
-        let layout = arrange_flex(self.style, &self.items, bounds.size, &measured_sizes);
+        // A flex arranged at the size it was measured at places its children
+        // where that measure put them. Arranged at another size, or without
+        // such a measure, it resolves a layout from the sizes its children
+        // were last measured at.
+        let rects = self.measured_rects(bounds.size).unwrap_or_else(|| {
+            let measured_sizes = self
+                .children
+                .as_slice()
+                .iter()
+                .map(WidgetPod::measured_size)
+                .collect::<Vec<_>>();
+            arrange_flex(self.style, &self.items, bounds.size, &measured_sizes)
+                .items
+                .iter()
+                .map(|item| item.rect)
+                .collect()
+        });
 
-        for (index, item_layout) in layout.items.iter().enumerate() {
-            self.children.arrange_child(
-                index,
-                ctx,
-                item_layout.rect.translate(bounds.origin.to_vector()),
-            );
+        for (index, rect) in rects.into_iter().enumerate() {
+            self.children
+                .arrange_child(index, ctx, rect.translate(bounds.origin.to_vector()));
         }
     }
 
@@ -7050,6 +7099,29 @@ mod tests {
             "the label is as wide as its text, and the row no wider: {label:?}"
         );
         assert!(label.height() < 40.0, "its text is on one line: {label:?}");
+    }
+
+    #[test]
+    fn flex_arranges_children_where_its_measure_put_them() {
+        // One box grows from its own width and the other from nothing: they
+        // share the 280 that is left over. Sharing it out a second time,
+        // from the sizes the first sharing gave, would move both.
+        let (_, graph) = render_root(
+            SizedBox::new().size(Size::new(300.0, 10.0)).child(
+                Flex::horizontal()
+                    .with_item(
+                        FixedBox::new(Size::new(20.0, 10.0), Color::rgba(0.7, 0.2, 0.2, 1.0)),
+                        FlexItem::new().grow(1.0),
+                    )
+                    .with_item(
+                        FixedBox::new(Size::new(20.0, 10.0), Color::rgba(0.2, 0.2, 0.7, 1.0)),
+                        FlexItem::flex(1.0),
+                    ),
+            ),
+        );
+
+        assert_eq!(graph.nodes[2].bounds, Rect::new(0.0, 0.0, 160.0, 10.0));
+        assert_eq!(graph.nodes[3].bounds, Rect::new(160.0, 0.0, 140.0, 10.0));
     }
 
     #[test]
