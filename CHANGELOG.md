@@ -35,7 +35,8 @@ Versioning, with the usual expectation that the API may change during the
 ### Docking
 
 - A `DockWorkspace` splitter is drawn as a hairline instead of a bar. The strip
-  that takes the pointer is as wide as before.
+  that takes the pointer is as wide as before, and the line is accented while
+  the pointer is over it or drags it.
 
 ### Rich documents
 

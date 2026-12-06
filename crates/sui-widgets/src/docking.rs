@@ -41,6 +41,8 @@ const MAX_FLOATING_GROUPS: usize = 256;
 const MIN_SPLIT_FRACTION: f32 = 0.05;
 const MAX_SPLIT_FRACTION: f32 = 0.95;
 const DEFAULT_SPLITTER_THICKNESS: f32 = 4.0;
+/// Width of a splitter's line while the pointer is over it or drags it.
+const ACTIVE_SPLITTER_LINE: f32 = 2.0;
 const MIN_DOCK_PANE_EXTENT: f32 = 96.0;
 const MIN_FLOATING_WIDTH: f32 = 180.0;
 const MIN_FLOATING_HEIGHT: f32 = 120.0;
@@ -1478,6 +1480,8 @@ pub struct DockWorkspace {
     gesture: Option<DockWorkspaceGesture>,
     focused_group: Option<DockGroupLocation>,
     hovered_close: Option<DockPanelId>,
+    /// The splitter under the pointer, by the path of its split.
+    hovered_splitter: Option<Vec<DockBranch>>,
     on_close_request: Option<DockCloseRequest>,
     panel_builder: Option<DockPanelBuilder>,
     lone_tab_header: bool,
@@ -1501,6 +1505,7 @@ impl DockWorkspace {
             gesture: None,
             focused_group: None,
             hovered_close: None,
+            hovered_splitter: None,
             on_close_request: None,
             panel_builder: None,
             lone_tab_header: true,
@@ -1830,6 +1835,30 @@ impl DockWorkspace {
         if self.hovered_close != hovered {
             self.hovered_close = hovered;
             ctx.request_paint();
+        }
+    }
+
+    fn splitter_at(&self, position: Point) -> Option<Vec<DockBranch>> {
+        self.layout
+            .splitters
+            .iter()
+            .find(|splitter| splitter.bounds.contains(position))
+            .map(|splitter| splitter.path.clone())
+    }
+
+    fn set_hovered_splitter(&mut self, ctx: &mut EventCtx, hovered: Option<Vec<DockBranch>>) {
+        if self.hovered_splitter != hovered {
+            self.hovered_splitter = hovered;
+            ctx.request_paint();
+        }
+    }
+
+    /// Whether `splitter` is the one the pointer is over or is dragging.
+    fn splitter_is_active(&self, splitter: &DockSplitterLayout) -> bool {
+        match &self.gesture {
+            Some(DockWorkspaceGesture::Split { path, .. }) => *path == splitter.path,
+            Some(_) => false,
+            None => self.hovered_splitter.as_ref() == Some(&splitter.path),
         }
     }
 
@@ -2455,9 +2484,12 @@ impl Widget for DockWorkspace {
             {
                 let hovered = self.close_at(pointer.position);
                 self.set_hovered_close(ctx, hovered);
+                let splitter = self.splitter_at(pointer.position);
+                self.set_hovered_splitter(ctx, splitter);
             }
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Leave => {
                 self.set_hovered_close(ctx, None);
+                self.set_hovered_splitter(ctx, None);
             }
             Event::Keyboard(key) if ctx.is_focused() && key.state == KeyState::Pressed => {
                 let handled = match key.key.as_str() {
@@ -2622,7 +2654,13 @@ impl Widget for DockWorkspace {
             self.paint_group(ctx, group, &theme);
         }
         for splitter in &layout.splitters {
-            ctx.fill_rect(splitter_line(ctx, splitter), theme.palette.border);
+            // The line under the pointer, or being dragged, shows that it moves.
+            let (width, color) = if self.splitter_is_active(splitter) {
+                (ACTIVE_SPLITTER_LINE, theme.palette.accent)
+            } else {
+                (1.0, theme.palette.border)
+            };
+            ctx.fill_rect(splitter_line(ctx, splitter, width), color);
         }
         for group in layout.groups.iter().filter(|group| group.is_floating()) {
             self.paint_group(ctx, group, &theme);
@@ -3513,11 +3551,11 @@ fn dock_group_semantics_id(parent: WidgetId, location: &DockGroupLocation) -> Wi
     WidgetId::new(TAG | (parent.get().wrapping_mul(433).wrapping_add(location_hash) & LOW_MASK))
 }
 
-/// What a splitter draws: a hairline along the middle of the strip that takes
-/// the pointer, on whole physical pixels.
-fn splitter_line(ctx: &PaintCtx, splitter: &DockSplitterLayout) -> Rect {
+/// What a splitter draws: a line `width` wide along the middle of the strip
+/// that takes the pointer, on whole physical pixels.
+fn splitter_line(ctx: &PaintCtx, splitter: &DockSplitterLayout, width: f32) -> Rect {
     let strip = splitter.bounds;
-    let width = snap_width_to_pixels(ctx, 1.0);
+    let width = snap_width_to_pixels(ctx, width);
     let line = match splitter.axis {
         Axis::Horizontal => Rect::new(
             strip.x() + (strip.width() - width) * 0.5,
@@ -4014,6 +4052,79 @@ mod tests {
         assert!(
             line.x() > strip.x() && line.max_x() < strip.max_x(),
             "the line runs inside the strip: {line:?} in {strip:?}"
+        );
+    }
+
+    #[test]
+    fn splitter_line_shows_that_it_moves_under_the_pointer() {
+        let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::split(
+            Axis::Horizontal,
+            0.5,
+            DockNode::tabs([SCENE], SCENE),
+            DockNode::tabs([VIEWPORT], VIEWPORT),
+        )))
+        .expect("valid split");
+        let workspace = DockWorkspace::new(state)
+            .with_panel(SCENE, "Scene", panel("Scene"))
+            .with_panel(VIEWPORT, "Viewport", panel("Viewport"));
+        let (mut runtime, window_id) = build_runtime(workspace);
+        resize(&mut runtime, window_id, 800.0, 600.0);
+        let frame = runtime.render(window_id).expect("initial frame");
+        let strip = frame
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Splitter)
+            .expect("dock splitter semantics")
+            .bounds;
+        let theme = DefaultTheme::default();
+        let accent_lines = |runtime: &mut Runtime| {
+            let frame = runtime.render(window_id).expect("frame");
+            let mut lines = Vec::new();
+            frame.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::FillRect {
+                    rect,
+                    brush: sui_scene::Brush::Solid(fill),
+                } = command
+                    && *fill == theme.palette.accent
+                    && rect.height() == strip.height()
+                {
+                    lines.push(*rect);
+                }
+            });
+            lines
+        };
+        assert!(
+            accent_lines(&mut runtime).is_empty(),
+            "at rest the line is quiet"
+        );
+
+        let over = Point::new(
+            strip.x() + strip.width() * 0.5,
+            strip.y() + strip.height() * 0.5,
+        );
+        runtime
+            .handle_event(
+                window_id,
+                Event::Pointer(PointerEvent::new(PointerEventKind::Move, over)),
+            )
+            .expect("pointer over the splitter");
+        let lines = accent_lines(&mut runtime);
+        assert_eq!(lines.len(), 1, "the hovered line is accented: {lines:?}");
+        assert_eq!(lines[0].width(), ACTIVE_SPLITTER_LINE);
+        assert!(lines[0].x() >= strip.x() && lines[0].max_x() <= strip.max_x());
+
+        runtime
+            .handle_event(
+                window_id,
+                Event::Pointer(PointerEvent::new(
+                    PointerEventKind::Move,
+                    Point::new(strip.x() - 80.0, over.y),
+                )),
+            )
+            .expect("pointer away from the splitter");
+        assert!(
+            accent_lines(&mut runtime).is_empty(),
+            "the line goes quiet when the pointer leaves it"
         );
     }
 
