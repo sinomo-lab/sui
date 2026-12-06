@@ -133,6 +133,10 @@ The block ends on its last line of code: the line break before the closing
 fence is not shown as an empty line. The copy action copies the code as
 written, with that line break.
 
+The copy control in the header answers the pointer like a quiet button. It
+copies when a press is let go of over it, and reads "Copied" for a moment
+afterwards; its accessible description says the same.
+
 Replace highlighting without replacing the code renderer:
 
 ```rust,no_run

@@ -79,6 +79,10 @@ Versioning, with the usual expectation that the API may change during the
   after it as a new list block that keeps the numbering.
 - Struck text (`~~like this~~`) is drawn with a line through it. Before, the
   style was parsed and then not shown.
+- A code block's copy control answers the pointer: it highlights under it,
+  darkens while pressed, copies when the press is let go of over it, and
+  reads "Copied" for a moment afterwards. Before, it was a label that copied
+  on the press with nothing to show for it.
 - Markdown tables are parsed into `RichDocumentBlockKind::Table`, a new
   variant that exhaustive matches on the block kind need to handle. The view
   sets a table as a grid of fixed-width text with a bold header row, and

@@ -7,9 +7,10 @@ use std::{
 };
 
 use sui_core::{
-    Event, ImageHandle, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Point,
-    PointerButton, PointerEvent, PointerEventKind, PointerKind, Rect, ScrollDelta, SemanticsAction,
-    SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Size, Vector, WidgetId,
+    Event, ImageHandle, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Path,
+    Point, PointerButton, PointerEvent, PointerEventKind, PointerKind, Rect, ScrollDelta,
+    SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Size,
+    TimerToken, Vector, WakeEvent, WidgetId,
 };
 use sui_layout::Constraints;
 use sui_reactive::Signal;
@@ -41,6 +42,11 @@ const CODE_HEADER_HEIGHT: f32 = 30.0;
 const LIST_MARKER_GAP: f32 = 8.0;
 /// What separates the columns of a table, which is set as a grid of text.
 const TABLE_COLUMN_GAP: &str = "   ";
+/// The copy control in a code block's header.
+const CODE_COPY_WIDTH: f32 = 60.0;
+const CODE_COPY_INSET: f32 = 4.0;
+/// How long the copy control says that it copied.
+const CODE_COPIED_SECONDS: f64 = 1.6;
 const STRUCTURED_INSET: f32 = 10.0;
 const SYNTHETIC_RICH_DOCUMENT_TAG: u64 = 0x2d << 46;
 static NEXT_SYNTHETIC_ID: AtomicU64 = AtomicU64::new(1);
@@ -1049,6 +1055,11 @@ struct DefaultBlockView {
     /// A list's markers, and the width of the column they are drawn in.
     list_markers: Vec<ListMarker>,
     list_column: f32,
+    /// A code block's copy control: whether the pointer is over it, the
+    /// pointer pressing it, and the timer that ends its "Copied" answer.
+    copy_hovered: bool,
+    copy_pressed: Option<u64>,
+    copied_timer: Option<TimerToken>,
     semantic_ids: HashMap<SemanticPart, WidgetId>,
     on_link: Option<StringAction>,
     on_image: Option<StringAction>,
@@ -1092,6 +1103,9 @@ impl DefaultBlockView {
             layout: None,
             list_markers: Vec::new(),
             list_column: 0.0,
+            copy_hovered: false,
+            copy_pressed: None,
+            copied_timer: None,
             semantic_ids: HashMap::new(),
             on_link,
             on_image,
@@ -1165,6 +1179,15 @@ impl DefaultBlockView {
             ),
             _ => (TEXT_INSET, TEXT_INSET, TEXT_INSET, TEXT_INSET),
         }
+    }
+
+    /// Copies a code block's code and has its copy control say so for a
+    /// moment.
+    fn copy_code(&mut self, ctx: &mut EventCtx, code: &str) {
+        ctx.set_clipboard_text(code);
+        self.copied_timer = Some(ctx.schedule_timer_after(CODE_COPIED_SECONDS));
+        ctx.request_paint();
+        ctx.request_semantics();
     }
 
     /// Measures the markers of `block`'s list items and the column that
@@ -1275,7 +1298,7 @@ impl DefaultBlockView {
             && *action == SemanticsActionRequest::Copy
             && let RichDocumentBlockKind::CodeBlock { code, .. } = &block.kind
         {
-            ctx.set_clipboard_text(code);
+            self.copy_code(ctx, code);
             return true;
         }
         for (index, inline) in inline_targets(&block.kind).into_iter().enumerate() {
@@ -1339,16 +1362,66 @@ impl Widget for DefaultBlockView {
                 }
             }
             Event::Pointer(pointer)
+                if matches!(
+                    pointer.kind,
+                    PointerEventKind::Move | PointerEventKind::Enter
+                ) && matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) =>
+            {
+                let hovered = code_copy_rect(ctx.bounds()).contains(pointer.position);
+                if self.copy_hovered != hovered {
+                    self.copy_hovered = hovered;
+                    ctx.request_paint();
+                    ctx.request_semantics();
+                }
+            }
+            Event::Pointer(pointer)
+                if matches!(
+                    pointer.kind,
+                    PointerEventKind::Leave | PointerEventKind::Cancel
+                ) && (self.copy_hovered || self.copy_pressed.is_some()) =>
+            {
+                self.copy_hovered = false;
+                if pointer.kind == PointerEventKind::Cancel
+                    && let Some(pointer_id) = self.copy_pressed.take()
+                {
+                    ctx.release_pointer_capture(pointer_id);
+                }
+                ctx.request_paint();
+                ctx.request_semantics();
+            }
+            Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Down
                     && pointer.button == Some(PointerButton::Primary)
                     && matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. })
-                    && pointer.position.y <= ctx.bounds().y() + CODE_HEADER_HEIGHT
-                    && pointer.position.x >= ctx.bounds().max_x() - 56.0 =>
+                    && code_copy_rect(ctx.bounds()).contains(pointer.position) =>
             {
-                if let RichDocumentBlockKind::CodeBlock { code, .. } = &block.kind {
-                    ctx.set_clipboard_text(code);
-                    ctx.set_handled();
+                // The control takes the press, and copies when it is let go
+                // of while still over the control.
+                self.copy_pressed = Some(pointer.pointer_id);
+                self.copy_hovered = true;
+                ctx.request_pointer_capture(pointer.pointer_id);
+                ctx.request_paint();
+                ctx.set_handled();
+            }
+            Event::Pointer(pointer)
+                if pointer.kind == PointerEventKind::Up
+                    && self.copy_pressed == Some(pointer.pointer_id) =>
+            {
+                self.copy_pressed = None;
+                ctx.release_pointer_capture(pointer.pointer_id);
+                self.copy_hovered = code_copy_rect(ctx.bounds()).contains(pointer.position);
+                if self.copy_hovered
+                    && let RichDocumentBlockKind::CodeBlock { code, .. } = &block.kind
+                {
+                    self.copy_code(ctx, code);
                 }
+                ctx.request_paint();
+                ctx.set_handled();
+            }
+            Event::Wake(WakeEvent::Timer { token, .. }) if self.copied_timer == Some(*token) => {
+                self.copied_timer = None;
+                ctx.request_paint();
+                ctx.request_semantics();
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Down
@@ -1537,15 +1610,38 @@ impl Widget for DefaultBlockView {
                     language.as_deref().unwrap_or("plain text"),
                     label,
                 );
-                let action = code_header_action_text_style(self.theme);
+                // The copy control answers the pointer the way a quiet button
+                // does, and says "Copied" for a moment after it copies.
+                let control = code_copy_rect(bounds);
+                if self.copy_pressed.is_some() || self.copy_hovered {
+                    let fill = if self.copy_pressed.is_some() && self.copy_hovered {
+                        self.theme.palette.control_active
+                    } else {
+                        self.theme.palette.control_hover
+                    };
+                    ctx.fill(
+                        Path::rounded_rect(snap_to_pixels(ctx, control), self.theme.radius.sm),
+                        fill,
+                    );
+                }
+                let mut action = code_header_action_text_style(self.theme);
+                let label = if self.copied_timer.is_some() {
+                    action.color = self.theme.palette.success_soft_text;
+                    "Copied"
+                } else {
+                    "Copy"
+                };
+                let label_width = ctx
+                    .measure_text(label, action.clone())
+                    .map_or(0.0, |measurement| measurement.width);
                 ctx.draw_text(
                     Rect::new(
-                        bounds.max_x() - 42.0,
-                        bounds.y() + 7.0,
-                        38.0,
+                        control.x() + ((control.width() - label_width) * 0.5).max(0.0),
+                        control.y() + ((control.height() - action.line_height) * 0.5).max(0.0),
+                        label_width + 1.0,
                         action.line_height,
                     ),
-                    "Copy",
+                    label,
                     action,
                 );
             }
@@ -1814,22 +1910,26 @@ impl Widget for DefaultBlockView {
         if let RichDocumentBlockKind::CodeBlock { .. } = block.kind
             && let Some(id) = self.semantic_ids.get(&SemanticPart::Copy).copied()
         {
-            let mut copy = SemanticsNode::new(
-                id,
-                SemanticsRole::Button,
-                Rect::new(
-                    ctx.bounds().max_x() - 52.0,
-                    ctx.bounds().y(),
-                    52.0,
-                    CODE_HEADER_HEIGHT,
-                ),
-            );
+            let mut copy =
+                SemanticsNode::new(id, SemanticsRole::Button, code_copy_rect(ctx.bounds()));
             copy.parent = Some(ctx.widget_id());
             copy.name = Some("Copy code".to_string());
+            copy.description = self.copied_timer.map(|_| "Copied".to_string());
+            copy.state.hovered = self.copy_hovered;
             copy.actions.push(SemanticsAction::Copy);
             ctx.push(copy);
         }
     }
+}
+
+/// Where a code block's copy control sits: at the end of the header.
+fn code_copy_rect(bounds: Rect) -> Rect {
+    Rect::new(
+        bounds.max_x() - CODE_COPY_WIDTH - CODE_COPY_INSET,
+        bounds.y() + CODE_COPY_INSET,
+        CODE_COPY_WIDTH,
+        CODE_HEADER_HEIGHT - CODE_COPY_INSET * 2.0,
+    )
 }
 
 fn text_style_for_token(mut style: TextStyle, token: ThemeTextToken) -> TextStyle {
@@ -2388,8 +2488,8 @@ mod tests {
     use sui_scene::{Brush, RegisteredImage, SceneCommand};
 
     use super::{
-        BlockTextHandle, CODE_HEADER_HEIGHT, CODE_INSET, InlineTarget, LIST_MARKER_GAP,
-        RichBlockId, RichDocumentBlock, RichDocumentBlockKind, RichDocumentModel,
+        BlockTextHandle, CODE_COPIED_SECONDS, CODE_HEADER_HEIGHT, CODE_INSET, InlineTarget,
+        LIST_MARKER_GAP, RichBlockId, RichDocumentBlock, RichDocumentBlockKind, RichDocumentModel,
         RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
         RichDocumentViewState, TEXT_INSET, block_document, code_header_action_text_style,
         code_header_language_text_style, heading_text_style, inline_targets, list_marker_texts,
@@ -3494,6 +3594,83 @@ mod tests {
         );
         assert!(line.y() > paragraph.y() && line.max_y() < paragraph.max_y());
         assert!(lines("keep gone stay").1.is_empty());
+    }
+
+    #[test]
+    fn code_copy_control_presses_like_a_button_and_says_it_copied() {
+        let (mut runtime, window_id) = runtime(RichDocumentView::new(
+            RichDocumentModel::from_markdown("```text\none\n```"),
+        ));
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let control = node(&output.semantics, SemanticsRole::Button, "Copy code").bounds;
+        let code = code_bounds(&output);
+        assert!(
+            control.y() >= code.y()
+                && control.max_y() <= code.y() + CODE_HEADER_HEIGHT
+                && control.max_x() <= code.max_x(),
+            "the control sits in the header: {control:?} in {code:?}"
+        );
+        let over = Point::new(
+            control.x() + control.width() * 0.5,
+            control.y() + control.height() * 0.5,
+        );
+        let copy_node = |runtime: &mut Runtime| {
+            let output = runtime.render(window_id).unwrap();
+            node(&output.semantics, SemanticsRole::Button, "Copy code").clone()
+        };
+
+        runtime
+            .handle_event(
+                window_id,
+                Event::Pointer(PointerEvent::new(PointerEventKind::Move, over)),
+            )
+            .unwrap();
+        assert!(copy_node(&mut runtime).state.hovered);
+
+        // A press that leaves the control before it is let go copies nothing.
+        let away = Point::new(code.x() + 20.0, code.max_y() + 40.0);
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, over, true),
+            )
+            .unwrap();
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Up, away, false),
+            )
+            .unwrap();
+        assert_eq!(copy_node(&mut runtime).description, None);
+
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Down, over, true),
+            )
+            .unwrap();
+        runtime
+            .handle_event(
+                window_id,
+                primary_pointer(PointerEventKind::Up, over, false),
+            )
+            .unwrap();
+        assert_eq!(runtime.clipboard().text().as_deref(), Some("one\n"));
+        assert_eq!(
+            copy_node(&mut runtime).description.as_deref(),
+            Some("Copied")
+        );
+
+        runtime.tick(CODE_COPIED_SECONDS + 0.1);
+        for (ready_window, event) in runtime.drain_ready_events() {
+            runtime.handle_event(ready_window, event).unwrap();
+        }
+        assert_eq!(
+            copy_node(&mut runtime).description,
+            None,
+            "the answer gives way to the control again"
+        );
     }
 
     struct ExtensionProbe {
