@@ -72,6 +72,8 @@ pub enum FlexJustify {
     SpaceEvenly,
 }
 
+/// How a wrapping flex places its lines across the room they leave. A flex
+/// that does not wrap has one line that fills it, so this does not apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlexAlignContent {
     Start,
@@ -150,11 +152,15 @@ impl FlexStyle {
         self
     }
 
+    /// Where items sit across their line. In a flex that does not wrap the
+    /// line is the whole flex, so `Center` centers an item in a flex that is
+    /// deeper than its content.
     pub fn align_items(mut self, alignment: Alignment) -> Self {
         self.align_items = alignment;
         self
     }
 
+    /// Where the lines of a wrapping flex sit across the room they leave.
     pub fn align_content(mut self, alignment: FlexAlignContent) -> Self {
         self.align_content = alignment;
         self
@@ -770,8 +776,14 @@ fn arrange_resolved_flex(
         .sum::<f32>();
     let extra_cross = (container_cross - natural_cross).max(0.0);
     let line_count = lines.len();
-    let (cross_start, arranged_cross_gap, stretch_cross) =
-        cross_distribution(style.align_content, line_count, cross_gap, extra_cross);
+    let (cross_start, arranged_cross_gap, stretch_cross) = if style.wrap == FlexWrap::NoWrap {
+        // A flex that does not wrap is one line, and that line is as deep as
+        // the flex: its items align within the whole of it. Only a wrapping
+        // flex has lines for `align_content` to place.
+        (0.0, cross_gap, extra_cross)
+    } else {
+        cross_distribution(style.align_content, line_count, cross_gap, extra_cross)
+    };
 
     let mut item_layouts = Vec::with_capacity(resolved.len());
     let mut line_layouts = Vec::with_capacity(lines.len());
@@ -1565,6 +1577,81 @@ mod tests {
 
         assert_rect_approx_eq(layout.items[0].rect, Rect::new(0.0, 0.0, 20.0, 20.0));
         assert_rect_approx_eq(layout.items[1].rect, Rect::new(20.0, 0.0, 20.0, 20.0));
+    }
+
+    #[test]
+    fn flex_that_does_not_wrap_aligns_items_within_its_whole_depth() {
+        let items = [
+            FlexItem::new(),
+            FlexItem::new().align_self(Alignment::End),
+            FlexItem::new().align_self(Alignment::Stretch),
+            FlexItem::new().align_self(Alignment::Start),
+        ];
+        // A row deeper than its content, as when a parent stretches it.
+        let layout = arrange_flex(
+            FlexStyle::horizontal().align_items(Alignment::Center),
+            &items,
+            Size::new(80.0, 30.0),
+            &[Size::new(10.0, 8.0); 4],
+        );
+
+        assert_rect_approx_eq(layout.items[0].rect, Rect::new(0.0, 11.0, 10.0, 8.0));
+        assert_rect_approx_eq(layout.items[1].rect, Rect::new(10.0, 22.0, 10.0, 8.0));
+        assert_rect_approx_eq(layout.items[2].rect, Rect::new(20.0, 0.0, 10.0, 30.0));
+        assert_rect_approx_eq(layout.items[3].rect, Rect::new(30.0, 0.0, 10.0, 8.0));
+        assert_rect_approx_eq(layout.lines[0].rect, Rect::new(0.0, 0.0, 80.0, 30.0));
+
+        // The same holds down a column that is wider than its content.
+        let layout = flex_layout(
+            FlexStyle::vertical().align_items(Alignment::Center),
+            &[FlexItem::new()],
+            Constraints::tight(Size::new(40.0, 20.0)),
+            |_, _| Size::new(10.0, 8.0),
+        );
+        assert_rect_approx_eq(layout.items[0].rect, Rect::new(15.0, 0.0, 10.0, 8.0));
+    }
+
+    #[test]
+    fn flex_that_does_not_wrap_has_no_lines_for_align_content_to_place() {
+        for align_content in [
+            FlexAlignContent::Start,
+            FlexAlignContent::Center,
+            FlexAlignContent::End,
+            FlexAlignContent::SpaceAround,
+        ] {
+            let layout = arrange_flex(
+                FlexStyle::horizontal()
+                    .align_items(Alignment::Center)
+                    .align_content(align_content),
+                &[FlexItem::new()],
+                Size::new(40.0, 30.0),
+                &[Size::new(10.0, 8.0)],
+            );
+            assert_rect_approx_eq(layout.items[0].rect, Rect::new(0.0, 11.0, 10.0, 8.0));
+        }
+    }
+
+    #[test]
+    fn wrapping_flex_aligns_items_within_their_own_line() {
+        // Two lines of 10 and 20 deep in a flex 50 deep: each item is
+        // centered in its line, and the lines start at the top.
+        let layout = flex_layout(
+            FlexStyle::horizontal()
+                .wrap(FlexWrap::Wrap)
+                .align_items(Alignment::Center),
+            &[FlexItem::new(), FlexItem::new(), FlexItem::new()],
+            Constraints::tight(Size::new(50.0, 50.0)),
+            |index, _| {
+                [
+                    Size::new(30.0, 10.0),
+                    Size::new(30.0, 20.0),
+                    Size::new(10.0, 8.0),
+                ][index]
+            },
+        );
+        assert_rect_approx_eq(layout.items[0].rect, Rect::new(0.0, 0.0, 30.0, 10.0));
+        assert_rect_approx_eq(layout.items[1].rect, Rect::new(0.0, 10.0, 30.0, 20.0));
+        assert_rect_approx_eq(layout.items[2].rect, Rect::new(30.0, 16.0, 10.0, 8.0));
     }
 
     #[test]

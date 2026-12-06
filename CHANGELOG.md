@@ -16,6 +16,13 @@ Versioning, with the usual expectation that the API may change during the
   Code that intentionally stores several types can declare a union, such as
   `new State<number | string>(0)`. JavaScript `state.update(fn)` transforms
   the current value in UI queue order on both Node and WebAssembly.
+- A `Flex` that does not wrap aligns its children within its whole depth.
+  `align_items` and `align_self` with `Center`, `End`, or `Stretch` now place
+  a child in a row or column that is deeper than its content. Before, they
+  placed it within the depth of the deepest child, which left the children at
+  the start of a flex that a parent had made deeper. `align_content` places
+  the lines of a wrapping flex and no longer moves the one line of a flex that
+  does not wrap.
 
 ### Overlays
 

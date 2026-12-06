@@ -96,6 +96,13 @@ fn search_bar() -> impl Widget {
 }
 ```
 
+`align_items` places children across the flex: up and down in a row, side to
+side in a column. A flex that does not wrap is one line as deep as the flex
+itself, so `Alignment::Center` centers children in a row that a parent or a
+`SizedBox` has made taller than its content. `FlexItem::align_self` does the
+same for one child. A wrapping flex aligns children within each of its lines,
+and `align_content` places those lines in the flex.
+
 Frequently used `FlexItem` policies are:
 
 - `FlexItem::new()` for intrinsic sizing with normal shrinking.
