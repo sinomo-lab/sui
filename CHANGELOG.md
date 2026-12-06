@@ -27,6 +27,10 @@ Versioning, with the usual expectation that the API may change during the
   lengths. When items shrink and one reaches its minimum, the others shrink
   further to make up for it, so the line fits where it can. Before, the line
   overflowed by what that item could not give.
+- A `Flex` whose parent leaves its main size free makes room for the content
+  of items that grow from a set basis, such as `FlexItem::flex(1.0)` and
+  `FlexItem::fill()`. Before, such an item was given no room there: a label
+  with `flex(1.0)` in a row sized by its content was laid out at zero width.
 
 ### Overlays
 

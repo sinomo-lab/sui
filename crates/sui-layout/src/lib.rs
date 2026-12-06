@@ -377,11 +377,21 @@ fn flex_layout_impl<F>(
 where
     F: FnMut(usize, Constraints, FlexMeasurePhase) -> Size,
 {
+    // A flex whose main size is free takes it from its items. It asks an
+    // item that grows from a set basis what its content needs, not what fits
+    // in the basis, so that it can make room for that content.
+    let sized_by_items =
+        axis_main(style.axis, constraints.min) < axis_main(style.axis, constraints.max);
     let initial_measurements = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let child_constraints = flex_child_constraints(style, *item, constraints);
+            let probed = if sized_by_items && grows_from_set_basis(*item) {
+                item.auto_basis()
+            } else {
+                *item
+            };
+            let child_constraints = flex_child_constraints(style, probed, constraints);
             let measured_size = clamp_item_size(
                 *item,
                 measure_child(index, child_constraints, FlexMeasurePhase::Probe),
@@ -634,7 +644,6 @@ struct ResolvedFlexItem {
 struct FlexLine {
     start: usize,
     end: usize,
-    main: f32,
     cross: f32,
 }
 
@@ -648,8 +657,8 @@ fn flex_layout_from_measured(
         return FlexLayout::empty(constraints.clamp(Size::ZERO));
     }
 
-    let (_, initial_lines) = resolve_flex_lines(style, items, constraints, measured_sizes);
-    let natural_size = natural_flex_size(style, &initial_lines);
+    let (initial, initial_lines) = resolve_flex_lines(style, items, constraints, measured_sizes);
+    let natural_size = natural_flex_size(style, items, &initial, &initial_lines);
     let size = constraints.clamp(natural_size);
     let arrange_constraints = Constraints::tight(size);
     let (resolved, lines) = resolve_flex_lines(style, items, arrange_constraints, measured_sizes);
@@ -697,7 +706,6 @@ fn resolve_flex_lines(
             lines.push(FlexLine {
                 start,
                 end: index,
-                main,
                 cross,
             });
             start = index;
@@ -712,7 +720,6 @@ fn resolve_flex_lines(
     lines.push(FlexLine {
         start,
         end: resolved.len(),
-        main,
         cross,
     });
 
@@ -742,8 +749,22 @@ fn resolve_flex_item(
     }
 }
 
-fn natural_flex_size(style: FlexStyle, lines: &[FlexLine]) -> Size {
-    let main = lines.iter().map(|line| line.main).fold(0.0f32, f32::max);
+fn natural_flex_size(
+    style: FlexStyle,
+    items: &[FlexItem],
+    resolved: &[ResolvedFlexItem],
+    lines: &[FlexLine],
+) -> Size {
+    let main = lines
+        .iter()
+        .map(|line| {
+            line_natural_main(
+                style,
+                &items[line.start..line.end],
+                &resolved[line.start..line.end],
+            )
+        })
+        .fold(0.0f32, f32::max);
     let cross_gap = finite_non_negative(style.cross_gap);
     let cross = lines
         .iter()
@@ -752,6 +773,37 @@ fn natural_flex_size(style: FlexStyle, lines: &[FlexLine]) -> Size {
         .sum();
 
     axis_size(style.axis, main, cross)
+}
+
+/// Whether an item grows from a basis other than its content, as
+/// [`FlexItem::fill`] and [`FlexItem::flex`] items do.
+fn grows_from_set_basis(item: FlexItem) -> bool {
+    finite_non_negative(item.grow) > 0.0 && matches!(item.basis, FlexBasis::Points(_))
+}
+
+/// The main size a line asks for when its flex is sized by its items: their
+/// base sizes and the gaps between them, with room for the content of the
+/// items that grow. As CSS sizes a flex container to its content, the
+/// growing item that needs the most room for each unit of its grow factor
+/// decides how far all of them grow, so that sharing the room out by grow
+/// factor gives each at least what its content needs.
+fn line_natural_main(style: FlexStyle, items: &[FlexItem], line_items: &[ResolvedFlexItem]) -> f32 {
+    let axis = style.axis;
+    let mut fraction = 0.0_f32;
+    for (item, resolved) in items.iter().zip(line_items) {
+        let grow = finite_non_negative(item.grow);
+        if grow <= 0.0 {
+            continue;
+        }
+        let wanted = axis_main(axis, resolved.measured_size) - axis_main(axis, resolved.base_size);
+        fraction = fraction.max(wanted / grow);
+    }
+    let gaps = finite_non_negative(style.main_gap) * items.len().saturating_sub(1) as f32;
+    let sizes = items.iter().zip(line_items).map(|(item, resolved)| {
+        let grown = axis_main(axis, resolved.base_size) + finite_non_negative(item.grow) * fraction;
+        grown.clamp(item_min_main(axis, *item), item_max_main(axis, *item))
+    });
+    gaps + sizes.sum::<f32>()
 }
 
 fn arrange_resolved_flex(
@@ -1530,6 +1582,13 @@ mod tests {
         })
     }
 
+    fn assert_approx_eq(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     fn widths(layout: &super::FlexLayout) -> Vec<f32> {
         layout.items.iter().map(|item| item.rect.width()).collect()
     }
@@ -1609,6 +1668,86 @@ mod tests {
             &[Size::new(100.0, 10.0)],
         );
         assert_eq!(widths(&again), [100.0]);
+    }
+
+    #[test]
+    fn flex_sized_by_its_items_makes_room_for_what_growing_items_hold() {
+        let free = |width: f32| Constraints::new(Size::ZERO, Size::new(width, 60.0));
+        let boxed = |width: f32| Size::new(width, 10.0);
+
+        // A filling item is as wide as what it holds, where before it was
+        // given no room.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::fill()],
+            free(200.0),
+            &[boxed(40.0), boxed(40.0)],
+        );
+        assert_approx_eq(layout.size.width, 80.0);
+        assert_eq!(widths(&layout), [40.0, 40.0]);
+
+        // Items that share the room equally are each as wide as the widest
+        // needs, with the gap between them.
+        let layout = layout_boxes(
+            FlexStyle::horizontal().gap(10.0),
+            &[FlexItem::flex(1.0), FlexItem::flex(1.0)],
+            free(400.0),
+            &[boxed(40.0), boxed(100.0)],
+        );
+        assert_approx_eq(layout.size.width, 210.0);
+        assert_eq!(widths(&layout), [100.0, 100.0]);
+
+        // An item with twice the share needs half the room for each unit.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::flex(1.0), FlexItem::flex(2.0)],
+            free(400.0),
+            &[boxed(30.0), boxed(100.0)],
+        );
+        assert_approx_eq(layout.size.width, 150.0);
+        assert_eq!(widths(&layout), [50.0, 100.0]);
+
+        // The flex is still no longer than it may be.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::fill()],
+            free(120.0),
+            &[boxed(40.0), boxed(100.0)],
+        );
+        assert_approx_eq(layout.size.width, 120.0);
+        assert_eq!(widths(&layout), [40.0, 80.0]);
+
+        // A spacer holds nothing and asks for nothing.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::fill(), FlexItem::new()],
+            free(200.0),
+            &[boxed(40.0), boxed(0.0), boxed(30.0)],
+        );
+        assert_approx_eq(layout.size.width, 70.0);
+        assert_eq!(widths(&layout), [40.0, 0.0, 30.0]);
+
+        // Down a column the same holds for depth.
+        let layout = layout_boxes(
+            FlexStyle::vertical(),
+            &[FlexItem::new(), FlexItem::fill()],
+            Constraints::new(Size::ZERO, Size::new(60.0, 200.0)),
+            &[Size::new(20.0, 10.0), Size::new(20.0, 30.0)],
+        );
+        assert_approx_eq(layout.size.height, 40.0);
+    }
+
+    #[test]
+    fn flex_of_a_set_size_gives_filling_items_the_room_that_is_left() {
+        // The size is set: what a filling item holds does not change it.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::fill()],
+            Constraints::tight(Size::new(200.0, 20.0)),
+            &[Size::new(40.0, 10.0), Size::new(300.0, 10.0)],
+        );
+        assert_approx_eq(layout.size.width, 200.0);
+        assert_eq!(widths(&layout), [40.0, 160.0]);
     }
 
     #[test]

@@ -7021,6 +7021,38 @@ mod tests {
     }
 
     #[test]
+    fn flex_sized_by_its_children_gives_a_filling_label_room_for_its_text() {
+        const TEXT: &str = "Saved";
+        // A column leaves the width of its rows free, so this row is as wide
+        // as what it holds: the box, and the label that fills the rest.
+        let (output, _) = render_root(
+            SizedBox::new().size(Size::new(300.0, 60.0)).child(
+                Flex::vertical().with_child(
+                    Flex::horizontal()
+                        .with_child(FixedBox::new(
+                            Size::new(20.0, 10.0),
+                            Color::rgba(0.7, 0.2, 0.2, 1.0),
+                        ))
+                        .with_item(crate::Label::new(TEXT), FlexItem::flex(1.0)),
+                ),
+            ),
+        );
+
+        let label = output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Text && node.name.as_deref() == Some(TEXT))
+            .expect("flex label semantics present")
+            .bounds;
+        assert!((label.x() - 20.0).abs() < 0.01, "{label:?}");
+        assert!(
+            label.width() > 20.0 && label.max_x() < 150.0,
+            "the label is as wide as its text, and the row no wider: {label:?}"
+        );
+        assert!(label.height() < 40.0, "its text is on one line: {label:?}");
+    }
+
+    #[test]
     fn flex_spacer_pushes_following_children_to_remaining_edge() {
         let (_, graph) = render_root(
             SizedBox::new().size(Size::new(100.0, 10.0)).child(

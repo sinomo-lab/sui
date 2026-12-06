@@ -120,6 +120,11 @@ that reaches its minimum or maximum stays there, and the others take up the
 difference. Factors smaller than one are not special: they still share out
 all of the space.
 
+A flex whose parent leaves its main size free is as long as its children's
+base sizes, with room for what growing items such as `FlexItem::flex(1.0)`
+hold. Give it a set size, or stretch it in its parent, to have growing items
+take up room beyond that.
+
 For a wrapping card row:
 
 ```rust
