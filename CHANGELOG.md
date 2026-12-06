@@ -23,6 +23,10 @@ Versioning, with the usual expectation that the API may change during the
   the start of a flex that a parent had made deeper. `align_content` places
   the lines of a wrapping flex and no longer moves the one line of a flex that
   does not wrap.
+- A flex line resolves growing and shrinking the way CSS resolves flexible
+  lengths. When items shrink and one reaches its minimum, the others shrink
+  further to make up for it, so the line fits where it can. Before, the line
+  overflowed by what that item could not give.
 
 ### Overlays
 

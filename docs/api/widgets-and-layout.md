@@ -113,6 +113,13 @@ Frequently used `FlexItem` policies are:
   also account for the container gap.
 - `min_width`, `max_width`, `min_height`, and `max_height` to bound an item.
 
+Growing and shrinking follow CSS flexbox. Free space goes to the items that
+grow, in proportion to their grow factors. A shortfall comes off the items
+that shrink, in proportion to their shrink factor times their size. An item
+that reaches its minimum or maximum stays there, and the others take up the
+difference. Factors smaller than one are not special: they still share out
+all of the space.
+
 For a wrapping card row:
 
 ```rust

@@ -851,6 +851,17 @@ fn arrange_resolved_flex(
     }
 }
 
+/// The main size of each item of a line, resolved as CSS resolves flexible
+/// lengths. Free space goes to the items that grow, in proportion to their
+/// grow factors. A shortfall comes off the items that shrink, in proportion
+/// to their shrink factors times their base sizes. An item that reaches its
+/// minimum or maximum stays there, and what it could not take is shared out
+/// again among the rest.
+///
+/// Unlike CSS, factors that add up to less than one still share out all of
+/// the space. A flex resolves these sizes again from the sizes its children
+/// were measured at when it is arranged, and a part-share would then be
+/// taken a second time.
 fn flex_line_main_sizes(
     axis: Axis,
     items: &[FlexItem],
@@ -858,110 +869,89 @@ fn flex_line_main_sizes(
     container_main: f32,
     main_gap: f32,
 ) -> Vec<f32> {
-    let count = line_items.len();
-    let gap_total = finite_non_negative(main_gap) * count.saturating_sub(1) as f32;
-    let available_for_items = if container_main.is_finite() {
-        (container_main - gap_total).max(0.0)
-    } else {
-        line_items
-            .iter()
-            .map(|item| axis_main(axis, item.base_size))
-            .sum()
-    };
-    let base_sum = line_items
-        .iter()
-        .map(|item| axis_main(axis, item.base_size))
-        .sum::<f32>();
-    let free = available_for_items - base_sum;
-
-    if free > 0.0 {
-        if items
-            .iter()
-            .any(|item| finite_non_negative(item.grow) > 0.0)
-        {
-            return distribute_grow_space(axis, items, line_items, available_for_items);
-        }
-    } else if free < 0.0 {
-        let deficit = -free;
-        let total_shrink = items
-            .iter()
-            .zip(line_items.iter())
-            .map(|(item, resolved)| {
-                finite_non_negative(item.shrink) * axis_main(axis, resolved.base_size)
-            })
-            .sum::<f32>();
-        if total_shrink > 0.0 {
-            return items
-                .iter()
-                .zip(line_items.iter())
-                .map(|(item, resolved)| {
-                    let base = axis_main(axis, resolved.base_size);
-                    let weight = finite_non_negative(item.shrink) * base;
-                    let min = item_min_main(axis, *item);
-                    (base - (deficit * weight / total_shrink)).max(min)
-                })
-                .collect();
-        }
-    }
-
-    line_items
-        .iter()
-        .map(|item| axis_main(axis, item.base_size))
-        .collect()
-}
-
-fn distribute_grow_space(
-    axis: Axis,
-    items: &[FlexItem],
-    line_items: &[ResolvedFlexItem],
-    available_for_items: f32,
-) -> Vec<f32> {
-    let mut sizes = line_items
+    let bases = line_items
         .iter()
         .map(|item| axis_main(axis, item.base_size))
         .collect::<Vec<_>>();
-    let mut frozen = vec![false; sizes.len()];
+    if !container_main.is_finite() {
+        return bases;
+    }
+    let count = bases.len();
+    let gap_total = finite_non_negative(main_gap) * count.saturating_sub(1) as f32;
+    let available = (container_main - gap_total).max(0.0);
+    let initial_free = available - bases.iter().sum::<f32>();
+    if initial_free.abs() <= FLEX_EPSILON {
+        return bases;
+    }
+    let growing = initial_free > 0.0;
+    let factor = |index: usize| {
+        let item = &items[index];
+        finite_non_negative(if growing { item.grow } else { item.shrink })
+    };
+    // Growing shares by factor alone. Shrinking takes more from a larger
+    // item, so that items reach zero together.
+    let weight = |index: usize| {
+        if growing {
+            factor(index)
+        } else {
+            factor(index) * bases[index]
+        }
+    };
 
+    let mut sizes = bases.clone();
+    // An item that does not flex this way keeps its base size.
+    let mut frozen = (0..count)
+        .map(|index| factor(index) <= 0.0)
+        .collect::<Vec<_>>();
     loop {
-        let remaining = available_for_items - sizes.iter().sum::<f32>();
-        if remaining <= FLEX_EPSILON {
+        let unfrozen = (0..count)
+            .filter(|index| !frozen[*index])
+            .collect::<Vec<_>>();
+        let factor_sum = unfrozen.iter().map(|index| factor(*index)).sum::<f32>();
+        let weight_sum = unfrozen.iter().map(|index| weight(*index)).sum::<f32>();
+        if factor_sum <= FLEX_EPSILON || weight_sum <= FLEX_EPSILON {
             break;
         }
-
-        let total_grow = items
-            .iter()
-            .zip(frozen.iter())
-            .filter(|(_, frozen)| !**frozen)
-            .map(|(item, _)| finite_non_negative(item.grow))
+        // What there is to share once frozen items have their sizes and the
+        // rest their base sizes.
+        let taken = (0..count)
+            .map(|index| {
+                if frozen[index] {
+                    sizes[index]
+                } else {
+                    bases[index]
+                }
+            })
             .sum::<f32>();
-        if total_grow <= FLEX_EPSILON {
+        let free = available - taken;
+
+        let mut violation = 0.0_f32;
+        let mut moved = vec![0.0_f32; count];
+        for index in &unfrozen {
+            let index = *index;
+            let target = bases[index] + free * weight(index) / weight_sum;
+            let clamped = target.clamp(
+                item_min_main(axis, items[index]),
+                item_max_main(axis, items[index]),
+            );
+            sizes[index] = clamped;
+            moved[index] = clamped - target;
+            violation += moved[index];
+        }
+        if violation.abs() <= FLEX_EPSILON {
             break;
         }
-
-        let mut clamped = false;
-        for index in 0..sizes.len() {
-            if frozen[index] {
-                continue;
-            }
-
-            let grow = finite_non_negative(items[index].grow);
-            if grow <= 0.0 {
+        // The items held at a minimum took more than their share, and those
+        // held at a maximum less. Whichever outweighs the other stays put,
+        // and the rest are shared out again.
+        let mut any_frozen = false;
+        for index in unfrozen {
+            if (violation > 0.0 && moved[index] > 0.0) || (violation < 0.0 && moved[index] < 0.0) {
                 frozen[index] = true;
-                continue;
-            }
-
-            let proposed = sizes[index] + (remaining * grow / total_grow);
-            let max = item_max_main(axis, items[index]);
-            if proposed >= max - FLEX_EPSILON {
-                sizes[index] = max;
-                frozen[index] = true;
-                clamped = true;
-            } else {
-                sizes[index] = proposed;
+                any_frozen = true;
             }
         }
-
-        if !clamped {
+        if !any_frozen {
             break;
         }
     }
@@ -1525,6 +1515,100 @@ mod tests {
             layout.items[1].rect,
             Rect::new(66.666664, 0.0, 33.333332, 10.0),
         );
+    }
+
+    /// Lays out children that want `natural` sizes and take whatever their
+    /// constraints allow, the way a box of a preferred size does.
+    fn layout_boxes(
+        style: FlexStyle,
+        items: &[FlexItem],
+        constraints: Constraints,
+        natural: &[Size],
+    ) -> super::FlexLayout {
+        flex_layout(style, items, constraints, |index, child| {
+            child.clamp(natural[index])
+        })
+    }
+
+    fn widths(layout: &super::FlexLayout) -> Vec<f32> {
+        layout.items.iter().map(|item| item.rect.width()).collect()
+    }
+
+    #[test]
+    fn flex_layout_shares_out_again_what_an_item_at_its_minimum_cannot_give() {
+        let wide = Size::new(100.0, 10.0);
+        // Both would give up 40, but the first stops at 90: the second
+        // gives up the rest, and the line fits.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new().min_width(90.0), FlexItem::new()],
+            Constraints::tight(Size::new(120.0, 20.0)),
+            &[wide, wide],
+        );
+        assert_eq!(widths(&layout), [90.0, 30.0]);
+
+        // The same with one item of three held at its minimum.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[
+                FlexItem::new(),
+                FlexItem::new().min_width(80.0),
+                FlexItem::new(),
+            ],
+            Constraints::tight(Size::new(180.0, 20.0)),
+            &[wide, wide, wide],
+        );
+        assert_eq!(widths(&layout), [50.0, 80.0, 50.0]);
+
+        // Items that cannot all fit at their minimums stay at them.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[
+                FlexItem::new().min_width(90.0),
+                FlexItem::new().min_width(70.0),
+            ],
+            Constraints::tight(Size::new(120.0, 20.0)),
+            &[wide, wide],
+        );
+        assert_eq!(widths(&layout), [90.0, 70.0]);
+    }
+
+    #[test]
+    fn flex_layout_shares_out_again_what_an_item_at_its_maximum_cannot_take() {
+        let narrow = Size::new(20.0, 10.0);
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[
+                FlexItem::new().grow(1.0).max_width(40.0),
+                FlexItem::new().grow(1.0),
+                FlexItem::new(),
+            ],
+            Constraints::tight(Size::new(200.0, 20.0)),
+            &[narrow, narrow, narrow],
+        );
+        assert_eq!(widths(&layout), [40.0, 140.0, 20.0]);
+    }
+
+    #[test]
+    fn flex_factors_share_out_all_the_space_whatever_they_add_up_to() {
+        // CSS would share out half of the 80 that is free.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new().grow(0.5)],
+            Constraints::tight(Size::new(100.0, 20.0)),
+            &[Size::new(20.0, 10.0)],
+        );
+        assert_eq!(widths(&layout), [100.0]);
+
+        // Laid out again from the sizes it gave, as when a flex is
+        // arranged, the line stays as it is.
+        let again = arrange_flex(
+            FlexStyle::horizontal(),
+            &[FlexItem::new().grow(0.5)],
+            Size::new(100.0, 20.0),
+            &[Size::new(100.0, 10.0)],
+        );
+        assert_eq!(widths(&again), [100.0]);
     }
 
     #[test]
