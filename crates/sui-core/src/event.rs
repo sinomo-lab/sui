@@ -32,6 +32,86 @@ pub enum CursorGrabMode {
     Locked,
 }
 
+/// The shape of the system pointer cursor, named as the CSS `cursor` keywords
+/// are.
+///
+/// A host shows the nearest shape its platform has, so a shape may look the
+/// same as another one there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CursorIcon {
+    /// The platform's standard cursor, usually an arrow.
+    #[default]
+    Default,
+    /// A context menu is available.
+    ContextMenu,
+    /// Help is available.
+    Help,
+    /// Something that acts as a link does, usually a pointing hand.
+    Pointer,
+    /// Work is going on, and the user can still interact.
+    Progress,
+    /// Work is going on, and the user has to wait.
+    Wait,
+    /// A cell or a set of cells can be selected.
+    Cell,
+    /// A precise position can be picked.
+    Crosshair,
+    /// Text can be selected or edited, usually an I-beam.
+    Text,
+    /// Vertical text can be selected or edited.
+    VerticalText,
+    /// An alias or a shortcut will be made.
+    Alias,
+    /// Something will be copied.
+    Copy,
+    /// Something will be moved.
+    Move,
+    /// What is being dragged cannot be dropped here.
+    NoDrop,
+    /// The action is not allowed.
+    NotAllowed,
+    /// Something can be grabbed and dragged.
+    Grab,
+    /// Something is being dragged.
+    Grabbing,
+    /// The right edge can be moved.
+    EResize,
+    /// The top edge can be moved.
+    NResize,
+    /// The top right corner can be moved.
+    NeResize,
+    /// The top left corner can be moved.
+    NwResize,
+    /// The bottom edge can be moved.
+    SResize,
+    /// The bottom right corner can be moved.
+    SeResize,
+    /// The bottom left corner can be moved.
+    SwResize,
+    /// The left edge can be moved.
+    WResize,
+    /// Something can be resized left and right.
+    EwResize,
+    /// Something can be resized up and down.
+    NsResize,
+    /// Something can be resized along the diagonal from bottom left to top
+    /// right.
+    NeswResize,
+    /// Something can be resized along the diagonal from top left to bottom
+    /// right.
+    NwseResize,
+    /// The edge between two columns can be moved left and right.
+    ColResize,
+    /// The edge between two rows can be moved up and down.
+    RowResize,
+    /// Content can be scrolled in any direction.
+    AllScroll,
+    /// Content can be zoomed in.
+    ZoomIn,
+    /// Content can be zoomed out.
+    ZoomOut,
+}
+
 /// Device-relative mouse motion in the host's raw, device-specific units.
 ///
 /// This event is independent of [`PointerEvent::position`] and is not DPI

@@ -23,10 +23,10 @@ use super::{
     window_render_options,
 };
 use sui_core::{
-    AsyncWakeToken, Color, CursorGrabMode, CustomEvent, DragEventKind, DragOutcome, DragPayload,
-    DragScopeId, DragSessionId, DropEffect, Event, FontHandle, ImageHandle, InvalidationKind,
-    InvalidationRequest, InvalidationTarget, KeyState, KeyboardEvent, Modifiers, Point,
-    PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerKind,
+    AsyncWakeToken, Color, CursorGrabMode, CursorIcon, CustomEvent, DragEventKind, DragOutcome,
+    DragPayload, DragScopeId, DragSessionId, DropEffect, Event, FontHandle, ImageHandle,
+    InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, KeyboardEvent, Modifiers,
+    Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerKind,
     RawMouseMotionEvent, Rect, SemanticsAction, SemanticsActionRequest, SemanticsNode,
     SemanticsRole, SemanticsValue, Size, TimerToken, Transform, Vector, WakeEvent, WidgetId,
     WindowEvent,
@@ -4284,6 +4284,286 @@ fn cursor_requests_route_raw_motion_and_focus_loss_restores_host_defaults() {
         )
         .unwrap();
     assert_eq!(state.borrow().raw_motion.len(), 1);
+}
+
+/// A leaf of 120 by 40 at (32, 24) that chooses a cursor.
+struct CursorLeaf {
+    cursor: Rc<Cell<Option<CursorIcon>>>,
+    /// Chooses its cursor over its left half only.
+    left_half_only: bool,
+    captures: bool,
+    floats: bool,
+}
+
+impl CursorLeaf {
+    fn new(cursor: Option<CursorIcon>) -> Self {
+        Self {
+            cursor: Rc::new(Cell::new(cursor)),
+            left_half_only: false,
+            captures: false,
+            floats: false,
+        }
+    }
+}
+
+impl Widget for CursorLeaf {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if self.captures
+            && let Event::Pointer(pointer) = event
+            && pointer.kind == PointerEventKind::Down
+        {
+            ctx.request_pointer_capture(pointer.pointer_id);
+            ctx.set_handled();
+        }
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        if self.left_half_only && point.x >= bounds.x() + bounds.width() / 2.0 {
+            return None;
+        }
+        self.cursor.get()
+    }
+
+    fn stack_surface_options(&self) -> Option<StackSurfaceOptions> {
+        self.floats.then(StackSurfaceOptions::default)
+    }
+}
+
+/// A root of 320 by 180 that chooses a cursor and holds a [`CursorLeaf`].
+struct CursorRoot {
+    cursor: Option<CursorIcon>,
+    child: SingleChild,
+}
+
+impl Widget for CursorRoot {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.child
+            .measure(ctx, Constraints::tight(Size::new(120.0, 40.0)));
+        constraints.clamp(Size::new(320.0, 180.0))
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(
+            ctx,
+            Rect::new(bounds.x() + 32.0, bounds.y() + 24.0, 120.0, 40.0),
+        );
+    }
+
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        self.cursor
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.child.visit_children(visitor);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.child.visit_children_mut(visitor);
+    }
+}
+
+fn build_cursor_runtime(
+    root: Option<CursorIcon>,
+    leaf: CursorLeaf,
+) -> (Runtime, sui_core::WindowId) {
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().title("Cursor").root(CursorRoot {
+            cursor: root,
+            child: SingleChild::new(leaf),
+        }))
+        .build()
+        .unwrap();
+    let window_id = runtime.window_ids()[0];
+    let _ = runtime.render(window_id).unwrap();
+    (runtime, window_id)
+}
+
+/// Sends a pointer event and returns the cursor the window then asks for.
+fn cursor_after(
+    runtime: &mut Runtime,
+    window_id: sui_core::WindowId,
+    kind: PointerEventKind,
+    position: Point,
+) -> CursorIcon {
+    let mut pointer = PointerEvent::new(kind, position);
+    match kind {
+        PointerEventKind::Down => {
+            pointer.button = Some(PointerButton::Primary);
+            pointer.buttons = PointerButtons::new(1);
+        }
+        PointerEventKind::Up => pointer.button = Some(PointerButton::Primary),
+        _ => {}
+    }
+    runtime
+        .handle_event(window_id, Event::Pointer(pointer))
+        .unwrap();
+    runtime.window_cursor_state(window_id).unwrap().icon
+}
+
+const OVER_LEAF: Point = Point::new(48.0, 40.0);
+const OVER_LEAF_RIGHT: Point = Point::new(140.0, 40.0);
+const OVER_ROOT: Point = Point::new(260.0, 140.0);
+
+#[test]
+fn cursor_is_the_choice_of_the_widget_under_the_pointer() {
+    let (mut runtime, window_id) = build_cursor_runtime(
+        Some(CursorIcon::Crosshair),
+        CursorLeaf::new(Some(CursorIcon::Text)),
+    );
+    let initial = runtime.window_cursor_state(window_id).unwrap();
+    assert_eq!(initial.icon, CursorIcon::Default);
+
+    let moved = |runtime: &mut Runtime, position| {
+        cursor_after(runtime, window_id, PointerEventKind::Move, position)
+    };
+    assert_eq!(moved(&mut runtime, OVER_LEAF), CursorIcon::Text);
+    // The host applies a cursor when the revision moves on.
+    let over_leaf = runtime.window_cursor_state(window_id).unwrap();
+    assert_ne!(over_leaf.revision, initial.revision);
+    assert_eq!(moved(&mut runtime, OVER_LEAF_RIGHT), CursorIcon::Text);
+    assert_eq!(
+        runtime.window_cursor_state(window_id).unwrap().revision,
+        over_leaf.revision,
+        "the same cursor is not applied again"
+    );
+
+    assert_eq!(moved(&mut runtime, OVER_ROOT), CursorIcon::Crosshair);
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Leave, OVER_ROOT),
+        CursorIcon::Default,
+        "a pointer that left the window chooses nothing"
+    );
+}
+
+#[test]
+fn cursor_falls_to_the_nearest_ancestor_that_chooses_one() {
+    // A leaf that chooses nothing shows what the root chooses.
+    let (mut runtime, window_id) =
+        build_cursor_runtime(Some(CursorIcon::Crosshair), CursorLeaf::new(None));
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::Crosshair
+    );
+
+    // A leaf can choose over part of itself, and name the standard cursor
+    // to keep the root's choice out.
+    let (mut runtime, window_id) = build_cursor_runtime(
+        Some(CursorIcon::Crosshair),
+        CursorLeaf {
+            left_half_only: true,
+            ..CursorLeaf::new(Some(CursorIcon::Default))
+        },
+    );
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        cursor_after(
+            &mut runtime,
+            window_id,
+            PointerEventKind::Move,
+            OVER_LEAF_RIGHT
+        ),
+        CursorIcon::Crosshair
+    );
+
+    // With no widget choosing, the cursor is the standard one.
+    let (mut runtime, window_id) = build_cursor_runtime(None, CursorLeaf::new(None));
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::Default
+    );
+}
+
+#[test]
+fn cursor_stays_with_the_widget_that_has_captured_the_pointer() {
+    let (mut runtime, window_id) = build_cursor_runtime(
+        Some(CursorIcon::Crosshair),
+        CursorLeaf {
+            captures: true,
+            ..CursorLeaf::new(Some(CursorIcon::ColResize))
+        },
+    );
+    let mut send = |kind, position| cursor_after(&mut runtime, window_id, kind, position);
+
+    assert_eq!(
+        send(PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::ColResize
+    );
+    assert_eq!(
+        send(PointerEventKind::Down, OVER_LEAF),
+        CursorIcon::ColResize
+    );
+    // Dragged off the leaf, the pointer still belongs to it.
+    assert_eq!(
+        send(PointerEventKind::Move, OVER_ROOT),
+        CursorIcon::ColResize
+    );
+    assert_eq!(send(PointerEventKind::Up, OVER_ROOT), CursorIcon::Crosshair);
+}
+
+#[test]
+fn floating_surface_takes_no_cursor_from_the_widgets_under_it() {
+    let (mut runtime, window_id) = build_cursor_runtime(
+        Some(CursorIcon::Text),
+        CursorLeaf {
+            floats: true,
+            ..CursorLeaf::new(None)
+        },
+    );
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_ROOT),
+        CursorIcon::Text
+    );
+}
+
+#[test]
+fn touch_pointers_do_not_choose_a_cursor() {
+    let (mut runtime, window_id) =
+        build_cursor_runtime(None, CursorLeaf::new(Some(CursorIcon::Text)));
+    let mut touch = PointerEvent::new(PointerEventKind::Down, OVER_LEAF);
+    touch.pointer_kind = PointerKind::Touch;
+    touch.pointer_id = 9;
+    touch.button = Some(PointerButton::Primary);
+    touch.buttons = PointerButtons::new(1);
+    runtime
+        .handle_event(window_id, Event::Pointer(touch))
+        .unwrap();
+    assert_eq!(
+        runtime.window_cursor_state(window_id).unwrap().icon,
+        CursorIcon::Default
+    );
+}
+
+#[test]
+fn cursor_follows_what_a_new_frame_puts_under_a_resting_pointer() {
+    let leaf = CursorLeaf::new(Some(CursorIcon::Text));
+    let cursor = Rc::clone(&leaf.cursor);
+    let (mut runtime, window_id) = build_cursor_runtime(None, leaf);
+    assert_eq!(
+        cursor_after(&mut runtime, window_id, PointerEventKind::Move, OVER_LEAF),
+        CursorIcon::Text
+    );
+
+    // The widget under the pointer changes its mind without the pointer
+    // moving. The next frame picks that up.
+    cursor.set(Some(CursorIcon::Pointer));
+    runtime
+        .handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(400.0, 300.0))),
+        )
+        .unwrap();
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!(
+        runtime.window_cursor_state(window_id).unwrap().icon,
+        CursorIcon::Pointer
+    );
 }
 
 #[test]

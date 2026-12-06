@@ -22,7 +22,7 @@ pub use drag::{
 };
 pub use error::{Error, Result};
 pub use event::{
-    CursorGrabMode, CustomEvent, Event, ImeEvent, KeyState, KeyboardEvent, Modifiers,
+    CursorGrabMode, CursorIcon, CustomEvent, Event, ImeEvent, KeyState, KeyboardEvent, Modifiers,
     PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerKind,
     RawMouseMotionEvent, ScrollDelta, SemanticsEvent, WakeEvent, WindowEvent,
 };

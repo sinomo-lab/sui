@@ -28,13 +28,13 @@ use std::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use sui_core::{
-    AsyncWakeToken, Clipboard, ClipboardBackend, CursorGrabMode, CustomEvent, DirtyRegion,
-    DragEvent, DragEventKind, DragOutcome, DragPayload, DragScopeId, DragSessionId, DropEffect,
-    DropEffects, Error, Event, FontHandle, ImageHandle, InvalidationKind, InvalidationRequest,
-    InvalidationTarget, KeyState, KeyboardEvent, Modifiers, Point, PointerButton, PointerButtons,
-    PointerEvent, PointerEventKind, PointerKind, Rect, Result, SemanticsActionRequest,
-    SemanticsEvent, SemanticsNode, Size, TimerToken, Transform, UrlOpener, UrlOpenerBackend,
-    Vector, WakeEvent, WidgetId, WindowEvent, WindowId,
+    AsyncWakeToken, Clipboard, ClipboardBackend, CursorGrabMode, CursorIcon, CustomEvent,
+    DirtyRegion, DragEvent, DragEventKind, DragOutcome, DragPayload, DragScopeId, DragSessionId,
+    DropEffect, DropEffects, Error, Event, FontHandle, ImageHandle, InvalidationKind,
+    InvalidationRequest, InvalidationTarget, KeyState, KeyboardEvent, Modifiers, Point,
+    PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerKind, Rect, Result,
+    SemanticsActionRequest, SemanticsEvent, SemanticsNode, Size, TimerToken, Transform, UrlOpener,
+    UrlOpenerBackend, Vector, WakeEvent, WidgetId, WindowEvent, WindowId,
 };
 use sui_layout::Constraints;
 use sui_scene::{
@@ -931,13 +931,17 @@ pub struct FocusState {
 
 /// Desired host cursor state for one runtime window.
 ///
+/// `icon` is the shape the widgets under the pointer choose with
+/// [`Widget::cursor_at`], or the widget that has captured the pointer.
+///
 /// `revision` advances for every accepted widget request, including a repeated
-/// request for the same value. Platform hosts use it to retry a best-effort
-/// grab from a later user-activation event.
+/// request for the same value, and whenever `icon` changes. Platform hosts use
+/// it to retry a best-effort grab from a later user-activation event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowCursorState {
     pub grab_mode: CursorGrabMode,
     pub visible: bool,
+    pub icon: CursorIcon,
     pub revision: u64,
 }
 
@@ -946,6 +950,7 @@ impl Default for WindowCursorState {
         Self {
             grab_mode: CursorGrabMode::None,
             visible: true,
+            icon: CursorIcon::Default,
             revision: 0,
         }
     }
@@ -1302,6 +1307,9 @@ struct RuntimeCursorState {
     state: WindowCursorState,
     grab_owner: Option<WidgetId>,
     visibility_owner: Option<WidgetId>,
+    /// The pointer that has a cursor and where it last was, while it is over
+    /// the window.
+    pointer: Option<(u64, Point)>,
 }
 
 struct WindowState {
@@ -3213,6 +3221,38 @@ impl WindowState {
             }
             _ => {}
         }
+        if let Event::Pointer(pointer) = event
+            && pointer.pointer_kind != PointerKind::Touch
+        {
+            self.cursor.pointer = match pointer.kind {
+                PointerEventKind::Leave => None,
+                _ => Some((pointer.pointer_id, pointer.position)),
+            };
+            self.refresh_cursor_icon();
+        }
+    }
+
+    /// Asks the widgets under the pointer, or the widget that has captured
+    /// it, which cursor to show.
+    fn refresh_cursor_icon(&mut self) {
+        let mut icon = CursorIcon::Default;
+        if let Some((pointer_id, position)) = self.cursor.pointer {
+            let target = self
+                .pointer_capture
+                .get(&pointer_id)
+                .copied()
+                .or_else(|| self.pointer_hit_target(position));
+            if let Some(path) = target.and_then(|target| self.graph.path_to(target)) {
+                icon = self
+                    .root
+                    .cursor_for_path(&path, position)
+                    .unwrap_or_default();
+            }
+        }
+        if self.cursor.state.icon != icon {
+            self.cursor.state.icon = icon;
+            self.cursor.state.revision = self.cursor.state.revision.wrapping_add(1);
+        }
     }
 
     fn route_event(&mut self, target: WidgetId, event: &Event) -> EventRouteResult {
@@ -3921,6 +3961,10 @@ impl WindowState {
                 diagnostics.push(FramePhase::Semantics, started.elapsed());
             }
         }
+
+        // What is under a pointer that has not moved can change with a frame,
+        // as when content scrolls or a widget is replaced.
+        self.refresh_cursor_icon();
 
         let viewport_rect = Rect::from_origin_size(Point::ZERO, viewport);
         let dirty_regions = collect_dirty_regions(viewport, &invalidations, repainted, |request| {

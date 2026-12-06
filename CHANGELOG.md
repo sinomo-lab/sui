@@ -32,6 +32,12 @@ existing layouts.
   wide are 300 each when one has `min_width(200.0)`. Before, the minimum gave
   that pane a head start of 200 over the others.
 
+Widgets now choose the pointer cursor, which needs two things of Rust code.
+Code that builds a `WindowCursorState` as a struct literal needs the new
+`icon` field. A widget that hands its `Widget` methods to another widget it
+owns directly, rather than through a child pod, forwards `cursor_at` and
+`capture_cursor_at` as well, or the inner widget's cursor is not shown.
+
 ### Layout and state
 
 - Rust `sui::row![]` and `sui::column![]` build flex containers from child
@@ -111,6 +117,10 @@ existing layouts.
 - `Spinner` turns: the bright end of its ring moves round one dot at a time,
   once a second. It stands still when the motion preference rules movement
   out.
+- A widget can choose the pointer cursor to show over it by implementing
+  `Widget::cursor_at`, or `Widget::capture_cursor_at` for a point it takes
+  before its children do. `CursorIcon` names the shapes as CSS does, and a
+  host reads the shape to show from `WindowCursorState::icon`.
 
 ### Rich documents
 

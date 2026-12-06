@@ -10,7 +10,7 @@ use std::{
 };
 
 use sui_core::{
-    CursorGrabMode, Error, Event, ImeEvent, KeyState, KeyboardEvent, Modifiers, Point,
+    CursorGrabMode, CursorIcon, Error, Event, ImeEvent, KeyState, KeyboardEvent, Modifiers, Point,
     PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerKind,
     RawMouseMotionEvent, Result, ScrollDelta, SemanticsRole, Size, Vector, WindowEvent, WindowId,
 };
@@ -32,7 +32,8 @@ use winit::{
     keyboard::{Key, ModifiersState, NamedKey, PhysicalKey},
     monitor::MonitorHandle,
     window::{
-        CursorGrabMode as WinitCursorGrabMode, Window, WindowAttributes, WindowId as HostWindowId,
+        CursorGrabMode as WinitCursorGrabMode, CursorIcon as WinitCursorIcon, Window,
+        WindowAttributes, WindowId as HostWindowId,
     },
 };
 
@@ -1216,6 +1217,7 @@ impl DesktopApp {
                     pointer: PointerState::default(),
                     focused: false,
                     applied_cursor_grab: CursorGrabMode::None,
+                    applied_cursor_icon: CursorIcon::Default,
                     applied_cursor_revision: 0,
                     touch_points: HashMap::new(),
                     android_back_down_seen: false,
@@ -1634,6 +1636,10 @@ impl DesktopApp {
         window
             .window
             .set_cursor_visible(desired.visible || !window.focused);
+        if window.applied_cursor_icon != desired.icon {
+            window.window.set_cursor(host_cursor_icon(desired.icon));
+            window.applied_cursor_icon = desired.icon;
+        }
         window.applied_cursor_revision = desired.revision;
         Ok(())
     }
@@ -2954,6 +2960,7 @@ struct WindowState {
     focused: bool,
     occluded: bool,
     applied_cursor_grab: CursorGrabMode,
+    applied_cursor_icon: CursorIcon,
     applied_cursor_revision: u64,
     touch_points: HashMap<u64, Point>,
     android_back_down_seen: bool,
@@ -3050,6 +3057,47 @@ fn release_host_cursor(window: &mut WindowState) {
     let _ = window.window.set_cursor_grab(WinitCursorGrabMode::None);
     window.window.set_cursor_visible(true);
     window.applied_cursor_grab = CursorGrabMode::None;
+}
+
+/// The host's cursor for a shape. Each one has a counterpart of the same
+/// name, and the platform substitutes the nearest shape it has.
+fn host_cursor_icon(icon: CursorIcon) -> WinitCursorIcon {
+    match icon {
+        CursorIcon::Default => WinitCursorIcon::Default,
+        CursorIcon::ContextMenu => WinitCursorIcon::ContextMenu,
+        CursorIcon::Help => WinitCursorIcon::Help,
+        CursorIcon::Pointer => WinitCursorIcon::Pointer,
+        CursorIcon::Progress => WinitCursorIcon::Progress,
+        CursorIcon::Wait => WinitCursorIcon::Wait,
+        CursorIcon::Cell => WinitCursorIcon::Cell,
+        CursorIcon::Crosshair => WinitCursorIcon::Crosshair,
+        CursorIcon::Text => WinitCursorIcon::Text,
+        CursorIcon::VerticalText => WinitCursorIcon::VerticalText,
+        CursorIcon::Alias => WinitCursorIcon::Alias,
+        CursorIcon::Copy => WinitCursorIcon::Copy,
+        CursorIcon::Move => WinitCursorIcon::Move,
+        CursorIcon::NoDrop => WinitCursorIcon::NoDrop,
+        CursorIcon::NotAllowed => WinitCursorIcon::NotAllowed,
+        CursorIcon::Grab => WinitCursorIcon::Grab,
+        CursorIcon::Grabbing => WinitCursorIcon::Grabbing,
+        CursorIcon::EResize => WinitCursorIcon::EResize,
+        CursorIcon::NResize => WinitCursorIcon::NResize,
+        CursorIcon::NeResize => WinitCursorIcon::NeResize,
+        CursorIcon::NwResize => WinitCursorIcon::NwResize,
+        CursorIcon::SResize => WinitCursorIcon::SResize,
+        CursorIcon::SeResize => WinitCursorIcon::SeResize,
+        CursorIcon::SwResize => WinitCursorIcon::SwResize,
+        CursorIcon::WResize => WinitCursorIcon::WResize,
+        CursorIcon::EwResize => WinitCursorIcon::EwResize,
+        CursorIcon::NsResize => WinitCursorIcon::NsResize,
+        CursorIcon::NeswResize => WinitCursorIcon::NeswResize,
+        CursorIcon::NwseResize => WinitCursorIcon::NwseResize,
+        CursorIcon::ColResize => WinitCursorIcon::ColResize,
+        CursorIcon::RowResize => WinitCursorIcon::RowResize,
+        CursorIcon::AllScroll => WinitCursorIcon::AllScroll,
+        CursorIcon::ZoomIn => WinitCursorIcon::ZoomIn,
+        CursorIcon::ZoomOut => WinitCursorIcon::ZoomOut,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

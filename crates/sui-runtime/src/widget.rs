@@ -22,8 +22,8 @@ use crate::{
 use sui_animation::{AnimationSpec, Interpolate};
 
 use sui_core::{
-    AsyncWakeToken, Clipboard, Color, CursorGrabMode, DpiInfo, DragPayload, DragScopeId,
-    DragSessionId, DropEffect, DropEffects, Event, ImageHandle, InvalidationKind,
+    AsyncWakeToken, Clipboard, Color, CursorGrabMode, CursorIcon, DpiInfo, DragPayload,
+    DragScopeId, DragSessionId, DropEffect, DropEffects, Event, ImageHandle, InvalidationKind,
     InvalidationRequest, InvalidationTarget, MotionPolicy, Path, Point, Rect, SemanticsNode, Size,
     TimerToken, Transform, UrlOpener, Vector, WakeEvent, WidgetId, WindowId,
 };
@@ -296,6 +296,37 @@ pub trait Widget {
     /// every point.
     fn layer_hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         true
+    }
+
+    /// The pointer cursor to show while the pointer is at `point`, over this
+    /// widget or over a descendant that does not choose a cursor itself.
+    ///
+    /// `bounds` is where the widget is arranged, and `point` is in the same
+    /// coordinates. `None`, the default, leaves the choice to the nearest
+    /// ancestor that makes one, and the cursor is [`CursorIcon::Default`]
+    /// when none does. Return `Some(CursorIcon::Default)` to show the
+    /// standard cursor whatever an ancestor asks for, as a scroll bar inside
+    /// a text editor does. A surface that floats over other content, such as
+    /// a popover or a menu, takes nothing from the widgets under it.
+    ///
+    /// While this widget has captured the pointer, the runtime asks it for
+    /// the cursor wherever the pointer is, so the cursor of a drag holds
+    /// until the drag ends.
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        None
+    }
+
+    /// The pointer cursor for a point that this widget takes before its
+    /// descendants do, as a widget that acts on a press in the capture phase
+    /// takes it.
+    ///
+    /// A choice made here holds whatever the descendants under the pointer
+    /// choose, floating surfaces included: a workspace returns the resize
+    /// cursor over the corner handle it draws on a floating panel, whatever
+    /// the panel holds there. The runtime asks from the root down and takes
+    /// the first choice. Use [`Self::cursor_at`] for everything else.
+    fn capture_cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        None
     }
 
     /// Keyboard focus entered or left this widget's subtree.
@@ -2117,6 +2148,56 @@ impl WidgetPod {
         }
     }
 
+    /// The cursor the widgets along `path` choose for `point`, a window
+    /// position. A widget nearer the end of the path overrides those before
+    /// it, and a floating surface discards what the widgets before it chose.
+    pub(crate) fn cursor_for_path(&self, path: &[WidgetId], point: Point) -> Option<CursorIcon> {
+        self.path_cursor(path, point)
+            .and_then(|chosen| chosen.cursor)
+    }
+
+    fn path_cursor(&self, path: &[WidgetId], point: Point) -> Option<PathCursor> {
+        let (&current, rest) = path.split_first()?;
+        if current != self.id {
+            return None;
+        }
+
+        let local = self
+            .layout_state
+            .presentation_transform
+            .inverse()
+            .unwrap_or(Transform::IDENTITY)
+            .transform_point(point);
+        let bounds = self.layout_state.arranged_bounds;
+        if let Some(taken) = self.widget.capture_cursor_at(bounds, local) {
+            return Some(PathCursor {
+                cursor: Some(taken),
+                settled: true,
+            });
+        }
+        let own = self.widget.cursor_at(bounds, local);
+        let floating = self.widget.stack_surface_options().is_some();
+        let mut visitor = CursorPathVisitor {
+            path: rest,
+            point,
+            found: None,
+        };
+        if !rest.is_empty() {
+            self.widget.visit_children(&mut visitor);
+        }
+        Some(match visitor.found {
+            Some(below) if below.settled => below,
+            Some(below) => PathCursor {
+                cursor: below.cursor.or(own),
+                settled: floating,
+            },
+            None => PathCursor {
+                cursor: own,
+                settled: floating,
+            },
+        })
+    }
+
     fn find_mut<R, F>(&mut self, target: WidgetId, f: &mut F) -> Option<R>
     where
         F: FnMut(&mut WidgetPod) -> R,
@@ -2317,6 +2398,31 @@ where
     fn visit(&mut self, child: &mut WidgetPod) {
         if self.result.is_none() {
             *self.result = child.find_mut(self.target, self.callback);
+        }
+    }
+}
+
+/// The cursor the widgets along the rest of a path choose.
+#[derive(Debug, Clone, Copy)]
+struct PathCursor {
+    cursor: Option<CursorIcon>,
+    /// Whether the widgets further up the path have no say: the choice was
+    /// taken ahead of the descendants, or the path went through a floating
+    /// surface, which takes no cursor from the widgets above it.
+    settled: bool,
+}
+
+/// Follows a path of widget ids one step down.
+struct CursorPathVisitor<'a> {
+    path: &'a [WidgetId],
+    point: Point,
+    found: Option<PathCursor>,
+}
+
+impl WidgetPodVisitor for CursorPathVisitor<'_> {
+    fn visit(&mut self, child: &WidgetPod) {
+        if self.found.is_none() && self.path.first().copied() == Some(child.id) {
+            self.found = child.path_cursor(self.path, self.point);
         }
     }
 }
