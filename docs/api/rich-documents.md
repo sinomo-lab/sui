@@ -55,9 +55,9 @@ normal append-only updates.
 
 The built-in parser preserves paragraphs, headings, block quotes, ordered and
 unordered lists with their nesting, task-list state, tables, fenced code
-blocks, thematic breaks, links, inline code, emphasis, strong text, strike
-metadata, and images. Source ranges are UTF-8 byte ranges into the Markdown
-string.
+blocks, thematic breaks, links, inline code, emphasis, strong text,
+strikethrough, and images. Source ranges are UTF-8 byte ranges into the
+Markdown string. Struck text is drawn with a line through it.
 
 A list and the lists nested in its items are one block. Each `RichListItem`
 carries its `depth` and, in an ordered list, its `number`. A block that

@@ -77,6 +77,8 @@ Versioning, with the usual expectation that the API may change during the
   struct literal needs to set.
 - A list interrupted by another block, such as code inside an item, continues
   after it as a new list block that keeps the numbering.
+- Struck text (`~~like this~~`) is drawn with a line through it. Before, the
+  style was parsed and then not shown.
 - Markdown tables are parsed into `RichDocumentBlockKind::Table`, a new
   variant that exhaustive matches on the block kind need to handle. The view
   sets a table as a grid of fixed-width text with a bold header row, and

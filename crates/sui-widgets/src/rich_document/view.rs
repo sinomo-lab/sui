@@ -29,7 +29,7 @@ use super::{
     RichTableAlignment, RichTableCell,
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
-use crate::frame::{draw_control_shape, snap_to_pixels, stroke_border};
+use crate::frame::{draw_control_shape, snap_to_pixels, snap_width_to_pixels, stroke_border};
 use crate::{DefaultTheme, TextCommand, ThemeTextToken};
 
 const BLOCK_GAP: f32 = 8.0;
@@ -1638,6 +1638,25 @@ impl Widget for DefaultBlockView {
             }
         }
         ctx.draw_persistent_text_layout(origin, layout);
+        for range in struck_ranges(&block.kind) {
+            // A line through the middle of each piece of struck text.
+            for piece in layout.selection_rects(range) {
+                let piece = piece.translate(origin.to_vector());
+                let thickness = snap_width_to_pixels(ctx, (piece.height() / 18.0).max(1.0));
+                ctx.fill_rect(
+                    snap_to_pixels(
+                        ctx,
+                        Rect::new(
+                            piece.x(),
+                            piece.y() + piece.height() * 0.56 - thickness * 0.5,
+                            piece.width(),
+                            thickness,
+                        ),
+                    ),
+                    self.theme.palette.text,
+                );
+            }
+        }
         if matches!(block.kind, RichDocumentBlockKind::Table(_))
             && let Some(header) = layout.lines().first()
             && layout.lines().len() > 1
@@ -2205,7 +2224,37 @@ fn syntax_color(theme: DefaultTheme, kind: RichSyntaxTokenKind) -> sui_core::Col
     }
 }
 
+/// The parts of a block's text that are struck through.
+fn struck_ranges(kind: &RichDocumentBlockKind) -> Vec<Range<usize>> {
+    span_ranges(kind)
+        .into_iter()
+        .filter(|(span, range)| span.style.strikethrough && !range.is_empty())
+        .map(|(_, range)| range)
+        .collect()
+}
+
 fn inline_targets(kind: &RichDocumentBlockKind) -> Vec<InlineTarget> {
+    let mut targets = Vec::new();
+    for (span, range) in span_ranges(kind) {
+        match &span.kind {
+            RichInlineKind::Link(link) => targets.push(InlineTarget::Link {
+                range,
+                destination: link.destination.clone(),
+                label: span.text.clone(),
+            }),
+            RichInlineKind::Image(image) => targets.push(InlineTarget::Image {
+                range,
+                image: image.clone(),
+            }),
+            RichInlineKind::Text | RichInlineKind::Code => {}
+        }
+    }
+    targets
+}
+
+/// Every inline span of a block with the part of the block's laid-out text
+/// that it is.
+fn span_ranges(kind: &RichDocumentBlockKind) -> Vec<(&RichDocumentSpan, Range<usize>)> {
     let spans = match kind {
         RichDocumentBlockKind::Paragraph { spans }
         | RichDocumentBlockKind::Heading { spans, .. }
@@ -2252,27 +2301,15 @@ fn inline_targets(kind: &RichDocumentBlockKind) -> Vec<InlineTarget> {
         _ => Vec::new(),
     };
     let mut offset = 0;
-    let mut targets = Vec::new();
+    let mut ranges = Vec::with_capacity(spans.len());
     for (span, explicit_offset) in spans {
         if explicit_offset > 0 {
             offset = explicit_offset;
         }
-        let range = offset..offset + span.text.len();
-        match &span.kind {
-            RichInlineKind::Link(link) => targets.push(InlineTarget::Link {
-                range,
-                destination: link.destination.clone(),
-                label: span.text.clone(),
-            }),
-            RichInlineKind::Image(image) => targets.push(InlineTarget::Image {
-                range,
-                image: image.clone(),
-            }),
-            RichInlineKind::Text | RichInlineKind::Code => {}
-        }
+        ranges.push((span, offset..offset + span.text.len()));
         offset += span.text.len();
     }
-    targets
+    ranges
 }
 
 fn selection_range_for(
@@ -2356,7 +2393,7 @@ mod tests {
         RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
         RichDocumentViewState, TEXT_INSET, block_document, code_header_action_text_style,
         code_header_language_text_style, heading_text_style, inline_targets, list_marker_texts,
-        syntax_color, text_cells,
+        struck_ranges, syntax_color, text_cells,
     };
     use crate::BasicSyntaxHighlighter;
     use crate::RichSyntaxTokenKind;
@@ -3401,6 +3438,62 @@ mod tests {
             code_bounds(&output).height(),
             CODE_HEADER_HEIGHT + CODE_INSET * 2.0 + line_height * 2.0,
         );
+    }
+
+    #[test]
+    fn struck_text_is_drawn_with_a_line_through_it() {
+        let kind = RichDocumentModel::from_markdown("keep ~~gone~~ stay")
+            .blocks()
+            .remove(0)
+            .kind;
+        let text = block_document(
+            &kind,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+            0.0,
+        )
+        .plain_text();
+        let ranges = struck_ranges(&kind);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&text[ranges[0].clone()], "gone");
+
+        let lines = |markdown: &str| {
+            let (mut runtime, window_id) = runtime(SizedBox::new().width(320.0).child(
+                RichDocumentView::new(RichDocumentModel::from_markdown(markdown)),
+            ));
+            runtime.render(window_id).unwrap();
+            let output = runtime.render(window_id).unwrap();
+            let paragraph = output
+                .semantics
+                .iter()
+                .find(|node| node.role == SemanticsRole::Paragraph)
+                .expect("paragraph semantics")
+                .bounds;
+            let ink = DefaultTheme::default().palette.text;
+            let mut lines = Vec::new();
+            output.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::FillRect {
+                    rect,
+                    brush: Brush::Solid(fill),
+                } = command
+                    && *fill == ink
+                    && rect.height() <= 2.0
+                {
+                    lines.push(*rect);
+                }
+            });
+            (paragraph, lines)
+        };
+        let (paragraph, struck) = lines("keep ~~gone~~ stay");
+        assert_eq!(struck.len(), 1, "one line through the struck word");
+        let line = struck[0];
+        assert!(
+            line.x() > paragraph.x() + 10.0 && line.max_x() < paragraph.max_x(),
+            "the line covers the struck word, not the words around it: {line:?}"
+        );
+        assert!(line.y() > paragraph.y() && line.max_y() < paragraph.max_y());
+        assert!(lines("keep gone stay").1.is_empty());
     }
 
     struct ExtensionProbe {
