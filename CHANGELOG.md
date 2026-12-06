@@ -51,6 +51,10 @@ Versioning, with the usual expectation that the API may change during the
   button keeps its focus and its hover and press state, and `icon_when` reads
   it each time the button is drawn. An action can now confirm itself by
   turning its icon into a check mark.
+- `ListView::appearance(ListAppearance::Plain)` draws a list without a surface
+  of its own: no border or fill, rows flush with the list's edges unless it is
+  given padding, and a rounded fill on the selected or hovered row in place of
+  the edge-to-edge fill and accent bar.
 
 ### Rich documents
 

@@ -89,10 +89,11 @@ pub use controls::{
 };
 pub use data::{
     Breadcrumb, BreadcrumbItem, LayerList, LayerListItem, LayerListReorderChange,
-    LeadingLabelCellPaint, ListItem, ListView, Table, TableColumn, TableColumnAlignment, TableRow,
-    TextBlockPaint, TextCellPaint, TreeItem, TreeView, VirtualTable, VirtualTableColumn,
-    VirtualTableRowActivationKind, VirtualTableRowContext, VirtualTableSortDirection,
-    VirtualTableState, paint_leading_label_cell, paint_text_block, paint_text_cell,
+    LeadingLabelCellPaint, ListAppearance, ListItem, ListView, Table, TableColumn,
+    TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
+    VirtualTable, VirtualTableColumn, VirtualTableRowActivationKind, VirtualTableRowContext,
+    VirtualTableSortDirection, VirtualTableState, paint_leading_label_cell, paint_text_block,
+    paint_text_cell,
 };
 pub use docking::{
     DOCK_PANEL_DRAG_KIND, DockCloseAction, DockFloatingGroup, DockLayoutError, DockNode,

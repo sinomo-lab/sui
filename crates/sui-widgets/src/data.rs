@@ -167,11 +167,25 @@ impl ListItem {
     }
 }
 
+/// How a list sets itself off from what is around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListAppearance {
+    /// A bordered surface of its own. A selected or hovered row is filled
+    /// from edge to edge, and the selected one carries an accent bar.
+    #[default]
+    Framed,
+    /// No surface: the rows sit on whatever is behind the list, flush with
+    /// its edges unless it is given padding, and a selected or hovered row
+    /// is a rounded fill.
+    Plain,
+}
+
 pub struct ListView {
     theme: Box<DefaultTheme>,
     theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
     enabled: Binding<bool>,
     name: String,
+    appearance: ListAppearance,
     items: Vec<ListItem>,
     selected: Option<usize>,
     selected_reader: Option<Box<dyn Fn() -> Option<usize>>>,
@@ -198,6 +212,7 @@ impl ListView {
             theme_reader: None,
             enabled: Binding::new(true),
             name: name.into(),
+            appearance: ListAppearance::Framed,
             items: Vec::new(),
             selected: None,
             selected_reader: None,
@@ -316,6 +331,12 @@ impl ListView {
         self
     }
 
+    /// Choose whether the list is a bordered surface or plain rows.
+    pub fn appearance(mut self, appearance: ListAppearance) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
     pub fn on_change<F>(mut self, on_change: F) -> Self
     where
         F: FnMut(usize, String) + 'static,
@@ -381,8 +402,10 @@ impl ListView {
     }
 
     fn resolved_padding(&self) -> Insets {
-        self.padding
-            .unwrap_or(self.resolved_theme().metrics.data_viewport_padding)
+        self.padding.unwrap_or(match self.appearance {
+            ListAppearance::Framed => self.resolved_theme().metrics.data_viewport_padding,
+            ListAppearance::Plain => Insets::all(0.0),
+        })
     }
 
     fn measured_content_height(&self) -> f32 {
@@ -813,7 +836,9 @@ impl Widget for ListView {
         let label_style = theme.body_text_style();
         let detail_style = caption_style(&theme);
 
-        draw_surface(ctx, ctx.bounds(), &theme, self.focus_animation.get(ctx));
+        if self.appearance == ListAppearance::Framed {
+            draw_surface(ctx, ctx.bounds(), &theme, self.focus_animation.get(ctx));
+        }
         ctx.push_clip_rect(viewport);
 
         for index in 0..self.items.len() {
@@ -829,15 +854,28 @@ impl Widget for ListView {
             let hover_amount = self.hover_motion.amount_for(&index, ctx);
             let press_amount = self.press_motion.amount_for(&index, ctx);
 
-            paint_data_row_state(
-                ctx,
-                row,
-                viewport,
-                &theme,
-                selected,
-                hover_amount,
-                press_amount,
-            );
+            match self.appearance {
+                ListAppearance::Framed => paint_data_row_state(
+                    ctx,
+                    row,
+                    viewport,
+                    &theme,
+                    selected,
+                    hover_amount,
+                    press_amount,
+                ),
+                ListAppearance::Plain => {
+                    if selected
+                        || hover_amount > AnimatedScalar::EPSILON
+                        || press_amount > AnimatedScalar::EPSILON
+                    {
+                        ctx.fill(
+                            Path::rounded_rect(row, theme.radius.md),
+                            data_row_state_fill(&theme, selected, hover_amount, press_amount),
+                        );
+                    }
+                }
+            }
 
             let Some(item) = self.items.get(index) else {
                 continue;
@@ -8627,6 +8665,56 @@ mod tests {
 
         assert_eq!(changes.borrow().as_slice(), &[(1, "Second".to_string())]);
         assert_eq!(*requests.borrow(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn plain_list_view_has_no_surface_and_fills_its_bounds_with_rows() -> Result<()> {
+        use super::ListAppearance;
+
+        let list = |appearance: ListAppearance| {
+            SizedBox::new().width(260.0).height(132.0).child(
+                ListView::new("Layers")
+                    .items([ListItem::new("Paint"), ListItem::new("Paper")])
+                    .selected(0)
+                    .appearance(appearance),
+            )
+        };
+        let (mut framed, framed_id) = build_runtime(list(ListAppearance::Framed));
+        let (mut plain, plain_id) = build_runtime(list(ListAppearance::Plain));
+        let framed = framed.render(framed_id)?;
+        let plain = plain.render(plain_id)?;
+        let bounds = |output: &RenderOutput, role: SemanticsRole| {
+            output
+                .semantics
+                .iter()
+                .find(|node| node.role == role)
+                .expect("list semantics present")
+                .bounds
+        };
+        let strokes = |output: &RenderOutput| {
+            let mut count = 0;
+            output.frame.scene.visit_commands(&mut |command| {
+                if matches!(command, SceneCommand::StrokePath { .. }) {
+                    count += 1;
+                }
+            });
+            count
+        };
+
+        let framed_list = bounds(&framed, SemanticsRole::List);
+        let framed_row = bounds(&framed, SemanticsRole::ListItem);
+        assert!(
+            framed_row.x() > framed_list.x(),
+            "a framed list keeps its rows inside its border"
+        );
+        assert!(strokes(&framed) > 0, "a framed list draws its border");
+
+        let plain_list = bounds(&plain, SemanticsRole::List);
+        let plain_row = bounds(&plain, SemanticsRole::ListItem);
+        assert_eq!(plain_row.x(), plain_list.x());
+        assert_eq!(plain_row.width(), plain_list.width());
+        assert_eq!(strokes(&plain), 0, "a plain list draws no border");
         Ok(())
     }
 
