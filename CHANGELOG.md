@@ -55,6 +55,9 @@ Versioning, with the usual expectation that the API may change during the
   of its own: no border or fill, rows flush with the list's edges unless it is
   given padding, and a rounded fill on the selected or hovered row in place of
   the edge-to-edge fill and accent bar.
+- `Spinner` turns: the bright end of its ring moves round one dot at a time,
+  once a second. It stands still when the motion preference rules movement
+  out.
 
 ### Rich documents
 

@@ -17,6 +17,7 @@ use crate::paint_theme_glow;
 use crate::text_align::paint_text;
 use crate::text_align::paint_text_line;
 use sui_core::Color;
+use sui_core::Event;
 use sui_core::Path;
 use sui_core::PathBuilder;
 use sui_core::Point;
@@ -25,10 +26,13 @@ use sui_core::SemanticsNode;
 use sui_core::SemanticsRole;
 use sui_core::SemanticsValue;
 use sui_core::Size;
+use sui_core::TimerToken;
 use sui_core::Vector;
+use sui_core::WakeEvent;
 use sui_layout::Constraints;
 use sui_layout::Padding as Insets;
 use sui_reactive::Observable;
+use sui_runtime::EventCtx;
 use sui_runtime::MeasureCtx;
 use sui_runtime::PaintCtx;
 use sui_runtime::SemanticsCtx;
@@ -767,6 +771,14 @@ impl Widget for ProgressBar {
     }
 }
 
+/// The dots of a spinner's ring, and so the steps of one turn.
+const SPINNER_DOTS: usize = 10;
+/// How long the ring's bright end rests on one dot, for one turn a second.
+const SPINNER_STEP_SECONDS: f64 = 1.0 / SPINNER_DOTS as f64;
+
+/// A ring of dots whose bright end travels round it while something is
+/// busy. The ring turns one dot at a time on a timer. It stands still when
+/// the motion preference rules movement out.
 #[doc(alias = "BusyIndicator")]
 pub struct Spinner {
     pub(super) theme: Box<DefaultTheme>,
@@ -774,6 +786,11 @@ pub struct Spinner {
     pub(super) name: String,
     pub(super) size: f32,
     pub(super) label: Option<String>,
+    /// The dot the ring's bright end is on.
+    pub(super) step: usize,
+    timer: Option<TimerToken>,
+    /// Whether a frame was asked for to start `timer` on.
+    arming: bool,
 }
 
 impl Spinner {
@@ -784,7 +801,17 @@ impl Spinner {
             name: name.into(),
             size: 20.0,
             label: None,
+            step: 0,
+            timer: None,
+            arming: false,
         }
+    }
+
+    /// How bright the dot at `index` is: brightest where the ring's bright
+    /// end rests, fading back round the ring from there.
+    pub(super) fn dot_alpha(&self, index: usize) -> f32 {
+        let behind = (self.step + SPINNER_DOTS - index % SPINNER_DOTS) % SPINNER_DOTS;
+        0.94 - (behind as f32 / SPINNER_DOTS as f32) * 0.72
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
@@ -829,7 +856,32 @@ impl Spinner {
 }
 
 impl Widget for Spinner {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        match event {
+            Event::Wake(WakeEvent::AnimationFrame { .. }) if self.arming => {
+                self.arming = false;
+                if self.timer.is_none() {
+                    self.timer = Some(ctx.schedule_timer_after(SPINNER_STEP_SECONDS));
+                }
+            }
+            Event::Wake(WakeEvent::Timer { token, .. }) if self.timer == Some(*token) => {
+                self.timer = None;
+                if sui_runtime::motion_policy().allows_movement() {
+                    self.step = (self.step + 1) % SPINNER_DOTS;
+                    ctx.request_paint();
+                    self.timer = Some(ctx.schedule_timer_after(SPINNER_STEP_SECONDS));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if self.timer.is_none() && !self.arming && sui_runtime::motion_policy().allows_movement() {
+            // A timer starts from an event, so ask for one frame to start on.
+            self.arming = true;
+            ctx.request_animation_frame();
+        }
         let theme = self.resolved_theme();
         let text_style = text_token_style(&theme, theme.text.sm, theme.palette.text);
         let label_measurement = self
@@ -858,9 +910,9 @@ impl Widget for Spinner {
         let center = rect_center(indicator);
         let radius = indicator.width().min(indicator.height()) * 0.4;
         let dot_radius = (indicator.width() * 0.09).max(1.5);
-        for index in 0..10 {
-            let angle = (index as f32 / 10.0) * std::f32::consts::TAU;
-            let alpha = 0.22 + ((index as f32) / 10.0) * 0.72;
+        for index in 0..SPINNER_DOTS {
+            let angle = (index as f32 / SPINNER_DOTS as f32) * std::f32::consts::TAU;
+            let alpha = self.dot_alpha(index);
             let color = Color::rgba(
                 palette.accent.red,
                 palette.accent.green,

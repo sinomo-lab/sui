@@ -10082,3 +10082,78 @@ fn popover_open_when_reveals_content_on_a_scoped_relayout() {
         &runtime.render(window_id).unwrap()
     ));
 }
+
+#[test]
+fn spinner_ring_fades_back_from_the_dot_its_step_is_on() {
+    let mut spinner = Spinner::new("Background work");
+    let brightest = |spinner: &Spinner| {
+        (0..10)
+            .max_by(|left, right| {
+                spinner
+                    .dot_alpha(*left)
+                    .total_cmp(&spinner.dot_alpha(*right))
+            })
+            .unwrap()
+    };
+    assert_eq!(brightest(&spinner), 0);
+    spinner.step = 3;
+    assert_eq!(brightest(&spinner), 3);
+    assert!(
+        spinner.dot_alpha(2) > spinner.dot_alpha(1) && spinner.dot_alpha(4) < spinner.dot_alpha(1),
+        "dots behind the bright end fade, and the one ahead of it is the dimmest"
+    );
+}
+
+#[test]
+fn spinner_turns_on_a_timer_while_it_is_shown() {
+    let (mut runtime, window_id) = build_runtime(Spinner::new("Background work"));
+    let dots = |runtime: &mut Runtime| {
+        let output = runtime.render(window_id).unwrap();
+        let mut alphas = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillPath {
+                brush: Brush::Solid(color),
+                ..
+            } = command
+            {
+                alphas.push(color.alpha);
+            }
+        });
+        alphas
+    };
+    let first = dots(&mut runtime);
+    // One frame starts the timer, and the timer moves the ring on a dot.
+    runtime.tick(0.02);
+    handle_ready_events(&mut runtime).unwrap();
+    runtime.tick(0.15);
+    handle_ready_events(&mut runtime).unwrap();
+    let second = dots(&mut runtime);
+    assert_eq!(first.len(), second.len());
+    assert_ne!(first, second, "the bright end moved round the ring");
+
+    // With movement ruled out the ring stands still.
+    sui_runtime::set_app_motion_preference(Some(sui_core::MotionPreference::Reduced));
+    let (mut still, still_id) = build_runtime(Spinner::new("Background work"));
+    let rest = |runtime: &mut Runtime| {
+        let output = runtime.render(still_id).unwrap();
+        let mut alphas = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillPath {
+                brush: Brush::Solid(color),
+                ..
+            } = command
+            {
+                alphas.push(color.alpha);
+            }
+        });
+        alphas
+    };
+    let before = rest(&mut still);
+    still.tick(0.02);
+    handle_ready_events(&mut still).unwrap();
+    still.tick(0.15);
+    handle_ready_events(&mut still).unwrap();
+    let after = rest(&mut still);
+    sui_runtime::reset_motion_settings();
+    assert_eq!(before, after);
+}
