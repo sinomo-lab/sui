@@ -118,6 +118,48 @@ pub struct RichListItem {
     pub source_range: Range<usize>,
     pub spans: Vec<RichDocumentSpan>,
     pub checked: Option<bool>,
+    /// How deep the item is nested: 0 for an item of the list itself, 1 for
+    /// an item of a list inside one of its items, and so on.
+    pub depth: usize,
+    /// The item's number in an ordered list. `None` in a bulleted list and
+    /// for a task item, which shows its checkbox instead.
+    pub number: Option<u64>,
+}
+
+/// How a table column sets its cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RichTableAlignment {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichTableCell {
+    pub spans: Vec<RichDocumentSpan>,
+}
+
+impl RichTableCell {
+    pub fn plain_text(&self) -> String {
+        spans_plain_text(&self.spans)
+    }
+}
+
+/// A Markdown table: one header row, and the rows under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichTable {
+    /// One entry per column.
+    pub alignments: Vec<RichTableAlignment>,
+    pub header: Vec<RichTableCell>,
+    pub rows: Vec<Vec<RichTableCell>>,
+}
+
+impl RichTable {
+    /// The header row followed by the body rows.
+    pub fn all_rows(&self) -> impl Iterator<Item = &[RichTableCell]> {
+        std::iter::once(self.header.as_slice()).chain(self.rows.iter().map(Vec::as_slice))
+    }
 }
 
 impl RichListItem {
@@ -209,6 +251,7 @@ pub enum RichDocumentBlockKind {
         language: Option<String>,
         code: String,
     },
+    Table(RichTable),
     ThematicBreak,
     Attachment(RichAttachment),
     Extension(RichExtensionBlock),
@@ -222,6 +265,7 @@ impl RichDocumentBlockKind {
             Self::BlockQuote { .. } => "block-quote".to_string(),
             Self::List { .. } => "list".to_string(),
             Self::CodeBlock { .. } => "code-block".to_string(),
+            Self::Table(_) => "table".to_string(),
             Self::ThematicBreak => "thematic-break".to_string(),
             Self::Attachment(_) => "attachment".to_string(),
             Self::Extension(extension) => format!("extension:{}", extension.renderer),
@@ -238,19 +282,32 @@ impl RichDocumentBlockKind {
                 items
                     .iter()
                     .map(|item| {
-                        let marker = if start.is_some() {
+                        let marker = if let Some(number) = item.number {
+                            format!("{number}. ")
+                        } else if start.is_some() && item.depth == 0 {
+                            // A list built by hand numbers its items in order.
                             let marker = format!("{next}. ");
                             next = next.saturating_add(1);
                             marker
                         } else {
                             "- ".to_string()
                         };
-                        format!("{marker}{}", item.plain_text())
+                        format!("{}{marker}{}", "  ".repeat(item.depth), item.plain_text())
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
             }
             Self::CodeBlock { code, .. } => code.clone(),
+            Self::Table(table) => table
+                .all_rows()
+                .map(|row| {
+                    row.iter()
+                        .map(RichTableCell::plain_text)
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             Self::ThematicBreak => String::new(),
             Self::Attachment(attachment) => attachment.name.clone(),
             Self::Extension(extension) => {
@@ -728,6 +785,7 @@ fn block_discriminant(kind: &RichDocumentBlockKind) -> &'static str {
         RichDocumentBlockKind::BlockQuote { .. } => "quote",
         RichDocumentBlockKind::List { .. } => "list",
         RichDocumentBlockKind::CodeBlock { .. } => "code",
+        RichDocumentBlockKind::Table(_) => "table",
         RichDocumentBlockKind::ThematicBreak => "rule",
         RichDocumentBlockKind::Attachment(_) => "attachment",
         RichDocumentBlockKind::Extension(_) => "extension",
@@ -769,6 +827,16 @@ enum ParseBlock {
         items: Vec<RichListItem>,
         current_item: Option<RichListItem>,
     },
+    Table {
+        start: usize,
+        end: usize,
+        alignments: Vec<RichTableAlignment>,
+        header: Vec<RichTableCell>,
+        rows: Vec<Vec<RichTableCell>>,
+        in_header: bool,
+        current_row: Vec<RichTableCell>,
+        current_cell: Option<Vec<RichDocumentSpan>>,
+    },
 }
 
 #[derive(Clone)]
@@ -788,6 +856,9 @@ fn parse_markdown_blocks(markdown: &str, base: usize) -> Vec<ParsedBlock> {
     let mut current: Option<ParseBlock> = None;
     let mut inline = InlineContext::default();
     let mut quote_label: Option<String> = None;
+    // The lists open around the current item, outermost first. Each holds
+    // the number its next item takes, or `None` for a bulleted list.
+    let mut list_stack: Vec<Option<u64>> = Vec::new();
 
     for (event, local_range) in Parser::new_ext(markdown, options).into_offset_iter() {
         let range = base + local_range.start..base + local_range.end;
@@ -856,7 +927,11 @@ fn parse_markdown_blocks(markdown: &str, base: usize) -> Vec<ParsedBlock> {
                 finish_block(&mut current, &mut blocks);
             }
             MarkdownEvent::Start(Tag::List(start)) => {
-                if !matches!(current, Some(ParseBlock::List { .. })) {
+                if matches!(current, Some(ParseBlock::List { .. })) {
+                    // A list inside an item: its items join this block, one
+                    // level deeper, after the item they belong to.
+                    finish_list_item(&mut current, range.start);
+                } else {
                     finish_block(&mut current, &mut blocks);
                     current = Some(ParseBlock::List {
                         start: range.start,
@@ -866,19 +941,45 @@ fn parse_markdown_blocks(markdown: &str, base: usize) -> Vec<ParsedBlock> {
                         current_item: None,
                     });
                 }
+                list_stack.push(start);
             }
             MarkdownEvent::End(TagEnd::List(_)) => {
                 finish_list_item(&mut current, range.end);
                 extend_end(&mut current, range.end);
-                finish_block(&mut current, &mut blocks);
+                list_stack.pop();
+                if list_stack.is_empty() {
+                    finish_block(&mut current, &mut blocks);
+                }
             }
             MarkdownEvent::Start(Tag::Item) => {
                 finish_list_item(&mut current, range.start);
+                if !matches!(current, Some(ParseBlock::List { .. })) && !list_stack.is_empty() {
+                    // Another block, such as code, came between the items.
+                    // The list picks up after it, at the number it reached.
+                    finish_block(&mut current, &mut blocks);
+                    current = Some(ParseBlock::List {
+                        start: range.start,
+                        end: range.end,
+                        ordered_start: list_stack.last().copied().flatten(),
+                        items: Vec::new(),
+                        current_item: None,
+                    });
+                }
                 if let Some(ParseBlock::List { current_item, .. }) = &mut current {
+                    let depth = list_stack.len().saturating_sub(1);
+                    let number = list_stack.last_mut().and_then(|next| {
+                        let number = *next;
+                        if let Some(next) = next {
+                            *next = next.saturating_add(1);
+                        }
+                        number
+                    });
                     *current_item = Some(RichListItem {
                         source_range: range.clone(),
                         spans: Vec::new(),
                         checked: None,
+                        depth,
+                        number,
                     });
                 }
             }
@@ -951,6 +1052,85 @@ fn parse_markdown_blocks(markdown: &str, base: usize) -> Vec<ParsedBlock> {
                 }) = &mut current
                 {
                     item.checked = Some(checked);
+                    // A task shows its checkbox, so it hands its number back.
+                    if item.number.take().is_some()
+                        && let Some(Some(next)) = list_stack.last_mut()
+                    {
+                        *next = next.saturating_sub(1);
+                    }
+                }
+            }
+            MarkdownEvent::Start(Tag::Table(alignments)) => {
+                finish_block(&mut current, &mut blocks);
+                current = Some(ParseBlock::Table {
+                    start: range.start,
+                    end: range.end,
+                    alignments: alignments
+                        .into_iter()
+                        .map(|alignment| match alignment {
+                            pulldown_cmark::Alignment::Center => RichTableAlignment::Center,
+                            pulldown_cmark::Alignment::Right => RichTableAlignment::End,
+                            pulldown_cmark::Alignment::None | pulldown_cmark::Alignment::Left => {
+                                RichTableAlignment::Start
+                            }
+                        })
+                        .collect(),
+                    header: Vec::new(),
+                    rows: Vec::new(),
+                    in_header: false,
+                    current_row: Vec::new(),
+                    current_cell: None,
+                });
+            }
+            MarkdownEvent::End(TagEnd::Table) => {
+                extend_end(&mut current, range.end);
+                finish_block(&mut current, &mut blocks);
+            }
+            MarkdownEvent::Start(Tag::TableHead) => {
+                if let Some(ParseBlock::Table { in_header, .. }) = &mut current {
+                    *in_header = true;
+                }
+            }
+            MarkdownEvent::End(TagEnd::TableHead) => {
+                if let Some(ParseBlock::Table {
+                    in_header,
+                    header,
+                    current_row,
+                    ..
+                }) = &mut current
+                {
+                    *in_header = false;
+                    *header = std::mem::take(current_row);
+                }
+            }
+            MarkdownEvent::Start(Tag::TableRow) => {
+                if let Some(ParseBlock::Table { current_row, .. }) = &mut current {
+                    current_row.clear();
+                }
+            }
+            MarkdownEvent::End(TagEnd::TableRow) => {
+                if let Some(ParseBlock::Table {
+                    rows, current_row, ..
+                }) = &mut current
+                {
+                    rows.push(std::mem::take(current_row));
+                }
+            }
+            MarkdownEvent::Start(Tag::TableCell) => {
+                if let Some(ParseBlock::Table { current_cell, .. }) = &mut current {
+                    *current_cell = Some(Vec::new());
+                }
+            }
+            MarkdownEvent::End(TagEnd::TableCell) => {
+                if let Some(ParseBlock::Table {
+                    current_row,
+                    current_cell,
+                    ..
+                }) = &mut current
+                {
+                    current_row.push(RichTableCell {
+                        spans: current_cell.take().unwrap_or_default(),
+                    });
                 }
             }
             MarkdownEvent::Rule => {
@@ -1039,11 +1219,21 @@ fn push_span(
                     source_range: source_range.clone(),
                     spans: Vec::new(),
                     checked: None,
+                    depth: 0,
+                    number: None,
                 });
             }
             if let Some(item) = current_item {
                 item.source_range.end = item.source_range.end.max(source_range.end);
                 item.spans.push(span);
+            }
+            *end = (*end).max(source_range.end);
+        }
+        Some(ParseBlock::Table {
+            current_cell, end, ..
+        }) => {
+            if let Some(cell) = current_cell {
+                cell.push(span);
             }
             *end = (*end).max(source_range.end);
         }
@@ -1068,7 +1258,8 @@ fn extend_end(current: &mut Option<ParseBlock>, end: usize) {
     match current {
         Some(ParseBlock::Text { end: current, .. })
         | Some(ParseBlock::Code { end: current, .. })
-        | Some(ParseBlock::List { end: current, .. }) => *current = (*current).max(end),
+        | Some(ParseBlock::List { end: current, .. })
+        | Some(ParseBlock::Table { end: current, .. }) => *current = (*current).max(end),
         None => {}
     }
 }
@@ -1116,6 +1307,9 @@ fn finish_block(current: &mut Option<ParseBlock>, blocks: &mut Vec<ParsedBlock>)
             if let Some(item) = current_item {
                 items.push(item);
             }
+            if items.is_empty() {
+                return;
+            }
             ParsedBlock {
                 source_range: start..end.max(start),
                 kind: RichDocumentBlockKind::List {
@@ -1124,6 +1318,21 @@ fn finish_block(current: &mut Option<ParseBlock>, blocks: &mut Vec<ParsedBlock>)
                 },
             }
         }
+        ParseBlock::Table {
+            start,
+            end,
+            alignments,
+            header,
+            rows,
+            ..
+        } => ParsedBlock {
+            source_range: start..end.max(start),
+            kind: RichDocumentBlockKind::Table(RichTable {
+                alignments,
+                header,
+                rows,
+            }),
+        },
     };
     blocks.push(parsed);
 }
@@ -1386,6 +1595,99 @@ mod model_tests {
             RichDocumentBlockKind::CodeBlock { ref language, ref code }
                 if language.as_deref() == Some("rust") && code.contains("let n")
         ));
+    }
+
+    fn list_shape(kind: &RichDocumentBlockKind) -> Vec<(String, usize, Option<u64>)> {
+        let RichDocumentBlockKind::List { items, .. } = kind else {
+            panic!("expected a list, found {kind:?}");
+        };
+        items
+            .iter()
+            .map(|item| (item.plain_text(), item.depth, item.number))
+            .collect()
+    }
+
+    #[test]
+    fn nested_lists_keep_their_levels_numbers_and_the_items_after_them() {
+        let model = RichDocumentModel::from_markdown(
+            "1. one\n   - inner a\n   - inner b\n2. two\n   1. deep\n3. three",
+        );
+        let blocks = model.blocks();
+        assert_eq!(
+            blocks.len(),
+            1,
+            "the nested lists stay in their list's block"
+        );
+        assert_eq!(
+            list_shape(&blocks[0].kind),
+            [
+                ("one".to_string(), 0, Some(1)),
+                ("inner a".to_string(), 1, None),
+                ("inner b".to_string(), 1, None),
+                ("two".to_string(), 0, Some(2)),
+                ("deep".to_string(), 1, Some(1)),
+                ("three".to_string(), 0, Some(3)),
+            ]
+        );
+        assert_eq!(
+            blocks[0].kind.plain_text(),
+            "1. one\n  - inner a\n  - inner b\n2. two\n  1. deep\n3. three"
+        );
+    }
+
+    #[test]
+    fn a_list_picks_up_its_numbering_after_a_code_block_in_an_item() {
+        let model = RichDocumentModel::from_markdown(
+            "1. Install:\n\n   ```bash\n   cargo install tool\n   ```\n\n2. Run it",
+        );
+        let blocks = model.blocks();
+        assert_eq!(blocks.len(), 3, "list, code, list: {blocks:?}");
+        assert_eq!(
+            list_shape(&blocks[0].kind),
+            [("Install:".to_string(), 0, Some(1))]
+        );
+        assert!(matches!(
+            blocks[1].kind,
+            RichDocumentBlockKind::CodeBlock { ref code, .. } if code.contains("cargo install")
+        ));
+        assert_eq!(
+            list_shape(&blocks[2].kind),
+            [("Run it".to_string(), 0, Some(2))],
+            "the item after the code is still an item, with its number"
+        );
+    }
+
+    #[test]
+    fn tables_keep_their_cells_and_alignments() {
+        let model = RichDocumentModel::from_markdown(
+            "| Name | Qty |\n|:-----|----:|\n| Bolt | 12 |\n| **Nut** | 7 |\n\nafter",
+        );
+        let blocks = model.blocks();
+        let RichDocumentBlockKind::Table(table) = &blocks[0].kind else {
+            panic!("expected a table, found {:?}", blocks[0].kind);
+        };
+        assert_eq!(
+            table.alignments,
+            [RichTableAlignment::Start, RichTableAlignment::End]
+        );
+        let texts = |row: &[RichTableCell]| {
+            row.iter()
+                .map(RichTableCell::plain_text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&table.header), ["Name", "Qty"]);
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(texts(&table.rows[0]), ["Bolt", "12"]);
+        assert_eq!(texts(&table.rows[1]), ["Nut", "7"]);
+        assert!(
+            table.rows[1][0].spans[0].style.strong,
+            "cells keep their inline styles"
+        );
+        assert_eq!(blocks[0].kind.plain_text(), "Name\tQty\nBolt\t12\nNut\t7");
+        assert!(
+            matches!(blocks[1].kind, RichDocumentBlockKind::Paragraph { .. }),
+            "text after the table is its own block"
+        );
     }
 
     #[test]

@@ -132,7 +132,7 @@ pub use rich_document::{
     RichDocumentSnapshot, RichDocumentSpan, RichDocumentStatus, RichDocumentUpdate,
     RichDocumentView, RichDocumentViewState, RichExtensionBlock, RichInlineImage, RichInlineKind,
     RichInlineStyle, RichLink, RichListItem, RichSyntaxHighlighter, RichSyntaxSpan,
-    RichSyntaxTokenKind,
+    RichSyntaxTokenKind, RichTable, RichTableAlignment, RichTableCell,
 };
 pub use rich_text::{RichText, RichTextSourceMap, RichTextSourceSpan};
 pub use selection::{

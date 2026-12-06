@@ -55,6 +55,19 @@ Versioning, with the usual expectation that the API may change during the
 - A code block ends on its last line instead of an empty one, and has rounded
   corners with its language and copy labels on the same surface as the code.
   The copy action still copies the code as written.
+- Nested lists keep their nesting. A list and the lists inside its items are
+  one block; a nested item moves in by a column for each level and shows a
+  bullet for its level. Before, nested items were flattened into their parent
+  and the items after a nested list became plain paragraphs. `RichListItem`
+  has two new fields, `depth` and `number`, which code that builds one as a
+  struct literal needs to set.
+- A list interrupted by another block, such as code inside an item, continues
+  after it as a new list block that keeps the numbering.
+- Markdown tables are parsed into `RichDocumentBlockKind::Table`, a new
+  variant that exhaustive matches on the block kind need to handle. The view
+  sets a table as a grid of fixed-width text with a bold header row, and
+  scrolls it sideways when it is wider than the view. Before, the cells of a
+  table ran together in one paragraph.
 
 ## [0.7.1] - 2026-11-30
 

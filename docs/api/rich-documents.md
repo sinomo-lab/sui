@@ -54,9 +54,15 @@ normal append-only updates.
   application-provided blocks after the Markdown portion of the document.
 
 The built-in parser preserves paragraphs, headings, block quotes, ordered and
-unordered lists, task-list state, fenced code blocks, thematic breaks, links,
-inline code, emphasis, strong text, strike metadata, and images. Source ranges
-are UTF-8 byte ranges into the Markdown string.
+unordered lists with their nesting, task-list state, tables, fenced code
+blocks, thematic breaks, links, inline code, emphasis, strong text, strike
+metadata, and images. Source ranges are UTF-8 byte ranges into the Markdown
+string.
+
+A list and the lists nested in its items are one block. Each `RichListItem`
+carries its `depth` and, in an ordered list, its `number`. A block that
+interrupts a list, such as code inside an item, ends that list block; the
+items after it form a new one that continues the numbering.
 
 `snapshot` is a read-only diagnostic/export view. Its block vector is the
 authoritative mixed-content order; its Markdown string concatenates the
@@ -73,7 +79,9 @@ is also available from `RichDocumentViewState::selected_text`.
 
 A list draws its bullets, numbers, and checkboxes in a column beside the item
 text, so the lines an item wraps to start under its first line and the items
-of a numbered list line up. The markers are not part of the selectable text.
+of a numbered list line up. A nested item moves in by one such column for
+each level, and its bullet tells the level. The markers are not part of the
+selectable text.
 A selection that spans list items copies each item it enters at its start
 with that item's marker; a selection inside one item copies only its text.
 
@@ -101,6 +109,14 @@ Until resolution succeeds, the renderer displays the image's alt text and
 retains image semantics and activation. Attachments similarly carry portable
 metadata; `on_attachment` lets the application present, save, preview, or
 otherwise act on them.
+
+## Tables
+
+A Markdown table is one block, a `RichTable` of header cells, rows, and column
+alignments. The view sets it as a grid of fixed-width text: one line per row,
+each cell filled out to its column, the header row in bold above a rule. Rows
+are not wrapped. A table wider than the view scrolls sideways the way a code
+block does, and its text selects and copies as the grid it shows.
 
 ## Code blocks and highlighting
 

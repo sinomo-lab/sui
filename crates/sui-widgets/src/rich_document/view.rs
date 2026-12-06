@@ -25,7 +25,8 @@ use sui_text::{
 use super::{
     BasicSyntaxHighlighter, RichBlockId, RichDocumentBlock, RichDocumentBlockKind,
     RichDocumentModel, RichDocumentSpan, RichDocumentStatus, RichInlineImage, RichInlineKind,
-    RichListItem, RichSyntaxHighlighter, RichSyntaxSpan, RichSyntaxTokenKind,
+    RichListItem, RichSyntaxHighlighter, RichSyntaxSpan, RichSyntaxTokenKind, RichTable,
+    RichTableAlignment, RichTableCell,
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
 use crate::frame::{draw_control_shape, snap_to_pixels, stroke_border};
@@ -38,6 +39,8 @@ const CODE_INSET: f32 = 10.0;
 const CODE_HEADER_HEIGHT: f32 = 30.0;
 /// Space between a list item's marker and its text.
 const LIST_MARKER_GAP: f32 = 8.0;
+/// What separates the columns of a table, which is set as a grid of text.
+const TABLE_COLUMN_GAP: &str = "   ";
 const STRUCTURED_INSET: f32 = 10.0;
 const SYNTHETIC_RICH_DOCUMENT_TAG: u64 = 0x2d << 46;
 static NEXT_SYNTHETIC_ID: AtomicU64 = AtomicU64::new(1);
@@ -1062,6 +1065,8 @@ struct ListMarker {
     offset: usize,
     /// The paragraph of the list's text layout that the item starts.
     paragraph: usize,
+    /// How deep the item is nested; each level moves it in by one column.
+    depth: usize,
     width: f32,
 }
 
@@ -1150,6 +1155,8 @@ impl DefaultBlockView {
                 STRUCTURED_INSET,
             ),
             RichDocumentBlockKind::ThematicBreak => (0.0, 0.0, 0.0, 0.0),
+            // The inset holds the markers of the list's own items. A nested
+            // item moves its text in by a column more for each level.
             RichDocumentBlockKind::List { .. } => (
                 TEXT_INSET + self.list_column,
                 TEXT_INSET,
@@ -1185,6 +1192,7 @@ impl DefaultBlockView {
                     text,
                     offset,
                     paragraph,
+                    depth: item.depth,
                     width,
                 };
                 // Items are joined by one line break, and a break inside
@@ -1311,7 +1319,7 @@ impl Widget for DefaultBlockView {
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Scroll
                     && ctx.bounds().contains(pointer.position)
-                    && matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) =>
+                    && scrolls_sideways(&block.kind) =>
             {
                 let delta = pointer
                     .scroll_delta
@@ -1436,12 +1444,18 @@ impl Widget for DefaultBlockView {
                 .unwrap_or(extension.initially_expanded),
             _ => false,
         };
-        let document = block_document(&block.kind, self.theme, self.highlighter.as_ref(), expanded);
-        let text = document.plain_text();
         self.sync_list_markers(ctx, &block);
+        let document = block_document(
+            &block.kind,
+            self.theme,
+            self.highlighter.as_ref(),
+            expanded,
+            self.list_column,
+        );
+        let text = document.plain_text();
         let (left, top, right, bottom) = self.text_insets(&block.kind);
         let available_width = (constraints.max.width - left - right).max(1.0);
-        let request = if matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) {
+        let request = if scrolls_sideways(&block.kind) {
             TextLayoutRequest::new(document)
         } else {
             TextLayoutRequest::new(document).with_box_size(Size::new(available_width, 1.0))
@@ -1474,12 +1488,11 @@ impl Widget for DefaultBlockView {
             .map(|marker| (marker.offset, format!("{} ", marker.text)))
             .collect();
         shared.layout = self.layout.clone();
-        shared.max_horizontal_offset =
-            if matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. }) {
-                (measured_width - available_width).max(0.0)
-            } else {
-                0.0
-            };
+        shared.max_horizontal_offset = if scrolls_sideways(&block.kind) {
+            (measured_width - available_width).max(0.0)
+        } else {
+            0.0
+        };
         shared.horizontal_offset = shared.horizontal_offset.min(shared.max_horizontal_offset);
         size
     }
@@ -1586,7 +1599,6 @@ impl Widget for DefaultBlockView {
             // Each marker ends one gap before the text, on the first line
             // of its item.
             let style = list_marker_style(self.theme);
-            let column_end = text_bounds.x() - LIST_MARKER_GAP;
             let mut markers = self.list_markers.iter().peekable();
             let mut paragraph = None;
             for line in layout.lines() {
@@ -1600,6 +1612,8 @@ impl Widget for DefaultBlockView {
                     if marker.paragraph < line.paragraph_index {
                         continue;
                     }
+                    let column_end =
+                        text_bounds.x() + self.list_column * marker.depth as f32 - LIST_MARKER_GAP;
                     ctx.draw_text(
                         Rect::new(
                             column_end - marker.width,
@@ -1624,6 +1638,21 @@ impl Widget for DefaultBlockView {
             }
         }
         ctx.draw_persistent_text_layout(origin, layout);
+        if matches!(block.kind, RichDocumentBlockKind::Table(_))
+            && let Some(header) = layout.lines().first()
+            && layout.lines().len() > 1
+        {
+            // A rule sets the header row off from the rows under it.
+            ctx.fill_rect(
+                Rect::new(
+                    origin.x,
+                    origin.y + header.rect.max_y() - 0.5,
+                    layout.measurement().width,
+                    1.0,
+                ),
+                self.theme.surfaces.border_subtle,
+            );
+        }
         if let Some(resolver) = &self.image_resolver {
             for target in inline_targets(&block.kind) {
                 let InlineTarget::Image { range, image } = target else {
@@ -1651,6 +1680,7 @@ impl Widget for DefaultBlockView {
             RichDocumentBlockKind::BlockQuote { .. } => SemanticsRole::GenericContainer,
             RichDocumentBlockKind::List { .. } => SemanticsRole::List,
             RichDocumentBlockKind::CodeBlock { .. } => SemanticsRole::Code,
+            RichDocumentBlockKind::Table(_) => SemanticsRole::Table,
             RichDocumentBlockKind::ThematicBreak => SemanticsRole::Separator,
             RichDocumentBlockKind::Attachment(_) => SemanticsRole::Attachment,
             RichDocumentBlockKind::Extension(_) => SemanticsRole::Status,
@@ -1816,11 +1846,14 @@ fn code_header_action_text_style(theme: DefaultTheme) -> TextStyle {
     )
 }
 
+/// The text a block lays out. `list_indent` is how far each level of a
+/// nested list moves its items in.
 fn block_document(
     kind: &RichDocumentBlockKind,
     theme: DefaultTheme,
     highlighter: &dyn RichSyntaxHighlighter,
     expanded: bool,
+    list_indent: f32,
 ) -> TextDocument {
     match kind {
         RichDocumentBlockKind::Paragraph { spans } => {
@@ -1836,16 +1869,26 @@ fn block_document(
             document_from_spans(spans, style, theme)
         }
         RichDocumentBlockKind::List { items, .. } => {
-            // The markers are drawn beside this text, not in it.
-            let mut spans = Vec::new();
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    spans.push(TextSpan::new("\n", theme.body_text_style()));
+            // The markers are drawn beside this text, not in it. Each item
+            // is its own paragraphs, moved in by its level.
+            let mut paragraphs = Vec::new();
+            for item in items {
+                let mut spans = styled_spans(&item.spans, theme.body_text_style(), theme);
+                if spans.is_empty() {
+                    spans.push(TextSpan::new("", theme.body_text_style()));
                 }
-                spans.extend(styled_spans(&item.spans, theme.body_text_style(), theme));
+                let mut item_paragraphs = document_from_text_spans(spans).paragraphs;
+                for paragraph in &mut item_paragraphs {
+                    paragraph.style.indent = list_indent * item.depth as f32;
+                }
+                paragraphs.append(&mut item_paragraphs);
             }
-            document_from_text_spans(spans)
+            if paragraphs.is_empty() {
+                return document_from_text_spans(Vec::new());
+            }
+            TextDocument { paragraphs }
         }
+        RichDocumentBlockKind::Table(table) => table_document(table, theme),
         RichDocumentBlockKind::CodeBlock { language, code } => {
             // The line break that ends the last line is not a line of its own.
             let code = code.strip_suffix('\n').unwrap_or(code);
@@ -1887,22 +1930,148 @@ fn block_document(
     }
 }
 
-/// The marker of each item of a list: its number, its checkbox or a bullet.
+/// The marker of each item of a list: its checkbox, its number, or a bullet
+/// that tells its level.
 fn list_marker_texts(start: Option<u64>, items: &[RichListItem]) -> Vec<String> {
     let mut next = start.unwrap_or(1);
     items
         .iter()
-        .map(|item| match item.checked {
-            Some(true) => "☑".to_string(),
-            Some(false) => "☐".to_string(),
-            None if start.is_some() => {
+        .map(|item| match (item.checked, item.number) {
+            (Some(true), _) => "☑".to_string(),
+            (Some(false), _) => "☐".to_string(),
+            (None, Some(number)) => format!("{number}."),
+            // A list built by hand, without numbers on its items, numbers
+            // them in order.
+            (None, None) if start.is_some() && item.depth == 0 => {
                 let marker = format!("{next}.");
                 next = next.saturating_add(1);
                 marker
             }
-            None => "•".to_string(),
+            (None, None) => match item.depth {
+                0 => "•",
+                1 => "◦",
+                _ => "▪",
+            }
+            .to_string(),
         })
         .collect()
+}
+
+/// Whether a block's text keeps its lines whole and scrolls sideways when
+/// they are wider than the block.
+fn scrolls_sideways(kind: &RichDocumentBlockKind) -> bool {
+    matches!(
+        kind,
+        RichDocumentBlockKind::CodeBlock { .. } | RichDocumentBlockKind::Table(_)
+    )
+}
+
+/// How many cells of a fixed-width grid `text` takes: two for a wide East
+/// Asian character or an emoji, one for anything else that is drawn.
+fn text_cells(text: &str) -> usize {
+    text.chars()
+        .map(|character| match character as u32 {
+            0x0300..=0x036F | 0x200B..=0x200D | 0xFE00..=0xFE0F => 0,
+            0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Where a table cell's text sits in its row of the grid: the spaces set
+/// before and after it to fill its column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TableCellPadding {
+    before: usize,
+    after: usize,
+}
+
+/// The padding of every cell of `table`, header row first. A column is as
+/// wide as its widest cell, and the last column is not filled out.
+fn table_cell_padding(table: &RichTable) -> Vec<Vec<TableCellPadding>> {
+    let columns = table
+        .all_rows()
+        .map(<[RichTableCell]>::len)
+        .max()
+        .unwrap_or(0);
+    let mut widths = vec![0_usize; columns];
+    for row in table.all_rows() {
+        for (column, cell) in row.iter().enumerate() {
+            widths[column] = widths[column].max(text_cells(&cell.plain_text()));
+        }
+    }
+    table
+        .all_rows()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    let spare = widths[column] - text_cells(&cell.plain_text());
+                    let before = match table.alignments.get(column) {
+                        Some(RichTableAlignment::End) => spare,
+                        Some(RichTableAlignment::Center) => spare / 2,
+                        Some(RichTableAlignment::Start) | None => 0,
+                    };
+                    let after = if column + 1 == row.len() {
+                        0
+                    } else {
+                        spare - before
+                    };
+                    TableCellPadding { before, after }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A table as a grid of fixed-width text: one line per row, each cell
+/// filled out to its column, the header row in bold.
+fn table_document(table: &RichTable, theme: DefaultTheme) -> TextDocument {
+    let base = theme.mono_text_style(theme.palette.text);
+    let mut header = base.clone();
+    header.weight = FontWeight::BOLD;
+    let padding = table_cell_padding(table);
+    let mut paragraphs = Vec::new();
+    for (row_index, (row, row_padding)) in table.all_rows().zip(&padding).enumerate() {
+        let style = if row_index == 0 { &header } else { &base };
+        let mut spans = Vec::new();
+        for (column, (cell, cell_padding)) in row.iter().zip(row_padding).enumerate() {
+            if column > 0 {
+                spans.push(TextSpan::new(TABLE_COLUMN_GAP, style.clone()));
+            }
+            if cell_padding.before > 0 {
+                spans.push(TextSpan::new(
+                    " ".repeat(cell_padding.before),
+                    style.clone(),
+                ));
+            }
+            for mut span in styled_spans(&cell.spans, style.clone(), theme) {
+                // A cell is one line of its row.
+                span.text = span.text.replace('\n', " ");
+                span.style.font_families = style.font_families;
+                spans.push(span);
+            }
+            if cell_padding.after > 0 {
+                spans.push(TextSpan::new(" ".repeat(cell_padding.after), style.clone()));
+            }
+        }
+        if spans.is_empty() {
+            spans.push(TextSpan::new("", style.clone()));
+        }
+        paragraphs.push(TextParagraph::from_spans(spans));
+    }
+    if paragraphs.is_empty() {
+        return document_from_text_spans(Vec::new());
+    }
+    TextDocument { paragraphs }
 }
 
 fn list_marker_style(theme: DefaultTheme) -> TextStyle {
@@ -2057,6 +2226,29 @@ fn inline_targets(kind: &RichDocumentBlockKind) -> Vec<InlineTarget> {
             }
             flattened
         }
+        RichDocumentBlockKind::Table(table) => {
+            let mut offset = 0;
+            let mut flattened = Vec::new();
+            for (row_index, (row, row_padding)) in
+                table.all_rows().zip(table_cell_padding(table)).enumerate()
+            {
+                if row_index > 0 {
+                    offset += 1;
+                }
+                for (column, (cell, cell_padding)) in row.iter().zip(row_padding).enumerate() {
+                    if column > 0 {
+                        offset += TABLE_COLUMN_GAP.len();
+                    }
+                    offset += cell_padding.before;
+                    for span in &cell.spans {
+                        flattened.push((span, offset));
+                        offset += span.text.len();
+                    }
+                    offset += cell_padding.after;
+                }
+            }
+            flattened
+        }
         _ => Vec::new(),
     };
     let mut offset = 0;
@@ -2164,7 +2356,7 @@ mod tests {
         RichDocumentRenderContext, RichDocumentRendererRegistry, RichDocumentView,
         RichDocumentViewState, TEXT_INSET, block_document, code_header_action_text_style,
         code_header_language_text_style, heading_text_style, inline_targets, list_marker_texts,
-        syntax_color,
+        syntax_color, text_cells,
     };
     use crate::BasicSyntaxHighlighter;
     use crate::RichSyntaxTokenKind;
@@ -2932,6 +3124,7 @@ mod tests {
             DefaultTheme::default(),
             &BasicSyntaxHighlighter,
             false,
+            0.0,
         )
         .plain_text();
         assert_eq!(text, "plain\nsee docs\ndone");
@@ -2944,6 +3137,168 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(links.len(), 1);
         assert_eq!(&text[links[0].clone()], "docs");
+    }
+
+    #[test]
+    fn nested_list_items_move_in_by_a_column_per_level() {
+        let markdown =
+            "- outer\n  - an inner item that is long enough to wrap onto another line\n- last";
+        let kind = list_kind(markdown);
+        let RichDocumentBlockKind::List { start, items } = &kind else {
+            unreachable!("list_kind returns a list");
+        };
+        assert_eq!(list_marker_texts(*start, items), ["•", "◦", "•"]);
+        let document = block_document(
+            &kind,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+            20.0,
+        );
+        assert_eq!(
+            document
+                .paragraphs
+                .iter()
+                .map(|paragraph| paragraph.style.indent)
+                .collect::<Vec<_>>(),
+            [0.0, 20.0, 0.0],
+            "each level moves its text in by one column"
+        );
+
+        let (mut runtime, window_id) = runtime(SizedBox::new().width(260.0).child(
+            RichDocumentView::new(RichDocumentModel::from_markdown(markdown)),
+        ));
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let list = output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::List)
+            .expect("list semantics")
+            .bounds;
+        let mut draws = text_draws(&output);
+        assert_eq!(draws.len(), 4, "the items' text and one marker each");
+        draws.sort_by(|left, right| right.1.total_cmp(&left.1));
+        let text = draws[0].0;
+        let mut markers = draws[1..].to_vec();
+        markers.sort_by(|left, right| left.0.y.total_cmp(&right.0.y));
+        let (outer, inner, last) = (markers[0].0, markers[1].0, markers[2].0);
+        let column = text.x - list.x() - TEXT_INSET;
+        assert_close(last.x, outer.x);
+        assert!(
+            (inner.x - outer.x - column).abs() < 4.0,
+            "the inner marker sits one column in: {outer:?} {inner:?} with column {column}"
+        );
+        let line_height = DefaultTheme::default().body_text_style().line_height;
+        assert!(
+            last.y >= inner.y + line_height * 2.0 - 0.5,
+            "the inner item wraps inside its indent: {inner:?} {last:?}"
+        );
+    }
+
+    fn table_kind(markdown: &str) -> RichDocumentBlockKind {
+        RichDocumentModel::from_markdown(markdown)
+            .blocks()
+            .into_iter()
+            .map(|block| block.kind)
+            .find(|kind| matches!(kind, RichDocumentBlockKind::Table(_)))
+            .expect("a table block")
+    }
+
+    #[test]
+    fn table_is_set_as_a_grid_with_its_columns_filled_out() {
+        let kind = table_kind("| Name | Qty |\n|:--|--:|\n| Bolt | 12 |\n| Hex nut | 7 |");
+        let document = block_document(
+            &kind,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+            0.0,
+        );
+        assert_eq!(
+            document.plain_text(),
+            "Name      Qty\nBolt       12\nHex nut     7",
+            "the first column fills from its start and the second from its end"
+        );
+        assert!(
+            document.paragraphs[0]
+                .spans
+                .iter()
+                .all(|span| span.style.weight == FontWeight::BOLD),
+            "the header row is bold"
+        );
+        assert_eq!(text_cells("日本"), 4, "wide characters take two cells each");
+
+        let linked = table_kind("| Tool | Guide |\n|--|--|\n| sui | [docs](https://example.com) |");
+        let text = block_document(
+            &linked,
+            DefaultTheme::default(),
+            &BasicSyntaxHighlighter,
+            false,
+            0.0,
+        )
+        .plain_text();
+        let links = inline_targets(&linked)
+            .into_iter()
+            .filter_map(|target| match target {
+                InlineTarget::Link { range, .. } => Some(range),
+                InlineTarget::Image { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].clone()], "docs");
+    }
+
+    #[test]
+    fn table_renders_as_one_selectable_block_that_scrolls_sideways() {
+        let model = RichDocumentModel::from_markdown(
+            "| Setting | What it does |\n|--|--|\n| placement | Chooses the nodes that hold each replica of a file |",
+        );
+        let state = RichDocumentViewState::new();
+        let (mut runtime, window_id) = runtime(
+            SizedBox::new()
+                .width(220.0)
+                .child(RichDocumentView::new(model).state(state.clone())),
+        );
+        runtime.render(window_id).unwrap();
+        let output = runtime.render(window_id).unwrap();
+        let table = output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Table)
+            .expect("table semantics");
+        assert_eq!(
+            table.name.as_deref(),
+            Some(
+                "Setting\tWhat it does\nplacement\tChooses the nodes that hold each replica of a file"
+            )
+        );
+        let line_height = DefaultTheme::default()
+            .mono_text_style(DefaultTheme::default().palette.text)
+            .line_height;
+        assert_close(table.bounds.height(), line_height * 2.0 + TEXT_INSET * 2.0);
+
+        // Its rows stay whole, so a wheel pans the grid instead of wrapping it.
+        let before = text_draws(&output)
+            .into_iter()
+            .map(|(origin, _)| origin.x)
+            .fold(f32::INFINITY, f32::min);
+        let mut scroll = PointerEvent::new(
+            PointerEventKind::Scroll,
+            Point::new(table.bounds.x() + 20.0, table.bounds.y() + 10.0),
+        );
+        scroll.scroll_delta = Some(sui_core::ScrollDelta::Pixels(Vector::new(-60.0, 0.0)));
+        runtime
+            .handle_event(window_id, Event::Pointer(scroll))
+            .unwrap();
+        let after = text_draws(&runtime.render(window_id).unwrap())
+            .into_iter()
+            .map(|(origin, _)| origin.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            after < before - 1.0,
+            "the grid moved from {before} to {after}"
+        );
     }
 
     #[test]
@@ -3025,6 +3380,7 @@ mod tests {
             DefaultTheme::default(),
             &BasicSyntaxHighlighter,
             false,
+            0.0,
         );
         assert_eq!(document.plain_text(), "one\ntwo");
         assert_eq!(
