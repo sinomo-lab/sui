@@ -7,7 +7,7 @@ use super::super::specimen::{Section, boxed, example, strip};
 use super::sized;
 use crate::app::{DemoTextRole, demo_text_style};
 
-pub(super) const STORIES: [Story; 9] = [
+pub(super) const STORIES: [Story; 10] = [
     Story {
         id: "surface",
         title: "Surface",
@@ -89,7 +89,82 @@ pub(super) const STORIES: [Story; 9] = [
         category: Category::Layout,
         build: scroll_view,
     },
+    Story {
+        id: "pointer-cursors",
+        title: "Pointer cursors",
+        api: "CursorRegion, CursorIcon, Widget::cursor_at",
+        summary: "The cursor a widget shows under the pointer, and a region that sets one.",
+        keywords: "cursor pointer hand i-beam resize mouse hover",
+        category: Category::Layout,
+        build: pointer_cursors,
+    },
 ];
+
+fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
+    let theme = ctx.theme;
+    let region = |icon: CursorIcon, name: &'static str| {
+        (
+            name,
+            boxed(CursorRegion::new(
+                icon,
+                Surface::panel(ctx.text("Point here"))
+                    .theme(theme)
+                    .padding(Insets::all(12.0)),
+            )),
+        )
+    };
+    vec![
+        strip(
+            theme,
+            "Cursor regions",
+            vec![
+                region(CursorIcon::Pointer, "Pointer"),
+                region(CursorIcon::Crosshair, "Crosshair"),
+                region(CursorIcon::Grab, "Grab"),
+                region(CursorIcon::Help, "Help"),
+                region(CursorIcon::Progress, "Progress"),
+                region(CursorIcon::NotAllowed, "Not allowed"),
+            ],
+        ),
+        strip(
+            theme,
+            "Built-in widgets",
+            vec![
+                (
+                    "Text field",
+                    boxed(sized(
+                        180.0,
+                        TextInput::new("Cursor story field")
+                            .placeholder("Text cursor")
+                            .theme(theme),
+                    )),
+                ),
+                (
+                    "Link",
+                    boxed(Link::new("Pointing hand", "https://example.com").theme(theme)),
+                ),
+                (
+                    "Selectable text",
+                    boxed(ctx.text("Text to select").selectable(SelectionScope::new())),
+                ),
+                (
+                    "Field in a region",
+                    boxed(CursorRegion::new(
+                        CursorIcon::Pointer,
+                        Surface::panel(sized(
+                            140.0,
+                            TextInput::new("Cursor story nested field")
+                                .placeholder("Still text")
+                                .theme(theme),
+                        ))
+                        .theme(theme)
+                        .padding(Insets::all(12.0)),
+                    )),
+                ),
+            ],
+        ),
+    ]
+}
 
 fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;

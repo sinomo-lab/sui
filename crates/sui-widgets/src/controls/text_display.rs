@@ -601,6 +601,11 @@ impl Widget for Label {
         self.selection_scope.is_some()
     }
 
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        // Text that can be selected shows the cursor for selecting it.
+        self.selection_scope.is_some().then_some(CursorIcon::Text)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, _focused: bool) {
         ctx.request_paint();
         ctx.request_semantics();
@@ -988,6 +993,10 @@ impl Widget for Link {
 
     fn accepts_focus(&self) -> bool {
         self.is_enabled() && self.is_visible()
+    }
+
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        (self.is_enabled() && self.is_visible()).then_some(CursorIcon::Pointer)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, _focused: bool) {

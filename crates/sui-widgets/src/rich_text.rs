@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use sui_core::{
-    Color, Event, KeyState, Point, PointerButton, PointerEventKind, Rect, SemanticsNode,
-    SemanticsRole, SemanticsValue, Size,
+    Color, CursorIcon, Event, KeyState, Point, PointerButton, PointerEventKind, Rect,
+    SemanticsNode, SemanticsRole, SemanticsValue, Size,
 };
 use sui_layout::{Constraints, Padding as Insets};
 use sui_runtime::{Command, EventCtx, EventPhase, MeasureCtx, PaintCtx, SemanticsCtx, Widget};
@@ -406,6 +406,11 @@ impl Default for RichText {
 }
 
 impl Widget for RichText {
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        // Text that can be selected shows the cursor for selecting it.
+        self.selection_scope.is_some().then_some(CursorIcon::Text)
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if self.selection_scope.is_none() {
             return;

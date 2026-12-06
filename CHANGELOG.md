@@ -117,10 +117,16 @@ owns directly, rather than through a child pod, forwards `cursor_at` and
 - `Spinner` turns: the bright end of its ring moves round one dot at a time,
   once a second. It stands still when the motion preference rules movement
   out.
-- A widget can choose the pointer cursor to show over it by implementing
-  `Widget::cursor_at`, or `Widget::capture_cursor_at` for a point it takes
-  before its children do. `CursorIcon` names the shapes as CSS does, and a
-  host reads the shape to show from `WindowCursorState::icon`.
+- The pointer cursor shows what is under it. Text fields, editors, and text
+  that can be selected show the text cursor, links show the pointing hand, and
+  `SplitView` dividers, dock splitters, the corner of a floating dock panel,
+  and the edges of `VirtualTable` columns that can be resized show resize
+  cursors. `CursorRegion::new(CursorIcon::Pointer, child)` gives any widget a
+  cursor. A custom widget chooses one by implementing `Widget::cursor_at`,
+  or `Widget::capture_cursor_at` for a point it takes before its children do.
+  `CursorIcon` names the shapes as CSS does, and a host reads the shape to
+  show from `WindowCursorState::icon`. Python and JavaScript widgets show the
+  same cursors; they cannot yet set one of their own.
 
 ### Rich documents
 

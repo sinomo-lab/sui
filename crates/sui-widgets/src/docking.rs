@@ -16,8 +16,8 @@ use std::{
 use sui_text::TextAlign;
 
 use sui_core::{
-    DragDropScope, DragEvent, DragEventKind, DragPayload, DragPreview, DragSessionId, DropEffect,
-    Event, KeyState, Point, PointerButton, PointerEventKind, Rect, SemanticsAction,
+    CursorIcon, DragDropScope, DragEvent, DragEventKind, DragPayload, DragPreview, DragSessionId,
+    DropEffect, Event, KeyState, Point, PointerButton, PointerEventKind, Rect, SemanticsAction,
     SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Size, Vector, WidgetId,
 };
 use sui_layout::{Axis, Constraints};
@@ -2437,6 +2437,37 @@ impl DockWorkspace {
 }
 
 impl Widget for DockWorkspace {
+    fn capture_cursor_at(&self, _bounds: Rect, point: Point) -> Option<CursorIcon> {
+        let along = |axis| match axis {
+            Axis::Horizontal => CursorIcon::ColResize,
+            Axis::Vertical => CursorIcon::RowResize,
+        };
+        match &self.gesture {
+            // A drag keeps its cursor wherever the pointer goes.
+            Some(DockWorkspaceGesture::Split { axis, .. }) => Some(along(*axis)),
+            Some(DockWorkspaceGesture::FloatingResize { .. }) => Some(CursorIcon::NwseResize),
+            Some(_) => None,
+            None => {
+                // A floating panel covers the splitters under it, and takes
+                // the pointer at its resize corner whatever it holds there.
+                if let Some(group) = self
+                    .layout
+                    .floating_groups_front_to_back()
+                    .find(|group| group.bounds.contains(point))
+                {
+                    return floating_resize_rect(group.bounds)
+                        .contains(point)
+                        .then_some(CursorIcon::NwseResize);
+                }
+                self.layout
+                    .splitters
+                    .iter()
+                    .find(|splitter| splitter.bounds.contains(point))
+                    .map(|splitter| along(splitter.axis))
+            }
+        }
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.sync_layout_origin(ctx.bounds());
         match event {
@@ -5107,6 +5138,79 @@ mod tests {
                 .expect("close press");
         }
         assert_eq!(state.snapshot().hidden, vec![SCENE]);
+    }
+
+    #[test]
+    fn splitters_and_floating_corners_show_resize_cursors() {
+        use sui_core::CursorIcon;
+        let state = DockWorkspaceState::new(
+            DockWorkspaceSnapshot::new(DockNode::split(
+                Axis::Horizontal,
+                0.5,
+                DockNode::tabs([SCENE], SCENE),
+                DockNode::tabs([VIEWPORT], VIEWPORT),
+            ))
+            .with_floating(DockFloatingGroup::new(
+                1,
+                [DETAILS],
+                DETAILS,
+                Rect::new(350.0, 350.0, 200.0, 200.0),
+            )),
+        )
+        .expect("valid layout");
+        let root = DockWorkspace::new(state)
+            .with_panel(SCENE, "Scene", panel("Scene"))
+            .with_panel(VIEWPORT, "Viewport", panel("Viewport"))
+            .with_panel(DETAILS, "Details", panel("Details"));
+        let (mut runtime, window_id) = build_runtime(root);
+        resize(&mut runtime, window_id, 800.0, 600.0);
+        runtime.render(window_id).expect("initial frame");
+        let mut cursor = |kind, position, pressed| {
+            runtime
+                .handle_event(window_id, primary_pointer(kind, position, pressed))
+                .expect("pointer event");
+            runtime.window_cursor_state(window_id).unwrap().icon
+        };
+        let splitter = Point::new(400.0, 200.0);
+        let pane = Point::new(200.0, 300.0);
+
+        assert_eq!(
+            cursor(PointerEventKind::Move, splitter, false),
+            CursorIcon::ColResize
+        );
+        assert_eq!(
+            cursor(PointerEventKind::Move, pane, false),
+            CursorIcon::Default
+        );
+        // The floating panel lies over the splitter and hides it there. Its
+        // own corner resizes it.
+        assert_eq!(
+            cursor(PointerEventKind::Move, Point::new(400.0, 450.0), false),
+            CursorIcon::Default
+        );
+        assert_eq!(
+            cursor(PointerEventKind::Move, Point::new(545.0, 545.0), false),
+            CursorIcon::NwseResize
+        );
+
+        // A splitter that is being dragged keeps its cursor over the panes.
+        assert_eq!(
+            cursor(PointerEventKind::Down, splitter, true),
+            CursorIcon::ColResize
+        );
+        assert_eq!(
+            cursor(PointerEventKind::Move, pane, true),
+            CursorIcon::ColResize
+        );
+        // Let go, the splitter lies where the pointer took it.
+        assert_eq!(
+            cursor(PointerEventKind::Up, pane, false),
+            CursorIcon::ColResize
+        );
+        assert_eq!(
+            cursor(PointerEventKind::Move, Point::new(700.0, 100.0), false),
+            CursorIcon::Default
+        );
     }
 
     #[test]

@@ -2,9 +2,9 @@ use crate::draw::{inset_rect, mix_color};
 use std::ops::Range;
 
 use sui_core::{
-    EditableTextSemantics, Event, ImeEvent, KeyState, Path, Point, PointerButton, PointerEventKind,
-    Rect, ScrollDelta, SemanticsNode, SemanticsRole, SemanticsTextRange, SemanticsValue, Size,
-    Vector, WindowEvent,
+    CursorIcon, EditableTextSemantics, Event, ImeEvent, KeyState, Path, Point, PointerButton,
+    PointerEventKind, Rect, ScrollDelta, SemanticsNode, SemanticsRole, SemanticsTextRange,
+    SemanticsValue, Size, Vector, WindowEvent,
 };
 use sui_layout::{Constraints, Padding as Insets};
 use sui_reactive::Signal;
@@ -2140,6 +2140,11 @@ impl TextSurface {
 }
 
 impl Widget for TextSurface {
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        // Read-only text can still be selected.
+        Some(CursorIcon::Text)
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.handle_event(ctx, event);
         self.publish_status();

@@ -2,10 +2,10 @@ use crate::draw::{inset_rect, mix_color};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use sui_core::{
-    DragEvent, DragEventKind, Event, InvalidationKind, InvalidationRequest, InvalidationTarget,
-    KeyState, Path, Point, PointerButton, PointerEvent, PointerEventKind, PointerKind, Rect,
-    ScrollDelta, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
-    SemanticsValue, Size, Vector, WakeEvent, WidgetId, WindowEvent,
+    CursorIcon, DragEvent, DragEventKind, Event, InvalidationKind, InvalidationRequest,
+    InvalidationTarget, KeyState, Path, Point, PointerButton, PointerEvent, PointerEventKind,
+    PointerKind, Rect, ScrollDelta, SemanticsAction, SemanticsActionRequest, SemanticsNode,
+    SemanticsRole, SemanticsValue, Size, Vector, WakeEvent, WidgetId, WindowEvent,
 };
 use sui_layout::{
     Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexJustify, FlexLayout,
@@ -497,6 +497,78 @@ impl Widget for SemanticRegion {
         node.description = self.description_text();
         ctx.push(node);
         self.child.semantics(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.child.visit_children(visitor);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.child.visit_children_mut(visitor);
+    }
+}
+
+/// Shows a pointer cursor over its child.
+///
+/// The cursor applies wherever the child and its descendants choose none of
+/// their own, so a region around a card shows its cursor over the card's
+/// labels and not over a text field inside it.
+pub struct CursorRegion {
+    icon: CursorIcon,
+    child: SingleChild,
+}
+
+impl CursorRegion {
+    pub fn new<W>(icon: CursorIcon, child: W) -> Self
+    where
+        W: Widget + 'static,
+    {
+        Self {
+            icon,
+            child: SingleChild::new(child),
+        }
+    }
+
+    pub const fn icon(&self) -> CursorIcon {
+        self.icon
+    }
+
+    pub fn set_icon(&mut self, icon: CursorIcon) {
+        self.icon = icon;
+    }
+}
+
+impl Widget for CursorRegion {
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
+    fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
+        self.child.measure_axis(ctx, constraints, axis)
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.child.measure(ctx, constraints)
+    }
+
+    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.child.measure_size(ctx, constraints)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.child.paint(ctx);
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics(ctx);
+    }
+
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        Some(self.icon)
     }
 
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
@@ -3162,6 +3234,12 @@ impl ScrollBar {
 }
 
 impl Widget for ScrollBar {
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        // A scroll bar is not part of what it scrolls: over text, it does
+        // not show the cursor for selecting text.
+        Some(CursorIcon::Default)
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let metrics = self.metrics(ctx.bounds(), ctx);
 

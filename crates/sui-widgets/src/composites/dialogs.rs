@@ -15,6 +15,7 @@ use crate::paint_theme_shadow;
 use crate::text_align::paint_text;
 use std::cell::RefCell;
 use std::rc::Rc;
+use sui_core::CursorIcon;
 use sui_core::Event;
 use sui_core::InvalidationKind;
 use sui_core::KeyState;
@@ -1051,6 +1052,14 @@ impl Widget for CommandPalette {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -2075,6 +2084,14 @@ impl Widget for BottomSheet {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {

@@ -9,6 +9,8 @@ pub mod collection;
 pub mod composites;
 pub mod containers;
 pub mod controls;
+#[cfg(test)]
+mod cursor_tests;
 pub mod data;
 pub mod docking;
 pub mod drag_drop;
@@ -76,9 +78,9 @@ pub use composites::{
     paint_section_label_detail, paint_section_panel, paint_status_badge,
 };
 pub use containers::{
-    Align, Background, ContentExtent, Dock, FixedPaneSplit, Flex, MeasuredBottomDock, Overflow,
-    Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollState, ScrollView,
-    SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow, VirtualScrollView,
+    Align, Background, ContentExtent, CursorRegion, Dock, FixedPaneSplit, Flex, MeasuredBottomDock,
+    Overflow, Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollState,
+    ScrollView, SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow, VirtualScrollView,
 };
 pub use controls::{
     BUILTIN_ICON_GLYPHS, Button, ButtonAppearance, Checkbox, CheckboxIndicatorState,

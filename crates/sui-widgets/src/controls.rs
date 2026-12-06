@@ -29,10 +29,11 @@ pub use interaction::InteractionPreview;
 use interaction::PressInteraction;
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 use sui_core::{
-    Color, DpiInfo, EditableTextSemantics, Event, ImeEvent, InvalidationKind, InvalidationRequest,
-    InvalidationTarget, KeyState, Path, PathBuilder, Point, PointerButton, PointerEventKind, Rect,
-    SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsPopupKind, SemanticsRole,
-    SemanticsTextRange, SemanticsValue, Size, ToggleState, Vector, WidgetId,
+    Color, CursorIcon, DpiInfo, EditableTextSemantics, Event, ImeEvent, InvalidationKind,
+    InvalidationRequest, InvalidationTarget, KeyState, Path, PathBuilder, Point, PointerButton,
+    PointerEventKind, Rect, SemanticsAction, SemanticsActionRequest, SemanticsNode,
+    SemanticsPopupKind, SemanticsRole, SemanticsTextRange, SemanticsValue, Size, ToggleState,
+    Vector, WidgetId,
 };
 use sui_layout::{Axis, Constraints, IntrinsicSize, Padding as Insets};
 use sui_reactive::{Observable, Signal};
@@ -5850,6 +5851,21 @@ impl Widget for NumberInput {
         self.enabled.get()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        if !self.enabled.get() {
+            return None;
+        }
+        // The steppers are buttons, and the rest is text to edit.
+        let metrics = self.resolved_theme().metrics;
+        Some(
+            if number_input_stepper_part(bounds, metrics, point).is_some() {
+                CursorIcon::Default
+            } else {
+                CursorIcon::Text
+            },
+        )
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         if focused {
             self.sync_external_value();
@@ -6697,6 +6713,10 @@ impl Widget for TextArea {
 
     fn accepts_focus(&self) -> bool {
         self.enabled.get()
+    }
+
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        self.enabled.get().then_some(CursorIcon::Text)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
@@ -8966,6 +8986,10 @@ impl Widget for TextInput {
         self.enabled.get()
     }
 
+    fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        self.enabled.get().then_some(CursorIcon::Text)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.focused = focused;
         if !focused {
@@ -9218,6 +9242,10 @@ impl Widget for PasswordInput {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -9446,6 +9474,10 @@ impl Widget for DateTimeInput {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {

@@ -205,6 +205,64 @@ where the button was when the finger went down, so a relayout during the tap
 does not cancel it. Build a submit button with `focus_on_press(false)` to keep
 the editor, and its keyboard, after the tap.
 
+## Pointer Cursors
+
+The built-in widgets choose the pointer cursor for what is under it:
+
+- the text cursor over text fields, editors, and text that can be selected;
+- the pointing hand over links, including links in a rich document that has
+  an `on_link` callback;
+- resize cursors over a `SplitView` divider, a dock splitter, the corner of a
+  floating dock panel, and the edge of a `VirtualTable` column that can be
+  resized.
+
+Everything else shows the platform's standard cursor. A disabled field or
+link chooses none.
+
+Wrap a widget in `CursorRegion` to give it a cursor:
+
+```rust
+use sui::prelude::*;
+
+fn recent_project(name: &str) -> impl Widget {
+    CursorRegion::new(CursorIcon::Pointer, Label::new(name))
+}
+```
+
+A region's cursor shows wherever its content chooses none, so a text field
+inside the region still shows the text cursor.
+
+A custom widget chooses its cursor by implementing `Widget::cursor_at`. It is
+asked with its arranged bounds and the pointer position, so it can answer for
+a part of itself:
+
+```rust,ignore
+fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+    self.handle_rect(bounds)
+        .contains(point)
+        .then_some(CursorIcon::Grab)
+}
+```
+
+`None` leaves the choice to the nearest ancestor that makes one. Return
+`Some(CursorIcon::Default)` to keep an ancestor's cursor out, as `ScrollBar`
+does over text. A widget that has captured the pointer is asked wherever the
+pointer goes, so answer with the drag's cursor for as long as the drag lasts.
+A popover, menu, or other floating surface takes nothing from the widgets
+under it.
+
+A widget that acts on a press before its children do, in the capture phase,
+implements `Widget::capture_cursor_at` for those points. That choice holds
+whatever the children under the pointer choose. `DockWorkspace` uses it for
+the resize corner it draws over a floating panel's content.
+
+A widget that hands its `Widget` methods to another widget it owns directly,
+rather than through a child pod, forwards both methods too.
+
+`CursorIcon` names the shapes as the CSS `cursor` keywords do, and a platform
+shows the nearest shape it has. Touch pointers have no cursor. A host reads
+the shape to show from `Runtime::window_cursor_state`.
+
 ## Relative Mouse Motion and Cursor Grabs
 
 Viewport, camera, and canvas widgets can request host cursor policy directly

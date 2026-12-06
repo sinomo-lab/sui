@@ -7,10 +7,10 @@ use std::{
 };
 
 use sui_core::{
-    Event, ImageHandle, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Path,
-    Point, PointerButton, PointerEvent, PointerEventKind, PointerKind, Rect, ScrollDelta,
-    SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Size,
-    TimerToken, Vector, WakeEvent, WidgetId,
+    CursorIcon, Event, ImageHandle, InvalidationKind, InvalidationRequest, InvalidationTarget,
+    KeyState, Path, Point, PointerButton, PointerEvent, PointerEventKind, PointerKind, Rect,
+    ScrollDelta, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
+    SemanticsValue, Size, TimerToken, Vector, WakeEvent, WidgetId,
 };
 use sui_layout::Constraints;
 use sui_reactive::Signal;
@@ -904,6 +904,19 @@ impl RichDocumentView {
 }
 
 impl Widget for RichDocumentView {
+    fn cursor_at(&self, _bounds: Rect, point: Point) -> Option<CursorIcon> {
+        // A selection that is being dragged keeps its cursor past the text.
+        if self.dragging {
+            return Some(CursorIcon::Text);
+        }
+        let over = self.point_at(point, true)?;
+        Some(match self.inline_at(over) {
+            Some(PressedInline::Link(_)) if self.on_link.is_some() => CursorIcon::Pointer,
+            Some(PressedInline::Image(_)) if self.on_image.is_some() => CursorIcon::Pointer,
+            _ => CursorIcon::Text,
+        })
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if let Event::Pointer(pointer) = event
             && ctx.phase() != EventPhase::Bubble
@@ -3907,6 +3920,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*opened.borrow(), ["https://example.com"]);
+    }
+
+    #[test]
+    fn document_shows_the_text_cursor_over_text_and_the_pointer_over_a_link_that_opens() {
+        use sui_core::CursorIcon;
+        let source = "| Tool | Guide |\n|--|--|\n| sui | [docs](https://example.com) |";
+        let cursors = |view: RichDocumentView| {
+            let (mut runtime, window_id) = runtime(view);
+            runtime.render(window_id).unwrap();
+            let ink = text_ink(&runtime.render(window_id).unwrap());
+            let mut hover = |point| {
+                runtime
+                    .handle_event(
+                        window_id,
+                        primary_pointer(PointerEventKind::Move, point, false),
+                    )
+                    .unwrap();
+                runtime.window_cursor_state(window_id).unwrap().icon
+            };
+            let text = hover(Point::new(
+                ink[2].x() + ink[2].width() * 0.5,
+                middle(ink[2]),
+            ));
+            let link = hover(Point::new(
+                ink[3].x() + ink[3].width() * 0.5,
+                middle(ink[3]),
+            ));
+            let past = hover(Point::new(ink[3].max_x() + 200.0, middle(ink[3]) + 200.0));
+            (text, link, past)
+        };
+
+        let opens = RichDocumentView::new(RichDocumentModel::from_markdown(source)).on_link(|_| {});
+        assert_eq!(
+            cursors(opens),
+            (CursorIcon::Text, CursorIcon::Pointer, CursorIcon::Default)
+        );
+        // A link that nothing opens is text like the rest.
+        let plain = RichDocumentView::new(RichDocumentModel::from_markdown(source));
+        assert_eq!(
+            cursors(plain),
+            (CursorIcon::Text, CursorIcon::Text, CursorIcon::Default)
+        );
     }
 
     #[test]

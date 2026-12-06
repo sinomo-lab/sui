@@ -10,6 +10,7 @@ use sui::Checkbox;
 use sui::CommandKey;
 use sui::CommandPalette;
 use sui::Constraints;
+use sui::CursorIcon;
 use sui::DateTimeInput;
 use sui::Event;
 use sui::EventCtx;
@@ -19,6 +20,7 @@ use sui::InvalidationTarget;
 use sui::MeasureCtx;
 use sui::PaintCtx;
 use sui::PasswordInput;
+use sui::Point;
 use sui::ProgressBar;
 use sui::RadioButton;
 use sui::Rect;
@@ -99,6 +101,14 @@ impl Widget for BindingSideSheetWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.sync_state();
         self.inner.focus_changed(ctx, focused);
@@ -174,6 +184,14 @@ impl Widget for BindingCommandPaletteWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.sync_state();
         self.inner.focus_changed(ctx, focused);
@@ -241,6 +259,14 @@ impl Widget for BindingSplitViewWidget {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
@@ -390,6 +416,14 @@ impl Widget for BindingCheckboxWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -437,6 +471,14 @@ impl Widget for BindingSwitchWidget {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
@@ -488,6 +530,14 @@ impl Widget for BindingRadioButtonWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -535,6 +585,14 @@ impl Widget for BindingTextInputWidget {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
@@ -586,6 +644,14 @@ impl Widget for BindingPasswordInputWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -635,6 +701,14 @@ impl Widget for BindingDateTimeInputWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -682,6 +756,14 @@ impl Widget for BindingTextAreaWidget {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
@@ -832,6 +914,14 @@ impl Widget for BindingRuntimeWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -958,6 +1048,14 @@ impl Widget for BindingUiTaskRootWidget {
         self.inner.accepts_focus()
     }
 
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
+    }
+
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
     }
@@ -1065,6 +1163,14 @@ impl Widget for BindingScrollControlledWidget {
 
     fn accepts_focus(&self) -> bool {
         self.inner.accepts_focus()
+    }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.cursor_at(bounds, point)
+    }
+
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        self.inner.capture_cursor_at(bounds, point)
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {

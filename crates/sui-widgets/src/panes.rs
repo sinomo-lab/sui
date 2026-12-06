@@ -6,7 +6,7 @@ use std::{
 use sui_text::TextAlign;
 
 use sui_core::{
-    Event, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Point,
+    CursorIcon, Event, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Point,
     PointerButton, PointerEventKind, Rect, SemanticsAction, SemanticsNode, SemanticsRole,
     SemanticsValue, Size, WakeEvent, WidgetId,
 };
@@ -1892,6 +1892,17 @@ impl Widget for SplitView {
     fn supports_output_reuse(&self) -> bool {
         self.theme_reader.is_none()
     }
+
+    fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        // While the divider is dragged the pointer can run ahead of it.
+        let over_divider =
+            self.drag_pointer.is_some() || self.divider_hit_rect(bounds).contains(point);
+        over_divider.then_some(match self.axis {
+            Axis::Horizontal => CursorIcon::ColResize,
+            Axis::Vertical => CursorIcon::RowResize,
+        })
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.remember_focus(ctx.focused_widget_id());
         let divider = self.resolved_divider_thickness();

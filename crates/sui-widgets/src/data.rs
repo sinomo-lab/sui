@@ -12,9 +12,9 @@ use sui_reactive::Observable;
 use web_time::Instant;
 
 use sui_core::{
-    Color, Event, KeyState, Path, PathBuilder, Point, PointerButton, PointerEventKind, Rect,
-    SemanticsAction, SemanticsNode, SemanticsRole, SemanticsValue, Size, ToggleState, Transform,
-    Vector, WidgetId,
+    Color, CursorIcon, Event, KeyState, Path, PathBuilder, Point, PointerButton, PointerEventKind,
+    Rect, SemanticsAction, SemanticsNode, SemanticsRole, SemanticsValue, Size, ToggleState,
+    Transform, Vector, WidgetId,
 };
 use sui_layout::{Constraints, Padding as Insets};
 use sui_reactive::Signal;
@@ -5202,6 +5202,14 @@ impl VirtualTable {
 }
 
 impl Widget for VirtualTable {
+    fn capture_cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
+        // The edge of a column that can be resized takes the pointer ahead
+        // of the header under it, and keeps it while the edge is dragged.
+        let resizing = self.column_resize.is_some()
+            || self.column_separator_at_position(bounds, point).is_some();
+        resizing.then_some(CursorIcon::ColResize)
+    }
+
     fn layer_options(&self) -> sui_runtime::LayerOptions {
         // Pointer updates must not invalidate the surrounding application chrome.
         sui_runtime::LayerOptions {
@@ -10184,6 +10192,48 @@ mod tests {
                 .last()
                 .is_some_and(|event| event.1 > available - 80.0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_table_shows_the_resize_cursor_over_a_column_edge_that_moves() -> Result<()> {
+        let theme = DefaultTheme::default();
+        let width = 360.0;
+        let padding = theme.metrics.data_viewport_padding;
+        let available = width - padding.left - padding.right;
+        let header_y = padding.top + theme.metrics.table_header_height * 0.5;
+        // The first column ends where the second, 80 wide, begins. Only the
+        // first can be resized.
+        let movable_edge = Point::new(padding.left + available - 80.0, header_y);
+        let fixed_edge = Point::new(padding.left + available, header_y);
+        let inside = Point::new(padding.left + 40.0, header_y);
+        let (mut runtime, window_id) = build_runtime(
+            SizedBox::new().width(width).height(140.0).child(
+                VirtualTable::new("Resizable")
+                    .theme(theme)
+                    .columns([
+                        VirtualTableColumn::new("Name").min_width(120.0),
+                        VirtualTableColumn::new("Kind").width(80.0).resizable(false),
+                    ])
+                    .row_count(2),
+            ),
+        );
+        runtime.render(window_id)?;
+        let mut cursor = |kind, position, pressed| -> Result<sui_core::CursorIcon> {
+            runtime.handle_event(window_id, primary_pointer(kind, position, pressed))?;
+            Ok(runtime.window_cursor_state(window_id)?.icon)
+        };
+        let resize = sui_core::CursorIcon::ColResize;
+        let standard = sui_core::CursorIcon::Default;
+
+        assert_eq!(cursor(PointerEventKind::Move, movable_edge, false)?, resize);
+        assert_eq!(cursor(PointerEventKind::Move, inside, false)?, standard);
+        assert_eq!(cursor(PointerEventKind::Move, fixed_edge, false)?, standard);
+
+        // The edge keeps its cursor while it is dragged away from where it was.
+        assert_eq!(cursor(PointerEventKind::Down, movable_edge, true)?, resize);
+        assert_eq!(cursor(PointerEventKind::Move, inside, true)?, resize);
+        assert_eq!(cursor(PointerEventKind::Up, inside, false)?, standard);
         Ok(())
     }
 
