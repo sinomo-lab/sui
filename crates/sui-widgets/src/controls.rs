@@ -1141,6 +1141,7 @@ pub struct IconButton {
     icon_size: Option<f32>,
     selected: bool,
     selected_reader: Option<Box<dyn Fn() -> bool>>,
+    icon_reader: Option<Box<dyn Fn() -> IconGlyph>>,
     enabled: Binding<bool>,
     interaction: PressInteraction,
     focus_animation: AnimatedScalar,
@@ -1172,11 +1173,42 @@ impl IconButton {
             icon_size: None,
             selected: false,
             selected_reader: None,
+            icon_reader: None,
             enabled: Binding::new(true),
             interaction: PressInteraction::default(),
             focus_animation: AnimatedScalar::new(0.0),
             on_press: None,
             on_press_with_ctx: None,
+        }
+    }
+
+    /// Show `icon` instead of the icon the button was made with.
+    pub fn icon(mut self, icon: IconGlyph) -> Self {
+        self.set_icon(icon);
+        self
+    }
+
+    /// Show `icon` from now on. The button stays the widget it was, with
+    /// its focus and its hover and press state, so an action can confirm
+    /// itself by changing its own icon. Request a paint after calling it.
+    pub fn set_icon(&mut self, icon: IconGlyph) {
+        self.icon = ButtonIcon::Glyph(icon);
+    }
+
+    /// Read the icon each time the button is drawn, in place of the icon
+    /// it was made with.
+    pub fn icon_when<F>(mut self, icon: F) -> Self
+    where
+        F: Fn() -> IconGlyph + 'static,
+    {
+        self.icon_reader = Some(Box::new(icon));
+        self
+    }
+
+    fn resolved_icon(&self) -> ButtonIcon {
+        match &self.icon_reader {
+            Some(icon) => ButtonIcon::Glyph(icon()),
+            None => self.icon,
         }
     }
 
@@ -1344,6 +1376,11 @@ impl IconButton {
 }
 
 impl Widget for IconButton {
+    fn supports_output_reuse(&self) -> bool {
+        // An icon reader can change what is drawn without a word to the button.
+        self.icon_reader.is_none()
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let enabled = self.is_enabled();
         let theme = &self.theme;
@@ -1380,7 +1417,7 @@ impl Widget for IconButton {
                     .max(self.interaction.preview.focus()),
             )
             .icon_size(self.resolved_icon_size());
-        match self.icon {
+        match self.resolved_icon() {
             ButtonIcon::Glyph(icon) => paint_icon_button(ctx, &theme, ctx.bounds(), icon, style),
             ButtonIcon::Image(icon) => {
                 if let Some((bounds, color)) =

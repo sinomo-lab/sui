@@ -8505,3 +8505,45 @@ fn focus_scope_request_focus_takes_focus_from_outside_the_scope() -> Result<()> 
     assert_eq!(runtime.focused_widget(window_id)?, Some(inside));
     Ok(())
 }
+
+#[test]
+fn icon_button_changes_its_icon_in_place() {
+    use super::ButtonIcon;
+
+    let mut button = IconButton::new(IconGlyph::Restore, "Copy");
+    assert!(matches!(
+        button.resolved_icon(),
+        ButtonIcon::Glyph(IconGlyph::Restore)
+    ));
+    button.set_icon(IconGlyph::Check);
+    assert!(matches!(
+        button.resolved_icon(),
+        ButtonIcon::Glyph(IconGlyph::Check)
+    ));
+    assert!(sui_runtime::Widget::supports_output_reuse(&button));
+
+    let done = Rc::new(Cell::new(false));
+    let button = IconButton::new(IconGlyph::Restore, "Copy").icon_when({
+        let done = Rc::clone(&done);
+        move || {
+            if done.get() {
+                IconGlyph::Check
+            } else {
+                IconGlyph::Restore
+            }
+        }
+    });
+    assert!(matches!(
+        button.resolved_icon(),
+        ButtonIcon::Glyph(IconGlyph::Restore)
+    ));
+    done.set(true);
+    assert!(matches!(
+        button.resolved_icon(),
+        ButtonIcon::Glyph(IconGlyph::Check)
+    ));
+    assert!(
+        !sui_runtime::Widget::supports_output_reuse(&button),
+        "an icon that is read is drawn afresh each time"
+    );
+}

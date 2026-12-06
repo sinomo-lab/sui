@@ -45,6 +45,13 @@ Versioning, with the usual expectation that the API may change during the
   the left, or from the right in a right-to-left paragraph. Hit tests,
   selection, and measurement follow.
 
+### Widgets
+
+- `IconButton` can change its icon. `set_icon` replaces it in place, so the
+  button keeps its focus and its hover and press state, and `icon_when` reads
+  it each time the button is drawn. An action can now confirm itself by
+  turning its icon into a check mark.
+
 ### Rich documents
 
 - `RichDocumentView` draws list bullets, numbers, and checkboxes in a column
