@@ -47,8 +47,8 @@ values:
 
 - `TextStyle` describes the font handle or family stack, font size, line
   height, color, weight, slant, stretch, and OpenType features for a span.
-- `TextParagraphStyle` describes alignment, wrapping, direction, and writing
-  mode for a paragraph.
+- `TextParagraphStyle` describes alignment, wrapping, direction, indent, and
+  writing mode for a paragraph.
 - `TextSpan` owns a string and its `TextStyle`.
 - `TextDocument::from_plain_text` is the convenience path for one style. It
   turns newline-delimited text into separate paragraphs.

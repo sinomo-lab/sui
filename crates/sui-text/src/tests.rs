@@ -1311,3 +1311,84 @@ fn degenerate_font_sizes_and_line_heights_measure_without_panicking() {
             .expect("degenerate styles still lay out");
     }
 }
+
+#[test]
+fn indented_paragraph_wraps_and_starts_inside_its_indent() {
+    let system = TextSystem::new();
+    let style = TextStyle::new(Color::WHITE);
+    let text = "one two three four five six seven eight nine ten";
+    let layout_with = |indent: f32, width: f32| {
+        let document = TextDocument {
+            paragraphs: vec![
+                TextParagraph::new("lead", style.clone()),
+                TextParagraph {
+                    style: TextParagraphStyle {
+                        indent,
+                        ..Default::default()
+                    },
+                    spans: vec![TextSpan::new(text, style.clone())],
+                },
+            ],
+        };
+        system
+            .layout_document(
+                TextLayoutRequest::new(document).with_box_size(Size::new(width, f32::INFINITY)),
+                &FontRegistry::new(),
+            )
+            .expect("layout an indented paragraph")
+    };
+    let second_paragraph = |layout: &crate::TextLayout| {
+        layout
+            .lines()
+            .iter()
+            .filter(|line| line.paragraph_index == 1)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    let plain = layout_with(0.0, 160.0);
+    let indented = layout_with(40.0, 160.0);
+    let narrow = layout_with(0.0, 120.0);
+    let lines = second_paragraph(&indented);
+    assert!(lines.len() > 1, "the paragraph wraps");
+    assert_eq!(
+        lines.len(),
+        second_paragraph(&narrow).len(),
+        "it wraps within the width its indent leaves"
+    );
+    assert!(lines.len() >= second_paragraph(&plain).len());
+    for line in &lines {
+        assert!(
+            (line.rect.x() - 40.0).abs() < 0.01,
+            "line at {:?}",
+            line.rect
+        );
+        assert!(line.rect.max_x() <= 160.5, "line at {:?}", line.rect);
+    }
+    assert_eq!(
+        indented.lines()[0].rect.x(),
+        0.0,
+        "the paragraph before it is not moved"
+    );
+
+    // Hit tests and selection follow the moved text.
+    let first = &lines[0];
+    let start = first.byte_range.start;
+    let hit = indented.hit_test_point(Point::new(40.5, first.rect.y() + first.rect.height() * 0.5));
+    assert_eq!(hit.utf8_offset, start);
+    let selected = indented.selection_rects(start..start + 3);
+    assert!(
+        (selected[0].x() - 40.0).abs() < 0.5,
+        "selection at {selected:?}"
+    );
+
+    // Unwrapped, the paragraph is as wide as its indent and its text.
+    let free = layout_with(40.0, f32::INFINITY);
+    let free_plain = layout_with(0.0, f32::INFINITY);
+    assert!(
+        (free.measurement().width - (free_plain.measurement().width + 40.0)).abs() < 0.01,
+        "{} against {}",
+        free.measurement().width,
+        free_plain.measurement().width
+    );
+}

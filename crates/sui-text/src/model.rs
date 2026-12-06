@@ -118,12 +118,50 @@ impl Default for TextStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TextParagraphStyle {
     pub align: TextAlign,
     pub wrap: TextWrap,
     pub direction: TextDirection,
     pub writing_mode: TextWritingMode,
+    /// Space kept clear before every line of the paragraph, in logical
+    /// pixels. Lines wrap that much sooner and begin that much further in:
+    /// from the left, or from the right in a right-to-left paragraph.
+    pub indent: f32,
+}
+
+impl TextParagraphStyle {
+    /// The indent layout applies: `indent` when it is a positive finite
+    /// number, and none otherwise.
+    pub(crate) fn applied_indent(&self) -> f32 {
+        if self.indent.is_finite() {
+            self.indent.max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+impl PartialEq for TextParagraphStyle {
+    fn eq(&self, other: &Self) -> bool {
+        self.align == other.align
+            && self.wrap == other.wrap
+            && self.direction == other.direction
+            && self.writing_mode == other.writing_mode
+            && self.indent.to_bits() == other.indent.to_bits()
+    }
+}
+
+impl Eq for TextParagraphStyle {}
+
+impl std::hash::Hash for TextParagraphStyle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.align.hash(state);
+        self.wrap.hash(state);
+        self.direction.hash(state);
+        self.writing_mode.hash(state);
+        self.indent.to_bits().hash(state);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

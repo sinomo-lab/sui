@@ -151,16 +151,17 @@ pub(crate) fn measure_document_size(
             resolved_spans,
             font_context,
             |prepared, _font_context| {
+                let indent = paragraph.style.applied_indent();
                 layout_prepared_paragraph(
                     prepared,
                     &paragraph.style,
-                    box_size.and_then(|size| constraint(size.width)),
+                    wrap_width(box_size.and_then(|size| constraint(size.width)), indent),
                 );
                 let paragraph_top = height;
                 let mut line_top = 0.0_f32;
                 for line in &prepared.lines {
                     let line_height = line.line_height_opt.unwrap_or(prepared.metrics.line_height);
-                    width = width.max(line.w);
+                    width = width.max(line.w + indent);
                     // Match materialization's translated line rectangles and arithmetic order.
                     height = height.max((line_top + paragraph_top) + line_height);
                     ascent = ascent.max(line.max_ascent);
@@ -270,10 +271,14 @@ pub(crate) fn layout_document(
     let mut max_cap_height: Option<f32> = None;
 
     for paragraph in &flattened.paragraphs {
+        // An indented paragraph wraps within what its indent leaves, then
+        // moves in by it. A right-to-left one keeps its lines where they
+        // are: the room it gave up is the indent on its right.
+        let indent = paragraph.style.applied_indent();
         let prepared = prepare_paragraph(
             paragraph,
             &resolved_spans,
-            box_width,
+            wrap_width(box_width, indent),
             font_context,
             &mut faces,
             &mut face_slots,
@@ -282,10 +287,15 @@ pub(crate) fn layout_document(
 
         let paragraph_top = block_height;
         let mut prepared = prepared;
-        translate_prepared_paragraph(&mut prepared, paragraph_top);
+        let right_to_left = prepared
+            .lines
+            .first()
+            .is_some_and(|line| line.direction == TextFlowDirection::RightToLeft);
+        let shift = if right_to_left { 0.0 } else { indent };
+        translate_prepared_paragraph(&mut prepared, Vector::new(shift, paragraph_top));
 
         for line in &prepared.lines {
-            measured_width = measured_width.max(line.width);
+            measured_width = measured_width.max(line.width + indent);
             block_height = block_height.max(line.rect.max_y());
             max_ascent = max_ascent.max(line.ascent);
             max_descent = max_descent.max(line.descent);
@@ -511,18 +521,27 @@ pub(crate) fn layout_document(
     })
 }
 
-fn translate_prepared_paragraph(prepared: &mut PreparedParagraphResult, y: f32) {
-    if y == 0.0 {
+/// The width a paragraph's lines wrap within once its indent is kept clear.
+fn wrap_width(box_width: Option<f32>, indent: f32) -> Option<f32> {
+    box_width.map(|width| (width - indent).max(0.0))
+}
+
+fn translate_prepared_paragraph(prepared: &mut PreparedParagraphResult, delta: Vector) {
+    if delta.x == 0.0 && delta.y == 0.0 {
         return;
     }
 
-    let delta = Vector::new(0.0, y);
     prepared.paragraph_rect = prepared.paragraph_rect.translate(delta);
     for line in &mut prepared.lines {
         line.rect = line.rect.translate(delta);
-        line.baseline += y;
+        line.baseline += delta.y;
+        for cluster in &mut line.clusters {
+            cluster.x_start += delta.x;
+            cluster.x_end += delta.x;
+        }
         for glyph in &mut line.glyphs {
-            glyph.origin_y += y;
+            glyph.origin_x += delta.x;
+            glyph.origin_y += delta.y;
             glyph.bounds = glyph.bounds.map(|bounds| bounds.translate(delta));
         }
         for run in &mut line.runs {

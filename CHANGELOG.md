@@ -38,6 +38,13 @@ Versioning, with the usual expectation that the API may change during the
   that takes the pointer is as wide as before, and the line is accented while
   the pointer is over it or drags it.
 
+### Text
+
+- `TextParagraphStyle::indent` keeps space clear before every line of a
+  paragraph. Lines wrap that much sooner and begin that much further in, from
+  the left, or from the right in a right-to-left paragraph. Hit tests,
+  selection, and measurement follow.
+
 ### Rich documents
 
 - `RichDocumentView` draws list bullets, numbers, and checkboxes in a column
