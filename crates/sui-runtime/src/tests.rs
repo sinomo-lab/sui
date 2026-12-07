@@ -12,10 +12,10 @@ use std::{
 use super::{
     Application, ArrangeCtx, COMMAND_HISTORY_LENGTH, Command, CommandController, CommandCtx,
     CommandDelivery, CommandKey, CommandTarget, EventCtx, EventPhase, EventRoutePhase, FocusScope,
-    FocusScopeState, FocusState, FramePacing, FrameSchedule, LayerOptions, MeasureCtx, Motion,
-    OVERLAY_DISMISS_REQUEST, OverlayDismissReason, OverlayFocusBehavior, OverlayKind,
-    OverlayOptions, OverlayTraceKind, PaintBoundaryMode, PaintCtx, RenderOutput, Runtime,
-    SceneStatisticsDetailMode, SemanticsCtx, SingleChild, StackSurfaceOptions, Widget,
+    FocusScopeState, FocusState, FramePacing, FrameSchedule, InheritedValues, LayerOptions,
+    MeasureCtx, Motion, OVERLAY_DISMISS_REQUEST, OverlayDismissReason, OverlayFocusBehavior,
+    OverlayKind, OverlayOptions, OverlayTraceKind, PaintBoundaryMode, PaintCtx, RenderOutput,
+    Runtime, SceneStatisticsDetailMode, SemanticsCtx, SingleChild, StackSurfaceOptions, Widget,
     WidgetChildren, WidgetDiagnosticsCtx, WidgetGraphSnapshot, WidgetNodeSnapshot,
     WidgetPodMutVisitor, WidgetPodVisitor, WindowBuilder, WindowIcon, WindowRenderOptions,
     root_repaint_covers_graph_changes, set_window_render_options,
@@ -4564,6 +4564,246 @@ fn cursor_follows_what_a_new_frame_puts_under_a_resting_pointer() {
         runtime.window_cursor_state(window_id).unwrap().icon,
         CursorIcon::Pointer
     );
+}
+
+/// A value of an application's own, to provide and inherit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tint(u32);
+
+#[derive(Default)]
+struct TintLog {
+    measures: usize,
+    paints: usize,
+    measured: Vec<Option<Tint>>,
+    painted: Vec<Option<Tint>>,
+    on_press: Vec<Option<Tint>>,
+}
+
+/// A leaf that reads `Tint` in the passes it is told to, and counts how
+/// often each pass runs.
+struct TintReader {
+    log: Rc<RefCell<TintLog>>,
+    in_measure: bool,
+    in_paint: bool,
+}
+
+impl TintReader {
+    fn new(in_measure: bool, in_paint: bool) -> (Self, Rc<RefCell<TintLog>>) {
+        let log = Rc::new(RefCell::new(TintLog::default()));
+        let reader = Self {
+            log: Rc::clone(&log),
+            in_measure,
+            in_paint,
+        };
+        (reader, log)
+    }
+}
+
+impl Widget for TintReader {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let Event::Pointer(pointer) = event
+            && pointer.kind == PointerEventKind::Down
+        {
+            self.log.borrow_mut().on_press.push(ctx.inherited::<Tint>());
+        }
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let mut log = self.log.borrow_mut();
+        log.measures += 1;
+        if self.in_measure {
+            log.measured.push(ctx.inherited::<Tint>());
+        }
+        constraints.clamp(Size::new(120.0, 40.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        let mut log = self.log.borrow_mut();
+        log.paints += 1;
+        if self.in_paint {
+            log.painted.push(ctx.inherited::<Tint>());
+        }
+        ctx.fill_bounds(Color::WHITE);
+    }
+}
+
+/// A container that provides the values in `values`, which a test can
+/// replace, and holds one child.
+struct TintScope {
+    values: Rc<RefCell<Option<InheritedValues>>>,
+    /// What the container itself reads of `Tint` when it is measured, if it
+    /// is asked to read it. A container that reads the value is measured
+    /// again when the value changes, and its child with it.
+    own: Option<Rc<Cell<Option<Tint>>>>,
+    child: SingleChild,
+}
+
+impl TintScope {
+    fn new<W: Widget + 'static>(values: Option<InheritedValues>, child: W) -> Self {
+        Self {
+            values: Rc::new(RefCell::new(values)),
+            own: None,
+            child: SingleChild::new(child),
+        }
+    }
+}
+
+impl Widget for TintScope {
+    fn provides(&self) -> Option<InheritedValues> {
+        self.values.borrow().clone()
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if let Some(own) = &self.own {
+            own.set(ctx.inherited::<Tint>());
+        }
+        self.child.measure(ctx, constraints)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.child.paint(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.child.visit_children(visitor);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.child.visit_children_mut(visitor);
+    }
+}
+
+/// Opens a window of a set size, which measures again only what changed.
+fn open_window(builder: WindowBuilder) -> (Runtime, sui_core::WindowId) {
+    let mut runtime = Application::new().window(builder).build().unwrap();
+    let window_id = runtime.window_ids()[0];
+    runtime
+        .handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(320.0, 180.0))),
+        )
+        .unwrap();
+    let _ = runtime.render(window_id).unwrap();
+    (runtime, window_id)
+}
+
+#[test]
+fn widget_reads_the_nearest_value_provided_above_it() {
+    // Nothing provides a tint.
+    let (reader, log) = TintReader::new(true, true);
+    let _ = open_window(WindowBuilder::new().root(TintScope::new(None, reader)));
+    assert_eq!(log.borrow().measured, [None]);
+    assert_eq!(log.borrow().painted, [None]);
+
+    // The window provides one to every widget in it.
+    let (reader, log) = TintReader::new(true, true);
+    let _ = open_window(
+        WindowBuilder::new()
+            .provide(Tint(1))
+            .root(TintScope::new(None, reader)),
+    );
+    assert_eq!(log.borrow().measured, [Some(Tint(1))]);
+    assert_eq!(log.borrow().painted, [Some(Tint(1))]);
+
+    // A widget on the way down provides another, which hides the window's.
+    // A widget between that one and the reader that provides nothing, or a
+    // value of another type, changes nothing.
+    let (reader, log) = TintReader::new(true, true);
+    let (mut runtime, window_id) =
+        open_window(WindowBuilder::new().provide(Tint(1)).root(TintScope::new(
+            Some(InheritedValues::new().with(Tint(2))),
+            TintScope::new(
+                Some(InheritedValues::new().with("another type")),
+                TintScope::new(None, reader),
+            ),
+        )));
+    assert_eq!(log.borrow().measured, [Some(Tint(2))]);
+    assert_eq!(log.borrow().painted, [Some(Tint(2))]);
+
+    // An event handler reads the value as it is.
+    runtime
+        .handle_event(
+            window_id,
+            Event::Pointer(PointerEvent::new(
+                PointerEventKind::Down,
+                Point::new(10.0, 10.0),
+            )),
+        )
+        .unwrap();
+    assert_eq!(log.borrow().on_press, [Some(Tint(2))]);
+}
+
+#[test]
+fn widget_sees_the_value_it_provides_itself() {
+    let (reader, _) = TintReader::new(false, false);
+    let mut scope = TintScope::new(Some(InheritedValues::new().with(Tint(9))), reader);
+    let own = Rc::new(Cell::new(None));
+    scope.own = Some(Rc::clone(&own));
+    let _ = open_window(WindowBuilder::new().provide(Tint(1)).root(scope));
+    assert_eq!(own.get(), Some(Tint(9)));
+}
+
+#[test]
+fn change_of_an_inherited_value_reaches_the_widgets_that_read_it_and_no_others() {
+    let open = |in_measure, in_paint| {
+        let tint = Signal::new(Tint(1));
+        let (reader, log) = TintReader::new(in_measure, in_paint);
+        let (runtime, window_id) = open_window(WindowBuilder::new().root(TintScope::new(
+            Some(InheritedValues::new().with_source(tint.clone())),
+            reader,
+        )));
+        (runtime, window_id, tint, log)
+    };
+
+    // Read in measure: the widget is measured again.
+    let (mut runtime, window_id, tint, log) = open(true, false);
+    assert_eq!(log.borrow().measured, [Some(Tint(1))]);
+    tint.set(Tint(2));
+    assert!(runtime.needs_render(window_id).unwrap());
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!(log.borrow().measured, [Some(Tint(1)), Some(Tint(2))]);
+
+    // Read in paint only: the widget is painted again and not measured.
+    let (mut runtime, window_id, tint, log) = open(false, true);
+    assert_eq!((log.borrow().measures, log.borrow().paints), (1, 1));
+    tint.set(Tint(2));
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!(log.borrow().painted, [Some(Tint(1)), Some(Tint(2))]);
+    assert_eq!(log.borrow().measures, 1);
+
+    // Not read: the widget is left alone.
+    let (mut runtime, window_id, tint, log) = open(false, false);
+    tint.set(Tint(2));
+    assert!(!runtime.needs_render(window_id).unwrap());
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!((log.borrow().measures, log.borrow().paints), (1, 1));
+}
+
+#[test]
+fn widget_follows_a_provider_that_changes_what_it_provides() {
+    let (reader, log) = TintReader::new(true, true);
+    let scope = TintScope::new(Some(InheritedValues::new().with(Tint(1))), reader);
+    let values = Rc::clone(&scope.values);
+    let (mut runtime, window_id) = open_window(WindowBuilder::new().root(scope));
+    assert_eq!(log.borrow().measured, [Some(Tint(1))]);
+
+    // The provider is measured again and names another set of values. The
+    // widget under it stands in a new scope, so it is measured and painted
+    // again although nothing else about it changed.
+    *values.borrow_mut() = Some(InheritedValues::new().with(Tint(7)));
+    runtime
+        .handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(400.0, 300.0))),
+        )
+        .unwrap();
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!(log.borrow().measured.last(), Some(&Some(Tint(7))));
+    assert_eq!(log.borrow().painted.last(), Some(&Some(Tint(7))));
 }
 
 #[test]

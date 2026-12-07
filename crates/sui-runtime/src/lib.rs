@@ -5,6 +5,7 @@ mod command;
 mod command_history;
 mod diagnostics;
 mod icons;
+mod inherited;
 mod layout_work;
 mod logo;
 mod measure_cache;
@@ -68,6 +69,7 @@ pub use diagnostics::{
     window_scene_statistics_detail_mode,
 };
 pub use icons::{IconSet, clear_icon_set, has_icon_set, install_icon_set};
+pub use inherited::InheritedValues;
 #[doc(hidden)]
 pub use layout_work::record_scrollbar_gutter_iteration;
 pub use layout_work::{
@@ -1404,6 +1406,8 @@ struct WindowState {
     /// Whether `previous_graph` holds the graph from before this frame's
     /// first layout.
     previous_graph_saved: bool,
+    /// The values the window provides to every widget in it.
+    inherited: Option<Rc<inherited::InheritedScope>>,
 }
 
 impl WindowState {
@@ -1417,6 +1421,7 @@ impl WindowState {
         root: WidgetPod,
         command_listeners: CommandListeners,
         command_sender: CommandSender,
+        inherited: InheritedValues,
     ) -> Self {
         let focus = FocusState {
             focused_widget: None,
@@ -1492,6 +1497,7 @@ impl WindowState {
             painted_render_options: None,
             previous_graph: WidgetGraph::default(),
             previous_graph_saved: false,
+            inherited: inherited::InheritedScope::resolve(None, None, Some(inherited)),
         }
     }
 
@@ -4895,6 +4901,7 @@ impl WindowState {
             self.frame_time(),
         );
         measure_ctx.set_query_cache(self.measure_queries.clone());
+        measure_ctx.set_inherited(self.inherited.clone());
         layout_work::record(|work| work.layout_passes += 1);
         let measure_started = layout_work::started();
         let measured_root = if self.schedule.measure || self.viewport.is_none() {

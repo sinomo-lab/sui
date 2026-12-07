@@ -2130,6 +2130,10 @@ classification = "bound"
 bindings = ["PropertyRow"]
 
 [[rust_widget]]
+name = "Provide"
+classification = "rust-only"
+
+[[rust_widget]]
 name = "RadioButton"
 classification = "bound"
 bindings = ["RadioButton"]
@@ -2313,6 +2317,10 @@ bindings = ["TextInput"]
 name = "TextSurface"
 classification = "equivalent"
 bindings = ["TextArea"]
+
+[[rust_widget]]
+name = "ThemeScope"
+classification = "rust-only"
 
 [[rust_widget]]
 name = "ToolPalette"

@@ -15,6 +15,7 @@ use crate::{
     Command, CommandDelivery, CommandKey, CommandSender, CommandTarget,
     command::{QueuedCommand, queued_command},
     diagnostics::{WidgetTimingPhase, record_widget_timing, start_widget_timing},
+    inherited::{self, InheritedScope, InheritedValues},
     motion::{FrameClock, Motion},
     overlay::OverlayOptions,
     reactive::{ObservationPhase, ObservationScope},
@@ -340,6 +341,20 @@ pub trait Widget {
     /// the panel holds there. The runtime asks from the root down and takes
     /// the first choice. Use [`Self::cursor_at`] for everything else.
     fn capture_cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
+        None
+    }
+
+    /// The values this widget provides to itself and to every widget under
+    /// it, however deep. A widget reads the nearest value of a type from its
+    /// context, as with [`MeasureCtx::inherited`], and a value provided here
+    /// hides one of the same type from further up.
+    ///
+    /// Build the set once and return a clone of it. The runtime tells one
+    /// set from another by identity, and measures the subtree again when a
+    /// widget returns a different one. To change a value, provide it from a
+    /// source such as a `Signal` and set the signal: only the widgets that
+    /// read the value are then measured or painted again.
+    fn provides(&self) -> Option<InheritedValues> {
         None
     }
 
@@ -1094,6 +1109,9 @@ pub struct WidgetPod {
     force_paint_boundary: bool,
     inert: bool,
     observed_phases: Cell<u8>,
+    /// What this widget sees of the values provided above it and by itself,
+    /// as of its last measure. Every context made for the widget carries it.
+    inherited: Option<Rc<InheritedScope>>,
     widget: Box<dyn Widget>,
 }
 
@@ -1163,8 +1181,34 @@ impl WidgetPod {
             force_paint_boundary: false,
             inert: false,
             observed_phases: Cell::new(0),
+            inherited: None,
             widget,
         }
+    }
+
+    /// Takes up the scope of inherited values this widget stands in: the
+    /// values `above` it, with its own over them. Returns whether that is a
+    /// different scope from the one the widget had, as when the widget was
+    /// moved under another provider. What was measured under the old scope
+    /// no longer holds then.
+    fn adopt_inherited(&mut self, above: Option<&Rc<InheritedScope>>) -> bool {
+        let scope = InheritedScope::resolve(self.inherited.as_ref(), above, self.widget.provides());
+        if inherited::same_scope(self.inherited.as_ref(), scope.as_ref()) {
+            return false;
+        }
+        self.inherited = scope;
+        self.layout_state.measure_valid = false;
+        self.layout_state.arrange_valid = false;
+        // Sizes probed under the old scope are not this widget's any more,
+        // here or in the window's shared cache.
+        if let Some(cache) = &mut self.probe_cache {
+            let revision = cache.revision.wrapping_add(1);
+            **cache = ProbeCache {
+                revision,
+                ..Default::default()
+            };
+        }
+        true
     }
 
     pub const fn id(&self) -> WidgetId {
@@ -1264,6 +1308,7 @@ impl WidgetPod {
     ) -> Size {
         crate::layout_work::record(|work| work.probe_requests += 1);
         self.invalidate_probes(parent_ctx);
+        self.adopt_inherited(parent_ctx.inherited.as_ref());
         if let Some(size) = self.probe_cache.as_ref().and_then(|cache| {
             cache
                 .measurements
@@ -1384,6 +1429,10 @@ impl WidgetPod {
         //   without recursing.
         let force = parent_ctx.child_force();
         let must_remeasure = self.invalidate_probes(parent_ctx);
+        // A widget that now stands in another scope of inherited values is
+        // measured again, and so is everything under it as the measure
+        // reaches it.
+        let scope_changed = self.adopt_inherited(parent_ctx.inherited.as_ref());
         if !probing
             && !must_remeasure
             && self.layout_state.measure_valid
@@ -1405,6 +1454,11 @@ impl WidgetPod {
 
         let mut child_ctx = parent_ctx.child(self.id, self.layout_state.arranged_bounds, force);
         child_ctx.probing = probing;
+        child_ctx.set_inherited(self.inherited.clone());
+        if scope_changed {
+            child_ctx.request_paint();
+            child_ctx.request_semantics();
+        }
         let started = start_widget_timing();
         let observations = ObservationScope::new(
             parent_ctx.window_id(),
@@ -1464,6 +1518,7 @@ impl WidgetPod {
             Axis::Vertical => work.intrinsic_vertical += 1,
         });
         self.invalidate_probes(parent_ctx);
+        self.adopt_inherited(parent_ctx.inherited.as_ref());
         let axis_index = match axis {
             Axis::Horizontal => 0,
             Axis::Vertical => 1,
@@ -1482,6 +1537,7 @@ impl WidgetPod {
         let force = parent_ctx.child_force();
         let mut child_ctx = parent_ctx.child(self.id, self.layout_state.arranged_bounds, force);
         child_ctx.probing = true;
+        child_ctx.set_inherited(self.inherited.clone());
         // The default intrinsic implementation invokes Widget::measure directly.
         // Its scalar result does not describe the retained final measurement.
         self.layout_state.measure_valid = false;
@@ -1519,11 +1575,14 @@ impl WidgetPod {
     /// usually with [`Self::measured_size`]. A value that is not finite
     /// counts as none.
     pub fn first_baseline(&self, parent_ctx: &MeasureCtx, size: Size) -> Option<f32> {
-        let ctx = parent_ctx.child(
+        let mut ctx = parent_ctx.child(
             self.id,
             self.layout_state.arranged_bounds,
             parent_ctx.child_force(),
         );
+        // The widget reads the values it inherits, its own among them, as
+        // it does when it is measured.
+        ctx.set_inherited(self.inherited.clone());
         self.widget
             .first_baseline(&ctx, size)
             .filter(|baseline| baseline.is_finite())
@@ -1585,6 +1644,7 @@ impl WidgetPod {
             self.layout_state.presentation_transform,
             Rc::clone(parent_ctx.scope_rc()),
         );
+        child_ctx.inherited = self.inherited.clone();
         // Event dispatch may eagerly arrange before render compares the graph.
         // Record damage only for a committed size change, never a measure probe.
         if size_changed {
@@ -1664,6 +1724,7 @@ impl WidgetPod {
             presentation_transform,
         )
         .with_frame_time(parent_ctx.frame_time);
+        child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = output_cache.clone();
         let (mut scene, images, mut widget_paint_bounds, mut ime_composition_rect) =
             if let Some(fragment) = cached {
@@ -1798,6 +1859,7 @@ impl WidgetPod {
             parent_ctx.focused_widget_id(),
             presentation_transform,
         );
+        child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = output_cache.clone();
         let mut nodes = {
             crate::layout_work::record(|work| work.semantics_executions += 1);
@@ -2062,6 +2124,7 @@ impl WidgetPod {
             services.clone(),
             command_sender.clone(),
         );
+        ctx.inherited = self.inherited.clone();
         self.widget.event(&mut ctx, &local_event);
         let mut drag_requests = ctx.take_drag_requests();
         for request in &mut drag_requests {
@@ -2111,6 +2174,7 @@ impl WidgetPod {
             services.clone(),
             command_sender.clone(),
         );
+        ctx.inherited = self.inherited.clone();
         self.widget.command(&mut ctx, command);
         ctx.into_dispatch()
     }
@@ -2136,6 +2200,7 @@ impl WidgetPod {
             services.clone(),
             command_sender.clone(),
         );
+        ctx.inherited = self.inherited.clone();
         self.widget.focus_changed(&mut ctx, focused);
         EventDispatch {
             handled: ctx.is_handled(),
@@ -2173,6 +2238,7 @@ impl WidgetPod {
             services.clone(),
             command_sender.clone(),
         );
+        ctx.inherited = self.inherited.clone();
         self.widget.focus_within_changed(&mut ctx, within);
         EventDispatch {
             handled: ctx.is_handled(),
@@ -2626,6 +2692,7 @@ pub struct EventCtx {
     drop_acceptances: Vec<DropAcceptanceRequest>,
     posted_events: Vec<PostedEventRequest>,
     posted_commands: Vec<PostedCommandRequest>,
+    inherited: Option<Rc<InheritedScope>>,
 }
 
 impl EventCtx {
@@ -2661,7 +2728,16 @@ impl EventCtx {
             drop_acceptances: Vec::new(),
             posted_events: Vec::new(),
             posted_commands: Vec::new(),
+            inherited: None,
         }
+    }
+
+    /// The nearest value of type `T` that this widget, one of its ancestors
+    /// or the window provides, as it is now, or `None` when none does.
+    /// Handling an event does not follow the value: read it in measure or
+    /// paint for the widget to be measured or painted again when it changes.
+    pub fn inherited<T: 'static>(&self) -> Option<T> {
+        inherited::source::<T>(self.inherited.as_ref()).map(|source| source.get())
     }
 
     fn into_dispatch(mut self) -> EventDispatch {
@@ -3236,6 +3312,7 @@ pub struct MeasureCtx {
     probing: bool,
     query_cache: Option<crate::measure_cache::SharedQueryCache>,
     query_context: Option<crate::measure_cache::QueryContext>,
+    inherited: Option<Rc<InheritedScope>>,
 }
 
 impl MeasureCtx {
@@ -3284,6 +3361,7 @@ impl MeasureCtx {
             probing: false,
             query_cache: None,
             query_context: None,
+            inherited: None,
         }
     }
 
@@ -3358,7 +3436,13 @@ impl MeasureCtx {
         child.probing = self.probing;
         child.query_cache = self.query_cache.clone();
         child.query_context = self.query_context;
+        child.inherited = self.inherited.clone();
         child
+    }
+
+    /// Sets the values the widget this context is for sees from above.
+    pub(crate) fn set_inherited(&mut self, inherited: Option<Rc<InheritedScope>>) {
+        self.inherited = inherited;
     }
 
     pub const fn window_id(&self) -> WindowId {
@@ -3367,6 +3451,13 @@ impl MeasureCtx {
 
     pub const fn widget_id(&self) -> WidgetId {
         self.widget_id
+    }
+
+    /// The nearest value of type `T` that this widget, one of its ancestors
+    /// or the window provides, or `None` when none does. The widget is
+    /// measured again when the value changes.
+    pub fn inherited<T: 'static>(&self) -> Option<T> {
+        inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
     }
 
     /// Read an observable whose changes affect measurement.
@@ -3553,6 +3644,7 @@ pub struct ArrangeCtx {
     scope: Rc<ArrangeScope>,
     invalidations: Vec<InvalidationRequest>,
     wake_requests: Vec<WakeRequest>,
+    inherited: Option<Rc<InheritedScope>>,
 }
 
 impl ArrangeCtx {
@@ -3612,6 +3704,7 @@ impl ArrangeCtx {
             scope,
             invalidations: Vec::new(),
             wake_requests: Vec::new(),
+            inherited: None,
         }
     }
 
@@ -3633,6 +3726,13 @@ impl ArrangeCtx {
 
     pub(crate) fn scope_rc(&self) -> &Rc<ArrangeScope> {
         &self.scope
+    }
+
+    /// The nearest value of type `T` that this widget, one of its ancestors
+    /// or the window provides, or `None` when none does. The widget is
+    /// arranged again when the value changes.
+    pub fn inherited<T: 'static>(&self) -> Option<T> {
+        inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
     }
 
     /// Read an observable whose changes affect arrangement.
@@ -3820,6 +3920,7 @@ pub struct PaintCtx {
     widget_paint_bounds: Vec<(WidgetId, Rect)>,
     ime_composition_rect: Option<Rect>,
     frame_time: f64,
+    inherited: Option<Rc<InheritedScope>>,
 }
 
 macro_rules! impl_animate_ctx {
@@ -3939,6 +4040,7 @@ impl PaintCtx {
             widget_paint_bounds: Vec::new(),
             ime_composition_rect: None,
             frame_time: 0.0,
+            inherited: None,
         }
     }
 
@@ -3963,6 +4065,13 @@ impl PaintCtx {
 
     pub const fn presentation_transform(&self) -> Transform {
         self.presentation_transform
+    }
+
+    /// The nearest value of type `T` that this widget, one of its ancestors
+    /// or the window provides, or `None` when none does. The widget is
+    /// painted again when the value changes.
+    pub fn inherited<T: 'static>(&self) -> Option<T> {
+        inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
     }
 
     /// Read an observable whose changes affect painting.
@@ -4315,6 +4424,7 @@ impl PaintCtx {
             presentation_transform,
         )
         .with_frame_time(self.frame_time);
+        child_ctx.inherited = self.inherited.clone();
         let output = paint(&mut child_ctx);
         let (scene, images, mut widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();
 
@@ -4393,6 +4503,7 @@ impl PaintCtx {
             self.presentation_transform,
         )
         .with_frame_time(self.frame_time);
+        child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = self.output_cache.clone();
         let output = paint(&mut child_ctx);
         self.output_reusable &= child_ctx.output_reusable;
@@ -4506,6 +4617,7 @@ pub struct SemanticsCtx {
     bounds: Rect,
     presentation_transform: Transform,
     nodes: Vec<SemanticsNode>,
+    inherited: Option<Rc<InheritedScope>>,
 }
 
 impl SemanticsCtx {
@@ -4544,6 +4656,7 @@ impl SemanticsCtx {
             bounds,
             presentation_transform,
             nodes: Vec::new(),
+            inherited: None,
         }
     }
 
@@ -4553,6 +4666,13 @@ impl SemanticsCtx {
 
     pub const fn widget_id(&self) -> WidgetId {
         self.widget_id
+    }
+
+    /// The nearest value of type `T` that this widget, one of its ancestors
+    /// or the window provides, or `None` when none does. The widget's
+    /// semantics are built again when the value changes.
+    pub fn inherited<T: 'static>(&self) -> Option<T> {
+        inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
     }
 
     /// Read an observable whose changes affect semantics.

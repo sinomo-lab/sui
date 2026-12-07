@@ -4,8 +4,10 @@ use sui_core::{Error, FontHandle, ImageHandle, Point, Result, Size, UrlPolicy, W
 use sui_scene::RegisteredImage;
 use sui_text::RegisteredFont;
 
+use sui_reactive::Observable;
+
 use crate::{
-    Runtime, WindowState,
+    InheritedValues, Runtime, WindowState,
     command::{CommandController, CommandCtx, CommandKey, CommandListeners, CommandSender},
     logo::DEFAULT_SUI_LOGO_SVG,
     widget::{Widget, WidgetPod},
@@ -18,6 +20,7 @@ pub struct WindowBuilder {
     initial_position: Option<Point>,
     root: Option<WidgetPod>,
     command_listeners: CommandListeners,
+    inherited: InheritedValues,
 }
 
 impl WindowBuilder {
@@ -29,6 +32,7 @@ impl WindowBuilder {
             initial_position: None,
             root: None,
             command_listeners: CommandListeners::default(),
+            inherited: InheritedValues::new(),
         }
     }
 
@@ -75,6 +79,32 @@ impl WindowBuilder {
         self
     }
 
+    /// Provides `value` to every widget of the window, as a widget provides
+    /// values to the widgets under it with [`Widget::provides`]. A widget
+    /// reads it from its context, as with [`MeasureCtx::inherited`], unless a
+    /// widget between it and the root provides a value of the same type.
+    ///
+    /// [`MeasureCtx::inherited`]: crate::MeasureCtx::inherited
+    pub fn provide<T>(mut self, value: T) -> Self
+    where
+        T: Clone + 'static,
+    {
+        self.inherited = self.inherited.with(value);
+        self
+    }
+
+    /// Provides a value that follows `source`, such as a `Signal<T>`, to
+    /// every widget of the window. The widgets that read the value are
+    /// measured or painted again when it changes.
+    pub fn provide_from<T, O>(mut self, source: O) -> Self
+    where
+        T: 'static,
+        O: Observable<T> + 'static,
+    {
+        self.inherited = self.inherited.with_source(source);
+        self
+    }
+
     /// Attach a non-widget controller whose lifetime is exactly this window's
     /// lifetime.
     pub fn controller(mut self, controller: impl CommandController + 'static) -> Self {
@@ -110,6 +140,7 @@ impl WindowBuilder {
             root,
             self.command_listeners,
             command_sender,
+            self.inherited,
         ))
     }
 }

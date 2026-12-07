@@ -19,6 +19,7 @@ mod editable_text;
 mod editor;
 mod frame;
 pub mod hdr_theme;
+mod inherit;
 pub mod layout_policy;
 pub mod media;
 pub mod overlay;
@@ -110,6 +111,7 @@ pub use hdr_theme::{
     WidgetLuminanceRole, WidgetMaterialRole, resolve_effect_role, resolve_luminance_role,
     resolve_material_role, resolve_semantic_color, resolve_widget_hdr_style,
 };
+pub use inherit::{Provide, ThemeContext, ThemeScope};
 pub use layout_policy::{
     AspectRatio, AspectRatioFit, Grid, GridCell, LayoutTransition, SafeArea, SafeAreaEdges,
 };

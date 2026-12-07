@@ -277,6 +277,53 @@ selection, or editor state across reconciliation.
 Virtualized widgets may expose only the mounted subset, but their generated
 semantics still need stable IDs and correct parent relationships.
 
+## Providing Values to a Subtree
+
+A widget can provide values to every widget under it, however deep, without
+handing them through each constructor on the way. `Provide` does it for any
+subtree:
+
+```rust,ignore
+use sui::prelude::*;
+
+#[derive(Clone, PartialEq)]
+struct EditorTokens {
+    gutter_width: f32,
+}
+
+fn editor_pane(editor: impl Widget + 'static) -> impl Widget {
+    Provide::new(EditorTokens { gutter_width: 48.0 }, editor)
+}
+```
+
+A widget under it reads the nearest value of a type from its context:
+
+```rust,ignore
+fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    let gutter = ctx
+        .inherited::<EditorTokens>()
+        .map_or(40.0, |tokens| tokens.gutter_width);
+    // ...
+}
+```
+
+A value is found by its type, so give each kind of value a type of its own
+rather than providing a bare `f32`. A value provided nearer the reader hides
+one of the same type from further up. `WindowBuilder::provide` provides a
+value to a whole window.
+
+Provide a value from a `Signal`, with `Provide::from_source` or
+`WindowBuilder::provide_from`, to change it later. A read in measure, arrange,
+paint, or semantics follows the value: when the signal changes, the runtime
+runs that pass again for the widgets that read it, and for no others. A read
+in an event handler gets the value as it is.
+
+A custom container provides values by returning them from `Widget::provides`.
+Build the `InheritedValues` once and return a clone of it. The runtime tells
+one set from another by identity, and measures the subtree again when a
+widget returns a different one. The values a widget provides apply to the
+widget itself as well as to what is under it.
+
 ## Painting Contract
 
 `PaintCtx` emits a renderer-neutral `Scene`. Frequently used operations are:

@@ -125,6 +125,14 @@ Baseline alignment adds to the layout types:
   `flex_layout`, `flex_layout_with_probes`, and `arrange_flex`, and
   `FlexLineLayout::baseline` reports the baseline a line's baseline group
   shares.
+- A widget can provide values to every widget under it. `Provide::new(value,
+  child)` provides a value of any type to a subtree, `WindowBuilder::provide`
+  provides one to a whole window, and a custom container provides them by
+  returning an `InheritedValues` from `Widget::provides`. A widget reads the
+  nearest value of a type with `ctx.inherited::<T>()` in measure, arrange,
+  paint, semantics, or an event handler. A value provided from a `Signal` can
+  change: the widgets that read it are measured or painted again, and no
+  others.
 
 ### Overlays
 

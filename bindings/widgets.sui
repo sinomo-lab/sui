@@ -70,6 +70,7 @@ rust-widget Presence bound Presence
 rust-widget PresetStrip bound PresetStrip
 rust-widget ProgressBar bound ProgressBar
 rust-widget PropertyRow bound PropertyRow
+rust-widget Provide rust-only
 rust-widget RadioButton bound RadioButton
 rust-widget RadioGroup bound RadioGroup
 rust-widget RebuildOnChange bound RebuildOnChange
@@ -107,6 +108,7 @@ rust-widget Tabs bound Tabs
 rust-widget TextArea bound TextArea
 rust-widget TextInput bound TextInput
 rust-widget TextSurface equivalent TextArea
+rust-widget ThemeScope rust-only
 rust-widget ToolPalette bound ToolPalette
 rust-widget Toolbar bound Toolbar
 rust-widget Tooltip bound Tooltip
