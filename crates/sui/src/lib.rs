@@ -222,7 +222,7 @@ pub use sui_widgets::{
     paint_text, paint_text_block, paint_text_cell, paint_text_line, paint_text_line_elided,
     paint_theme_glow, paint_theme_inset_shadow, paint_theme_shadow, place_overlay,
     resolve_effect_role, resolve_luminance_role, resolve_material_role, resolve_semantic_color,
-    resolve_widget_hdr_style, wrap_text_lines,
+    resolve_widget_hdr_style, text_line_baseline, wrap_text_lines,
 };
 pub use sui_widgets::{
     ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
@@ -864,7 +864,7 @@ pub mod prelude {
         VirtualTableRowContext, VirtualTableSortDirection, VirtualTableState,
         VirtualViewportSnapshot, WakeEvent, WeakObserver, Widget, WidgetChildren, WidgetPod,
         WidgetShader, Window, WindowCursorState, WindowRenderOptions, paint_text, paint_text_line,
-        paint_text_line_elided,
+        paint_text_line_elided, text_line_baseline,
     };
     pub use crate::{
         ElidedLine, Paragraph, TextAlign, TextOverflow, TextPlacement, TextShaper, VerticalAlign,

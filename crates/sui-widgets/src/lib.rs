@@ -147,7 +147,7 @@ pub use selection::{
 };
 pub use text_align::{
     ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign, paint_text,
-    paint_text_line, paint_text_line_elided, wrap_text_lines,
+    paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,
 };
 pub use text_command::{TEXT_COMMAND, TextCommand};
 pub use text_surface::{

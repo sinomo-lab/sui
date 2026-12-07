@@ -231,8 +231,21 @@ fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
 }
 ```
 
-Text centered vertically in its bounds depends on `size`; a widget that
-needs text metrics it did not keep can measure them through `ctx.layout()`.
+Text centered vertically in its bounds depends on `size`. The text helpers
+report the baseline they paint at: `Paragraph::first_baseline(ctx, height,
+vertical)` for a paragraph painted in a rect that tall,
+`text_line_baseline(ctx, height, text, &style)` for a line painted by
+`paint_text_line`, and `ElidedLine::baseline(ctx, height)` for a fitted
+line. Add where the text's rect starts below the widget's top edge:
+
+```rust,ignore
+fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+    // One line painted in the bounds inset by the padding.
+    let height = size.height - self.padding.top - self.padding.bottom;
+    Some(self.padding.top + text_line_baseline(ctx, height, &self.text, &self.style)?)
+}
+```
+
 The default, `None`, reports no baseline, and a parent aligns the widget by
 its bottom edge. That suits icons, images, and other content without text.
 

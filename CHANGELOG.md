@@ -120,7 +120,10 @@ Baseline alignment adds to the layout types:
   the baseline of their text; `Padding`, `SizedBox`, `Align`, `Background`,
   `SemanticRegion`, `CursorRegion`, `Tooltip`, and `FocusScope` report their
   child's; `Stack` that of its first child with one; and `Flex` that of its
-  first line's baseline group or else of its first child, as in CSS.
+  first line's baseline group or else of its first child, as in CSS. A custom
+  widget that paints text gets the baseline to report from
+  `Paragraph::first_baseline`, `text_line_baseline`, or
+  `ElidedLine::baseline`.
 - `FlexItemMeasure` carries an item's size and first baseline into
   `flex_layout`, `flex_layout_with_probes`, and `arrange_flex`, and
   `FlexLineLayout::baseline` reports the baseline a line's baseline group

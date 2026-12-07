@@ -335,6 +335,20 @@ impl Paragraph {
             .map_or(0, |layout| layout.lines().len())
     }
 
+    /// How far below the top of a rect `height` tall the paragraph's first
+    /// baseline lies where [`paint`](Self::paint) draws it with `vertical`.
+    /// A widget that paints the paragraph across its bounds returns this,
+    /// for the height of its size, from `Widget::first_baseline`. `None`
+    /// for a paragraph without lines.
+    pub fn first_baseline(
+        &self,
+        ctx: &MeasureCtx,
+        height: f32,
+        vertical: VerticalAlign,
+    ) -> Option<f32> {
+        paragraph_first_baseline(ctx.window_id(), height, self.layout.as_ref()?, vertical)
+    }
+
     /// Paint into `rect`, placed vertically by `vertical` and horizontally by
     /// the alignment the paragraph was laid out with.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, vertical: VerticalAlign) {
@@ -476,6 +490,24 @@ pub fn paint_text(
     let placement = placement.into();
     let paragraph = Paragraph::new(ctx, text, style, placement.horizontal, rect.width());
     paragraph.paint(ctx, rect, placement.vertical);
+}
+
+/// How far below the top of a rect `height` tall the baseline of `text`
+/// lies where [`paint_text_line`] draws it. A widget that paints one line
+/// of text returns this, added to where the line's rect starts in its
+/// bounds, from `Widget::first_baseline`. `None` where the text cannot be
+/// measured.
+pub fn text_line_baseline(
+    ctx: &MeasureCtx,
+    height: f32,
+    text: &str,
+    style: &TextStyle,
+) -> Option<f32> {
+    let measurement = ctx
+        .layout()
+        .measure_text(text.to_string(), style.clone())
+        .ok()?;
+    Some(centered_line_baseline(ctx.window_id(), height, measurement))
 }
 
 /// Paint `text` on one line in `rect`, never wrapping: centered vertically on
@@ -650,6 +682,13 @@ impl ElidedLine {
     /// The width the shown text takes.
     pub fn width(&self) -> f32 {
         self.width
+    }
+
+    /// How far below the top of a rect `height` tall the line's baseline
+    /// lies where [`paint`](Self::paint) draws it, as
+    /// [`text_line_baseline`] reports it.
+    pub fn baseline(&self, ctx: &MeasureCtx, height: f32) -> Option<f32> {
+        text_line_baseline(ctx, height, &self.text, &self.style)
     }
 
     /// Paint the line in `rect` as [`paint_text_line`] does, clipped to the
@@ -961,7 +1000,8 @@ mod tests {
 
     use super::{
         ELLIPSIS, ElidedLine, HorizontalTextAlignmentMode, Paragraph, TextPlacement, VerticalAlign,
-        aligned_text_layout_for_text_with_mode, paint_text, paint_text_line_elided,
+        aligned_text_layout_for_text_with_mode, paint_text, paint_text_line,
+        paint_text_line_elided, text_line_baseline,
     };
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -1136,6 +1176,73 @@ mod tests {
         assert!(
             (wrapped.first_baseline - alone.first_baseline).abs() < 0.001,
             "{wrapped:?} vs {alone:?}"
+        );
+    }
+
+    #[test]
+    fn reported_baselines_are_where_the_text_is_painted() {
+        // A paragraph, placed each way in a rect taller than it.
+        let rect = Rect::new(10.0, 20.0, 160.0, 300.0);
+        for vertical in [
+            VerticalAlign::Top,
+            VerticalAlign::Center,
+            VerticalAlign::Bottom,
+        ] {
+            let reported = Rc::new(RefCell::new(None));
+            let seen = Rc::clone(&reported);
+            let drawn = render(Probe {
+                measure: Some(Box::new(move |ctx| {
+                    let paragraph =
+                        Paragraph::new(ctx, PARAGRAPH, &style(), TextAlign::Start, rect.width());
+                    *seen.borrow_mut() = paragraph.first_baseline(ctx, rect.height(), vertical);
+                })),
+                paint: Box::new(move |ctx| {
+                    Paragraph::new(ctx, PARAGRAPH, &style(), TextAlign::Start, rect.width())
+                        .paint(ctx, rect, vertical);
+                }),
+            })
+            .remove(0);
+            let reported = reported
+                .borrow()
+                .expect("a paragraph with text has a baseline");
+            assert!(
+                (rect.y() + reported - drawn.first_baseline).abs() < 0.001,
+                "{vertical:?}: reported {reported} in {rect:?}, drawn {drawn:?}"
+            );
+        }
+
+        // One line, whole and fitted to a width that cuts it.
+        let line = Rect::new(20.0, 30.0, 300.0, 44.0);
+        let narrow = Rect::new(20.0, 130.0, 60.0, 28.0);
+        let reported = Rc::new(RefCell::new((None, None)));
+        let seen = Rc::clone(&reported);
+        let drawn = render(Probe {
+            measure: Some(Box::new(move |ctx| {
+                let fitted = ElidedLine::new(ctx, PARAGRAPH, &style(), narrow.width());
+                *seen.borrow_mut() = (
+                    text_line_baseline(ctx, line.height(), "Label", &style()),
+                    fitted.baseline(ctx, narrow.height()),
+                );
+            })),
+            paint: Box::new(move |ctx| {
+                paint_text_line(ctx, line, "Label", &style(), TextAlign::Start);
+                paint_text_line_elided(ctx, narrow, PARAGRAPH, &style(), TextAlign::Start);
+            }),
+        });
+        let [whole, fitted] = &drawn[..] else {
+            panic!("two texts are drawn: {drawn:?}");
+        };
+        let (whole_baseline, fitted_baseline) = *reported.borrow();
+        let whole_baseline = whole_baseline.expect("a line of text has a baseline");
+        let fitted_baseline = fitted_baseline.expect("a fitted line has a baseline");
+        assert!(fitted.text.ends_with(ELLIPSIS), "{fitted:?}");
+        assert!(
+            (line.y() + whole_baseline - whole.first_baseline).abs() < 0.001,
+            "reported {whole_baseline} in {line:?}, drawn {whole:?}"
+        );
+        assert!(
+            (narrow.y() + fitted_baseline - fitted.first_baseline).abs() < 0.001,
+            "reported {fitted_baseline} in {narrow:?}, drawn {fitted:?}"
         );
     }
 
