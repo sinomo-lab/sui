@@ -7,6 +7,7 @@ use crate::Progress;
 use crate::ResolvedEffectStyle;
 use crate::SemanticTone;
 use crate::ThemeTextToken;
+use crate::WidgetTheme;
 use crate::binding::Binding;
 use crate::composites::popups::TooltipPlacement;
 use crate::composites::status::{StatusBadge, paint_status_badge};
@@ -161,8 +162,7 @@ pub(super) fn coverage_dot_metrics(theme: &DefaultTheme) -> (f32, f32, f32) {
 }
 
 pub struct CoverageDots {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: String,
     pub(super) config: CoverageDotsConfig,
     pub(super) min_width: Option<f32>,
@@ -171,8 +171,7 @@ pub struct CoverageDots {
 impl CoverageDots {
     pub fn new(name: impl Into<String>, current: usize, target: usize) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             config: CoverageDotsConfig::new(current, target),
             min_width: None,
@@ -180,8 +179,7 @@ impl CoverageDots {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -189,7 +187,7 @@ impl CoverageDots {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -214,15 +212,13 @@ impl CoverageDots {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
 impl Widget for CoverageDots {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let target = self.config.normalized_target();
         if target == 0 {
@@ -258,6 +254,7 @@ impl Widget for CoverageDots {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         paint_coverage_dots_with_config(ctx, &self.resolved_theme(), ctx.bounds(), self.config);
     }
 
@@ -276,8 +273,7 @@ impl Widget for CoverageDots {
 }
 
 pub struct PlacementBadge {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) label: Binding<String>,
     pub(super) icon: Option<IconGlyph>,
     pub(super) tone: SemanticTone,
@@ -290,8 +286,7 @@ pub struct PlacementBadge {
 impl PlacementBadge {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: Binding::new(label.into()),
             icon: None,
             tone: SemanticTone::Neutral,
@@ -322,8 +317,7 @@ impl PlacementBadge {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -331,7 +325,7 @@ impl PlacementBadge {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -374,10 +368,7 @@ impl PlacementBadge {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn label(&self) -> String {
@@ -517,6 +508,7 @@ pub fn paint_placement_badge_with(
 
 impl Widget for PlacementBadge {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.label.observe(|label| {
             ctx.observe::<String, _>(label);
         });
@@ -550,6 +542,7 @@ impl Widget for PlacementBadge {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         paint_placement_badge(
             ctx,
@@ -576,8 +569,7 @@ impl Widget for PlacementBadge {
 }
 
 pub struct ProgressBar {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: String,
     pub(super) min: f64,
     pub(super) max: f64,
@@ -591,8 +583,7 @@ pub struct ProgressBar {
 impl ProgressBar {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             min: 0.0,
             max: 1.0,
@@ -605,8 +596,7 @@ impl ProgressBar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -614,7 +604,7 @@ impl ProgressBar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -659,10 +649,7 @@ impl ProgressBar {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
@@ -698,7 +685,8 @@ pub fn paint_progress_bar(
 }
 
 impl Widget for ProgressBar {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let min_height = if let Some(height) = self.height {
@@ -717,6 +705,7 @@ impl Widget for ProgressBar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let (_, tone_text) = theme.semantic_tone_colors(self.tone);
@@ -781,8 +770,7 @@ const SPINNER_STEP_SECONDS: f64 = 1.0 / SPINNER_DOTS as f64;
 /// the motion preference rules movement out.
 #[doc(alias = "BusyIndicator")]
 pub struct Spinner {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: String,
     pub(super) size: f32,
     pub(super) label: Option<String>,
@@ -796,8 +784,7 @@ pub struct Spinner {
 impl Spinner {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             size: 20.0,
             label: None,
@@ -815,8 +802,7 @@ impl Spinner {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -824,7 +810,7 @@ impl Spinner {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -848,10 +834,7 @@ impl Spinner {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
@@ -877,6 +860,7 @@ impl Widget for Spinner {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if self.timer.is_none() && !self.arming && sui_runtime::motion_policy().allows_movement() {
             // A timer starts from an event, so ask for one frame to start on.
             self.arming = true;
@@ -901,6 +885,7 @@ impl Widget for Spinner {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let indicator = self.indicator_rect(ctx.bounds());
@@ -1159,4 +1144,58 @@ pub(super) fn tooltip_tail(
         .line_to(Point::new(center_x + half_width, base_y))
         .line_to(Point::new(center_x, apex_y));
     builder.build()
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{CoverageDots, PlacementBadge, ProgressBar, Spinner};
+    use crate::{IconGlyph, SemanticTone, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn coverage_dots_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || CoverageDots::new("Replicas", 2, 3).tone(SemanticTone::Success),
+            CoverageDots::theme,
+        );
+    }
+
+    #[test]
+    fn placement_badges_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                PlacementBadge::new("Synced")
+                    .icon(IconGlyph::Check)
+                    .tone(SemanticTone::Success)
+                    .coverage(2, 3)
+                    .min_width(160.0)
+            },
+            PlacementBadge::theme,
+        );
+    }
+
+    #[test]
+    fn progress_bars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || ProgressBar::new("Export progress").value(0.42),
+            ProgressBar::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                ProgressBar::new("Export progress")
+                    .value(0.42)
+                    .show_value(true)
+            },
+            ProgressBar::theme,
+        );
+    }
+
+    #[test]
+    fn spinners_take_the_theme_of_their_scope() {
+        // The ring turns on a timer, which no frame the check renders lets
+        // fire, so every window shows the ring at its first step.
+        assert_follows_theme_scope(
+            || Spinner::new("Background work").label("Uploading textures"),
+            Spinner::theme,
+        );
+    }
 }

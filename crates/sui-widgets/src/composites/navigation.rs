@@ -1,6 +1,7 @@
 use crate::DefaultTheme;
 use crate::IconGlyph;
 use crate::Progress;
+use crate::WidgetTheme;
 use crate::animation::AnimationSpec;
 use crate::binding::Binding;
 use crate::composites::forms::{
@@ -103,8 +104,7 @@ impl From<&str> for TabBarItem {
 }
 
 pub struct TabBar {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) enabled: Binding<bool>,
     pub(super) name: String,
     pub(super) tabs: Vec<TabBarItem>,
@@ -131,8 +131,7 @@ pub struct TabBar {
 impl TabBar {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             tabs: Vec::new(),
@@ -158,8 +157,7 @@ impl TabBar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -167,7 +165,7 @@ impl TabBar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -491,10 +489,7 @@ impl TabBar {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn set_hovered(&mut self, hovered: Option<usize>, ctx: &mut EventCtx) {
@@ -627,6 +622,7 @@ impl Widget for TabBar {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if let Some(source) = &self.selected_source {
             let selected = ctx.observe_with(source.as_ref(), InvalidationKind::Paint);
             let _ = ctx.observe_with(source.as_ref(), InvalidationKind::Semantics);
@@ -673,6 +669,7 @@ impl Widget for TabBar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -853,8 +850,7 @@ pub(super) struct ClosingTab {
 }
 
 pub struct BrowserTabBar {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: String,
     pub(super) tabs: Vec<String>,
     max_tab_width: f32,
@@ -919,8 +915,7 @@ struct BrowserTabDragDrop {
 impl BrowserTabBar {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             tabs: Vec::new(),
             max_tab_width: f32::INFINITY,
@@ -951,8 +946,7 @@ impl BrowserTabBar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -960,7 +954,7 @@ impl BrowserTabBar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1404,10 +1398,7 @@ impl BrowserTabBar {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn close_size(theme: &DefaultTheme) -> f32 {
@@ -1701,6 +1692,7 @@ impl Widget for BrowserTabBar {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.refresh_tabs();
         self.update_closing(ctx);
         let theme = self.resolved_theme();
@@ -1734,6 +1726,7 @@ impl Widget for BrowserTabBar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let interaction = theme.interaction;
@@ -1861,6 +1854,7 @@ impl Widget for BrowserTabBar {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::TabBar, ctx.bounds());
         node.name = Some(self.name.clone());
         node.value = self
@@ -1989,8 +1983,7 @@ fn fitted_shares(natural: &[f32], total: f32) -> Vec<f32> {
 }
 
 pub struct SegmentedControl {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) enabled: Binding<bool>,
     pub(super) name: String,
     pub(super) segments: Vec<SegmentedControlItem>,
@@ -2053,8 +2046,7 @@ impl SegmentedControlItem {
 impl SegmentedControl {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             segments: Vec::new(),
@@ -2077,8 +2069,7 @@ impl SegmentedControl {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2086,7 +2077,7 @@ impl SegmentedControl {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2272,10 +2263,7 @@ impl SegmentedControl {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn activate(&mut self, index: usize, ctx: &mut EventCtx) {
@@ -2446,6 +2434,7 @@ impl Widget for SegmentedControl {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let style = semibold_control_text_style(&theme, theme.palette.text);
         let padding = theme.metrics.tab_padding;
@@ -2464,6 +2453,7 @@ impl Widget for SegmentedControl {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -2584,6 +2574,7 @@ impl Widget for SegmentedControl {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -2657,8 +2648,7 @@ impl Widget for SegmentedControl {
 }
 
 pub struct Tabs {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) enabled: Binding<bool>,
     pub(super) name: String,
     pub(super) labels: Vec<String>,
@@ -2685,8 +2675,7 @@ pub struct Tabs {
 impl Tabs {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             labels: Vec::new(),
@@ -2712,8 +2701,7 @@ impl Tabs {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2721,7 +2709,7 @@ impl Tabs {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2950,10 +2938,7 @@ impl Tabs {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn set_hovered(&mut self, hovered: Option<usize>, ctx: &mut EventCtx) {
@@ -3084,6 +3069,7 @@ impl Widget for Tabs {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_selected_reader();
         let theme = self.resolved_theme();
         let text_style = theme.text_style(theme.palette.text);
@@ -3153,6 +3139,7 @@ impl Widget for Tabs {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let header_height = self.header_height();
         let padding = theme.metrics.tab_panel_padding;
@@ -3172,6 +3159,7 @@ impl Widget for Tabs {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -3338,5 +3326,65 @@ impl Widget for Tabs {
         if let Some(panel) = self.selected_panel_mut() {
             visitor.visit(panel);
         }
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{BrowserTabBar, SegmentedControl, TabBar, Tabs};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+    use sui_core::Size;
+
+    #[test]
+    fn tab_bars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || TabBar::new("Tabs").tabs(["Canvas", "Layers", "History"]),
+            TabBar::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                TabBar::new("Tabs")
+                    .tabs(["Canvas", "Layers", "History"])
+                    .enabled(false)
+            },
+            TabBar::theme,
+        );
+    }
+
+    #[test]
+    fn browser_tab_bars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || BrowserTabBar::new("Documents").tabs(["main.rs", "lib.rs", "Cargo.toml"]),
+            BrowserTabBar::theme,
+        );
+    }
+
+    #[test]
+    fn segmented_controls_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || SegmentedControl::new("View").segments(["All", "Chats", "Channels"]),
+            SegmentedControl::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                SegmentedControl::new("View")
+                    .segments(["All", "Chats", "Channels"])
+                    .enabled(false)
+            },
+            SegmentedControl::theme,
+        );
+    }
+
+    #[test]
+    fn tabs_and_their_tab_strip_take_the_theme_of_their_scope() {
+        // The panels paint nothing of their own, so only the tab strip and
+        // the frame the widget draws are compared.
+        let tabs = || {
+            Tabs::new("Tabs")
+                .tab("Canvas", SizedBox::new().size(Size::new(120.0, 60.0)))
+                .tab("Inspector", SizedBox::new().size(Size::new(120.0, 60.0)))
+        };
+        assert_follows_theme_scope(tabs, Tabs::theme);
+        assert_follows_theme_scope(|| tabs().enabled(false), Tabs::theme);
     }
 }

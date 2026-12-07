@@ -3,6 +3,7 @@ use crate::DefaultTheme;
 use crate::IconGlyph;
 use crate::Progress;
 use crate::SemanticTone;
+use crate::WidgetTheme;
 use crate::binding::Binding;
 use crate::composites::forms::{
     set_focus_animation_target, set_hover_animation_target, set_item_press,
@@ -251,8 +252,7 @@ pub(super) fn context_menu_item_semantics_node(
 }
 
 pub struct Toolbar {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) axis: Axis,
     pub(super) name: Option<String>,
     pub(super) extent: Option<f32>,
@@ -277,8 +277,7 @@ impl Toolbar {
 
     pub fn new(axis: Axis) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             axis,
             name: None,
             extent: None,
@@ -294,8 +293,7 @@ impl Toolbar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -303,7 +301,7 @@ impl Toolbar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -399,10 +397,7 @@ impl Toolbar {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
@@ -414,6 +409,7 @@ impl Default for Toolbar {
 
 impl Widget for Toolbar {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let extent = self.resolved_extent(metrics);
@@ -534,6 +530,7 @@ impl Widget for Toolbar {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let spacing = self.resolved_spacing(metrics);
@@ -593,6 +590,7 @@ impl Widget for Toolbar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
@@ -636,8 +634,7 @@ impl Widget for Toolbar {
 }
 
 pub struct CommandGroup {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) axis: Axis,
     pub(super) name: Option<String>,
     pub(super) padding: Option<Insets>,
@@ -659,8 +656,7 @@ impl CommandGroup {
 
     pub fn new(axis: Axis, name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             axis,
             name: Some(name.into()),
             padding: None,
@@ -673,8 +669,7 @@ impl CommandGroup {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -682,7 +677,7 @@ impl CommandGroup {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -756,15 +751,13 @@ impl CommandGroup {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
 impl Widget for CommandGroup {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let padding = self.resolved_padding(metrics);
@@ -806,6 +799,7 @@ impl Widget for CommandGroup {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let spacing = self.resolved_spacing(metrics);
@@ -839,6 +833,7 @@ impl Widget for CommandGroup {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let radius = self
             .resolved_corner_radius(theme.metrics)
@@ -928,8 +923,7 @@ impl ToolPaletteItem {
 }
 
 pub struct ToolPalette {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) enabled: Binding<bool>,
     pub(super) axis: Axis,
     pub(super) name: String,
@@ -965,8 +959,7 @@ impl ToolPalette {
 
     pub fn new(axis: Axis, name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             axis,
             name: name.into(),
@@ -993,8 +986,7 @@ impl ToolPalette {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1002,7 +994,7 @@ impl ToolPalette {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1142,10 +1134,7 @@ impl ToolPalette {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_extent(&self, metrics: ControlMetrics) -> f32 {
@@ -1394,7 +1383,8 @@ impl Widget for ToolPalette {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let item_size = self.resolved_item_size(metrics);
@@ -1434,6 +1424,7 @@ impl Widget for ToolPalette {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -1551,6 +1542,7 @@ impl Widget for ToolPalette {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -1622,4 +1614,50 @@ pub(super) fn tool_palette_item_id(parent: WidgetId, index: usize) -> WidgetId {
             .wrapping_add(index as u64 + 1)
             & LOW_MASK),
     )
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{CommandGroup, ToolPalette, ToolPaletteItem, Toolbar};
+    use crate::{IconGlyph, SizedBox, theme_scope_testing::assert_follows_theme_scope};
+    use sui_core::Size;
+
+    fn block() -> SizedBox {
+        SizedBox::new().size(Size::new(60.0, 20.0))
+    }
+
+    #[test]
+    fn toolbars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                Toolbar::horizontal()
+                    .with_child(block())
+                    .with_child(block())
+            },
+            Toolbar::theme,
+        );
+    }
+
+    #[test]
+    fn command_groups_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                CommandGroup::horizontal("History")
+                    .with_child(block())
+                    .with_child(block())
+            },
+            CommandGroup::theme,
+        );
+    }
+
+    #[test]
+    fn tool_palettes_take_the_theme_of_their_scope() {
+        let palette = || {
+            ToolPalette::vertical("Tools")
+                .item(ToolPaletteItem::new(IconGlyph::Brush, "Brush"))
+                .item(ToolPaletteItem::new(IconGlyph::Eraser, "Erase"))
+        };
+        assert_follows_theme_scope(palette, ToolPalette::theme);
+        assert_follows_theme_scope(|| palette().enabled(false), ToolPalette::theme);
+    }
 }

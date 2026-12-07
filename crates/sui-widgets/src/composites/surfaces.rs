@@ -1,6 +1,7 @@
 use crate::DefaultTheme;
 use crate::Progress;
 use crate::SemanticTone;
+use crate::WidgetTheme;
 use crate::composites::forms::set_hover_animation_target;
 use crate::draw::{inset_rect, mix_color};
 use crate::frame::{
@@ -76,8 +77,7 @@ pub enum SurfaceAppearance {
 }
 
 pub struct Surface {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: Option<String>,
     pub(super) role: SurfaceRole,
     pub(super) appearance: SurfaceAppearance,
@@ -99,8 +99,7 @@ impl Surface {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: None,
             role,
             appearance: SurfaceAppearance::Standard,
@@ -157,8 +156,7 @@ impl Surface {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -166,7 +164,7 @@ impl Surface {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -244,10 +242,7 @@ impl Surface {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn background_for_role(theme: &DefaultTheme, role: SurfaceRole) -> Color {
@@ -290,6 +285,7 @@ impl Surface {
 
 impl Widget for Surface {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let max_child = Size::new(
             if constraints.max.width.is_finite() {
                 (constraints.max.width - self.padding.left - self.padding.right).max(0.0)
@@ -345,6 +341,7 @@ impl Widget for Surface {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let bounds = snap_to_pixels(ctx, ctx.bounds());
         let radius = self.radius.min(bounds.width().min(bounds.height()) * 0.5);
@@ -441,8 +438,7 @@ impl Widget for Surface {
 ///
 /// Outer shadows and the glow go beneath the child; inset shadows go over it.
 pub struct ShadowBox {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     radius: f32,
     shadow: Option<ShadowToken>,
     glow: Option<GlowTone>,
@@ -455,8 +451,7 @@ impl ShadowBox {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             radius: 0.0,
             shadow: None,
             glow: None,
@@ -465,8 +460,7 @@ impl ShadowBox {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -474,7 +468,7 @@ impl ShadowBox {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -502,10 +496,7 @@ impl ShadowBox {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
@@ -538,6 +529,7 @@ fn inside_border(
 
 impl Widget for ShadowBox {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.child.measure(ctx, constraints)
     }
 
@@ -546,6 +538,7 @@ impl Widget for ShadowBox {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let bounds = ctx.bounds();
         let radii = [self.radius.min(bounds.width().min(bounds.height()) * 0.5); 4];
@@ -583,8 +576,7 @@ impl Widget for ShadowBox {
 /// control chrome around otherwise stock SUI editors. Use [`Self::focused_when`]
 /// when the wrapped editor publishes its focus state.
 pub struct FramedField {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: Option<String>,
     pub(super) description: Option<String>,
     pub(super) padding: Insets,
@@ -605,8 +597,7 @@ impl FramedField {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: None,
             description: None,
             padding: Insets::ZERO,
@@ -623,8 +614,7 @@ impl FramedField {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -632,7 +622,7 @@ impl FramedField {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -690,10 +680,7 @@ impl FramedField {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn child_contains(&self, target: WidgetId) -> bool {
@@ -775,6 +762,7 @@ impl Widget for FramedField {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let max_child = Size::new(
             if constraints.max.width.is_finite() {
                 (constraints.max.width - self.padding.left - self.padding.right).max(0.0)
@@ -807,6 +795,7 @@ impl Widget for FramedField {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let bounds = ctx.bounds();
         let radius = theme
@@ -878,5 +867,68 @@ impl Widget for FramedField {
 
     fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
         self.child.visit_children_mut(visitor);
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{FramedField, ShadowBox, Surface, SurfaceAppearance, SurfaceElevation};
+    use crate::{
+        GlowTone, SemanticTone, SizedBox, theme_scope_testing::assert_follows_theme_scope,
+    };
+    use sui_core::Size;
+
+    /// Content that paints nothing of its own, so only the chrome the widget
+    /// draws around it is compared.
+    fn content() -> SizedBox {
+        SizedBox::new().size(Size::new(120.0, 40.0))
+    }
+
+    #[test]
+    fn surfaces_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| Surface::panel(content()), Surface::theme);
+        assert_follows_theme_scope(
+            || Surface::field(content()).shadow(|theme| theme.shadows.inset.sm),
+            Surface::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Surface::window(content())
+                    .appearance(SurfaceAppearance::Raised)
+                    .elevation(SurfaceElevation::Medium)
+                    .glow(GlowTone::Accent)
+            },
+            Surface::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Surface::panel(content())
+                    .appearance(SurfaceAppearance::Soft)
+                    .tone(SemanticTone::Warning)
+            },
+            Surface::theme,
+        );
+    }
+
+    #[test]
+    fn shadow_boxes_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                ShadowBox::new(content())
+                    .corner_radius(6.0)
+                    .shadow(|theme| theme.shadows.box_shadow.md)
+                    .glow(GlowTone::Secondary)
+            },
+            ShadowBox::theme,
+        );
+    }
+
+    #[test]
+    fn framed_fields_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| FramedField::new(content()), FramedField::theme);
+        assert_follows_theme_scope(
+            || FramedField::new(content()).focused(true).invalid(true),
+            FramedField::theme,
+        );
     }
 }
