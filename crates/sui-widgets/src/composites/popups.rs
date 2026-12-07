@@ -1057,6 +1057,17 @@ impl Widget for Tooltip {
         constraints.clamp(size)
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+        // The baseline of the trigger, wherever the tooltip places it.
+        let trigger_size = self.child.child().measured_size();
+        let trigger = if self.state.borrow().inline {
+            self.inline_layout(Point::ZERO, trigger_size).0
+        } else {
+            Rect::from_origin_size(Point::ZERO, trigger_size)
+        };
+        Some(trigger.y() + self.child.first_baseline(ctx, trigger.size)?)
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         let trigger_size = self.child.child().measured_size();
         if self.state.borrow().inline {

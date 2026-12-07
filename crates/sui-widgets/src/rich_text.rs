@@ -535,6 +535,12 @@ impl Widget for RichText {
         constraints.clamp(self.padded_size(content_size))
     }
 
+    fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+        // The text starts at the top of the content area.
+        let first = self.layout.as_ref()?.layout().lines().first()?;
+        Some(self.padding.top + first.baseline)
+    }
+
     fn paint(&self, ctx: &mut PaintCtx) {
         let Some(layout) = &self.layout else {
             return;

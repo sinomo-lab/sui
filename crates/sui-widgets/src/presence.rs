@@ -853,7 +853,7 @@ where
             let size = entry.layer.measured_size();
             let child_cross = cross_extent(size, self.axis);
             let cross_offset = match self.alignment {
-                Alignment::Start | Alignment::Stretch => 0.0,
+                Alignment::Start | Alignment::Stretch | Alignment::Baseline => 0.0,
                 Alignment::Center => (available_cross - child_cross) * 0.5,
                 Alignment::End => available_cross - child_cross,
             };

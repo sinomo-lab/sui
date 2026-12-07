@@ -3678,6 +3678,19 @@ fn simple_color_picker_mode_names_include_oklch() {
 }
 
 #[test]
+fn alignment_names_include_baseline() {
+    assert_eq!(
+        binding_alignment_from_name("baseline"),
+        Some(sui::Alignment::Baseline)
+    );
+    assert_eq!(
+        binding_alignment_from_name("Fill"),
+        Some(sui::Alignment::Stretch)
+    );
+    assert_eq!(binding_alignment_from_name("first-baseline"), None);
+}
+
+#[test]
 fn binding_popover_follows_bound_open_state() {
     let open = BindingState::new(false);
     let app = BindingApp::new().with_window(BindingWindow::new(

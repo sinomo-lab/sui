@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use sui::{
     EventPhase, FlexStyle, KeyState, PointerButton, PointerEventKind, Rect, SemanticsAction,
-    SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Signal,
-    WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line, prelude::*,
+    SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Signal, TextDocument,
+    TextLayoutRequest, TextPlacement, VerticalAlign, WidgetPodMutVisitor, WidgetPodVisitor,
+    paint_text, prelude::*,
 };
 
 use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
@@ -88,11 +89,12 @@ pub(super) const JUSTIFY: [(FlexJustify, &str, &str); 6] = [
     (FlexJustify::SpaceEvenly, "Space evenly", "SpaceEvenly"),
 ];
 
-pub(super) const ALIGN: [(Alignment, &str, &str); 4] = [
+pub(super) const ALIGN: [(Alignment, &str, &str); 5] = [
     (Alignment::Start, "Start", "Start"),
     (Alignment::Center, "Center", "Center"),
     (Alignment::End, "End", "End"),
     (Alignment::Stretch, "Stretch", "Stretch"),
+    (Alignment::Baseline, "Baseline", "Baseline"),
 ];
 
 /// What the playground's controls chose.
@@ -265,6 +267,23 @@ impl FlexTile {
         format!("Tile {}", TILE_LETTERS[self.index])
     }
 
+    /// The lines of text the tile shows, in `bounds`.
+    fn lines(&self, settings: &FlexSettings, show_sizes: bool, bounds: Rect) -> Vec<String> {
+        let mut lines = vec![format!(
+            "{} · {}",
+            TILE_LETTERS[self.index],
+            settings.modes[self.index].name()
+        )];
+        if show_sizes {
+            lines.push(format!(
+                "{} × {}",
+                bounds.width().round(),
+                bounds.height().round()
+            ));
+        }
+        lines
+    }
+
     fn cycle(&self, ctx: &mut EventCtx) {
         let index = self.index;
         self.settings
@@ -323,6 +342,26 @@ impl Widget for FlexTile {
         constraints.clamp(Size::new(120.0, TILE_HEIGHTS[self.index]))
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // The baseline of the first line of text, which paint places at the
+        // top of the first of the line slots centered in the tile.
+        let style = demo_text_style((self.theme_reader)(), DemoTextRole::Metadata, Color::WHITE);
+        let lines = self.lines(
+            &self.settings.get(),
+            self.show_sizes.get(),
+            Rect::from_origin_size(Point::ZERO, size),
+        );
+        let top = (size.height - style.line_height * lines.len() as f32) * 0.5;
+        let layout = ctx
+            .layout()
+            .layout_document(TextLayoutRequest::new(TextDocument::from_plain_text(
+                lines[0].clone(),
+                style,
+            )))
+            .ok()?;
+        Some(top + layout.lines().first()?.baseline)
+    }
+
     fn paint(&self, ctx: &mut PaintCtx) {
         let theme = (self.theme_reader)();
         let settings = ctx.observe(&self.settings);
@@ -339,28 +378,19 @@ impl Widget for FlexTile {
         }
 
         let style = demo_text_style(theme, DemoTextRole::Metadata, roles.on_solid);
-        let mut lines = vec![format!(
-            "{} · {}",
-            TILE_LETTERS[self.index],
-            settings.modes[self.index].name()
-        )];
-        if show_sizes {
-            lines.push(format!(
-                "{} × {}",
-                bounds.width().round(),
-                bounds.height().round()
-            ));
-        }
+        let lines = self.lines(&settings, show_sizes, bounds);
         let height = style.line_height * lines.len() as f32;
         let mut y = bounds.y() + (bounds.height() - height) * 0.5;
         ctx.push_clip_rect(bounds);
         for line in &lines {
-            paint_text_line(
+            // Each line from the top of its slot, where `first_baseline`
+            // finds the first.
+            paint_text(
                 ctx,
                 Rect::new(bounds.x() + 4.0, y, bounds.width() - 8.0, style.line_height),
                 line,
                 &style,
-                TextAlign::Center,
+                TextPlacement::new(TextAlign::Center, VerticalAlign::Top),
             );
             y += style.line_height;
         }
@@ -410,6 +440,11 @@ mod tests {
         let code = flex_code(&column);
         assert!(code.starts_with("Flex::vertical()\n    .justify(FlexJustify::SpaceBetween)"));
         assert!(code.contains(".align_items(Alignment::Stretch)"));
+        let baseline = flex_code(&FlexSettings {
+            align: 4,
+            ..FlexSettings::default()
+        });
+        assert!(baseline.contains(".align_items(Alignment::Baseline)"));
         assert!(code.contains(".wrap(FlexWrap::Wrap)"));
         assert!(code.contains("FlexItem::new().grow(1.0).basis(36.0).max_height(64.0)"));
     }

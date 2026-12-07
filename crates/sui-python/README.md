@@ -113,7 +113,8 @@ Interactive controls accept `enabled=`, a `bool` or a `State`; a disabled
 control ignores input and reports itself as disabled to assistive technology.
 `column(...)` and `row(...)` take `justify` (`"start"`, `"center"`, `"end"`,
 `"space-between"`, `"space-around"`, `"space-evenly"`), `align_items`
-(`"start"`, `"center"`, `"end"`, or `"stretch"`, which is what children do
+(`"start"`, `"center"`, `"end"`, `"baseline"`, which lines up the first
+baselines of the children of a row, or `"stretch"`, which is what children do
 when it is left out), and `wrap`. Wrap a direct child
 in `flex_item(child, grow=1)` to size it along the main axis with `grow`,
 `shrink`, `basis`, minimum and maximum sizes, and `align_self`; `spacer()`

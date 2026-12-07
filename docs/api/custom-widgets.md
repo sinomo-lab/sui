@@ -214,6 +214,42 @@ handling.
 Cache shaped or persistent text layout during measurement when paint will
 reuse it; avoid reshaping unchanged text every frame.
 
+### Reporting a Baseline
+
+A row `Flex` aligned by `Alignment::Baseline` lines its children up by their
+first baselines. A widget that shows text reports where its first line's
+baseline lies by implementing `Widget::first_baseline`. It returns the
+distance from the widget's top edge to that baseline when the widget is
+arranged at `size`, for the layout its last `measure` committed, so it must
+agree with where `paint` puts the text in bounds of that size:
+
+```rust,ignore
+fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+    // Text painted from the top of the content area.
+    let first = self.layout.as_ref()?.layout().lines().first()?;
+    Some(self.padding.top + first.baseline)
+}
+```
+
+Text centered vertically in its bounds depends on `size`; a widget that
+needs text metrics it did not keep can measure them through `ctx.layout()`.
+The default, `None`, reports no baseline, and a parent aligns the widget by
+its bottom edge. That suits icons, images, and other content without text.
+
+A container asks a child with `WidgetPod::first_baseline` (or the
+`SingleChild` helper), after measuring it, at the size it will arrange the
+child at, and reports that baseline offset by where it places the child. A
+wrapper whose child fills its bounds passes the question on unchanged:
+
+```rust,ignore
+fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+    self.child.first_baseline(ctx, size)
+}
+```
+
+A container that does not answer reports no baseline even when its children
+have one, so a row aligns it by its bottom edge.
+
 ## Owning Children Correctly
 
 `WidgetChildren` provides indexed measurement and arrangement plus bulk paint

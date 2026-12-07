@@ -21,7 +21,8 @@ use crate::{
     text_align::{
         HorizontalTextAlignmentMode, VerticalAlign, aligned_text_rect_for_layout,
         aligned_text_rect_for_layout_with_mode, aligned_text_rect_for_text, alignment_fraction,
-        paint_text, paint_text_line, paragraph_origin,
+        centered_line_baseline, paint_text, paint_text_line, paragraph_first_baseline,
+        paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -2067,6 +2068,24 @@ impl Widget for Button {
         let height = (content_height + padding.top + padding.bottom).max(min_size.height);
 
         constraints.clamp(Size::new(width, height))
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // The baseline of the label, centered in its slot as paint centers
+        // it. A button without a label has none.
+        if self.label.is_empty() {
+            return None;
+        }
+        let measurement = self
+            .label_layout
+            .as_ref()
+            .map(|layout| layout.layout().measurement())
+            .or(self.label_measurement)?;
+        let (_, slot, _) = self.button_content_rects(
+            Rect::from_origin_size(Point::ZERO, size),
+            self.resolved_padding(),
+        );
+        Some(slot.y() + centered_line_baseline(ctx.window_id(), slot.height(), measurement))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -6592,6 +6611,12 @@ impl Widget for TextArea {
         ))
     }
 
+    fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+        // The text starts at the top of the content area.
+        let first = self.display_layout.as_ref()?.layout().lines().first()?;
+        Some(self.resolved_padding().top + first.baseline)
+    }
+
     fn paint(&self, ctx: &mut PaintCtx) {
         self.enabled.observe(|source| {
             ctx.observe(source);
@@ -8784,6 +8809,18 @@ impl Widget for TextInput {
             .max(min_size.height);
 
         constraints.clamp(Size::new(width, height))
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // The text, or the placeholder, centered in the content area as
+        // paint centers it.
+        let measurement = self
+            .display_layout
+            .as_ref()
+            .map(|layout| layout.layout().measurement())
+            .or(self.visible_measurement)?;
+        let content = self.text_content_rect(Rect::from_origin_size(Point::ZERO, size));
+        Some(content.y() + centered_line_baseline(ctx.window_id(), content.height(), measurement))
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {

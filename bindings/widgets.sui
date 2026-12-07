@@ -538,7 +538,7 @@ layout Column
   core_constructor column
   python function py_column
   js function js_column
-  api function Column(children: Widget[], gap?: number, justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly", alignItems?: "start" | "center" | "end" | "stretch", wrap?: boolean): Widget;
+  api function Column(children: Widget[], gap?: number, justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly", alignItems?: "start" | "center" | "end" | "stretch" | "baseline", wrap?: boolean): Widget;
   docs Column
 end
 
@@ -546,7 +546,7 @@ layout Row
   core_constructor row
   python function py_row
   js function js_row
-  api function Row(children: Widget[], gap?: number, justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly", alignItems?: "start" | "center" | "end" | "stretch", wrap?: boolean): Widget;
+  api function Row(children: Widget[], gap?: number, justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly", alignItems?: "start" | "center" | "end" | "stretch" | "baseline", wrap?: boolean): Widget;
   docs Row
 end
 
@@ -554,7 +554,7 @@ layout FlexItem
   core_constructor flex_item
   python function py_flex_item
   js function js_flex_item
-  api function FlexItem(child: Widget, grow?: number, shrink?: number, basis?: number, minWidth?: number, minHeight?: number, maxWidth?: number, maxHeight?: number, alignSelf?: "start" | "center" | "end" | "stretch"): Widget;
+  api function FlexItem(child: Widget, grow?: number, shrink?: number, basis?: number, minWidth?: number, minHeight?: number, maxWidth?: number, maxHeight?: number, alignSelf?: "start" | "center" | "end" | "stretch" | "baseline"): Widget;
   docs FlexItem
 end
 

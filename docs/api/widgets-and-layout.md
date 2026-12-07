@@ -175,6 +175,51 @@ fn cards() -> impl Widget {
 }
 ```
 
+### Aligning Text by Its Baseline
+
+Text of different sizes side by side reads as one line when it sits on one
+baseline, not when the boxes around it share an edge. `Alignment::Baseline`
+lines up the first baselines of the children of a row, as CSS
+`align-items: baseline` does:
+
+```rust
+use sui::prelude::*;
+
+fn page_header() -> impl Widget {
+    Flex::horizontal()
+        .gap(12.0)
+        .align_items(Alignment::Baseline)
+        .with_child(Label::new("Invoices").font_size(26.0))
+        .with_child(Label::new("12 unpaid").font_size(13.0))
+        .spacer()
+        .with_child(Button::new("New invoice"))
+}
+```
+
+The children that align by baseline form a group at the top of their line,
+each placed so that its first baseline is level with the others'. The line is
+as deep as the most any of them reaches above that baseline plus the most any
+reaches below it, or as deep as a child that aligns otherwise, whichever is
+deeper. `FlexItem::align_self(Alignment::Baseline)` puts one child in the
+group, and `align_self` with another alignment takes one out of it. Each
+line of a wrapping row aligns its own group.
+
+A child's first baseline is the one it reports through
+`Widget::first_baseline`: for `Label`, `Link`, and `RichText` the baseline of
+their first line where they paint it, for `Button` that of its label, and for
+`TextInput` and `TextArea` that of their text. Wrappers such as `Padding`,
+`SizedBox`, `Align`, `Background`, `SemanticRegion`, `CursorRegion`, and
+`Tooltip` report their child's baseline where they place it, so a padded
+label aligns by its text. A `Stack` reports that of its first child that has
+one. A nested `Flex` reports, as in CSS, the baseline its first line's
+baseline group shares, or else that of its first child. A child with no
+baseline of its own, such as an `IconButton`, an image, or an empty box, is
+aligned by its bottom edge.
+
+Only a row aligns by baseline. Down a column, where children are placed side
+to side, and in `Stack`, `Align`, and `Grid`, `Alignment::Baseline` places a
+child as `Alignment::Start` does.
+
 ## Sizing and Containment
 
 - `Padding::{all, horizontal, vertical, new}` adds space around one child.

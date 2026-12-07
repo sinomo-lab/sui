@@ -219,6 +219,20 @@ pub trait Widget {
         })
     }
 
+    /// How far below its top edge the widget's first baseline lies when it
+    /// is arranged at `size`, for the layout its last `measure` committed.
+    ///
+    /// Containers ask this during their own `measure`, after measuring the
+    /// child, to align text by its baseline, as a row flex aligned by
+    /// [`Alignment::Baseline`](sui_layout::Alignment::Baseline) does. Text
+    /// reports the baseline of its first line where it paints it. A
+    /// container reports a child's baseline, offset by where it places the
+    /// child. `None`, the default, is a widget with no baseline, such as an
+    /// icon or an image; a parent aligns it by its bottom edge.
+    fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+        None
+    }
+
     fn arrange(&mut self, _ctx: &mut ArrangeCtx, _bounds: Rect) {}
 
     fn paint(&self, _ctx: &mut PaintCtx) {}
@@ -479,6 +493,12 @@ impl SingleChild {
         axis: Axis,
     ) -> f32 {
         self.child.probe_measure_axis(ctx, constraints, axis)
+    }
+
+    /// The child's first baseline when it is arranged at `size`: see
+    /// [`WidgetPod::first_baseline`].
+    pub fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.child.first_baseline(ctx, size)
     }
 
     pub fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -748,6 +768,10 @@ impl Widget for FocusScope {
             ctx.request_animation_frame();
         }
         self.child.measure(ctx, constraints)
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.child.first_baseline(ctx, size)
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -1487,6 +1511,22 @@ impl WidgetPod {
             .get_or_insert_with(Default::default)
             .intrinsics[axis_index] = Some((cross, intrinsic));
         intrinsic
+    }
+
+    /// How far below its top edge the widget's first baseline lies when it
+    /// is arranged at `size`, for the layout its last `measure` committed:
+    /// see [`Widget::first_baseline`]. Call it after measuring the child,
+    /// usually with [`Self::measured_size`]. A value that is not finite
+    /// counts as none.
+    pub fn first_baseline(&self, parent_ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        let ctx = parent_ctx.child(
+            self.id,
+            self.layout_state.arranged_bounds,
+            parent_ctx.child_force(),
+        );
+        self.widget
+            .first_baseline(&ctx, size)
+            .filter(|baseline| baseline.is_finite())
     }
 
     pub fn arrange(&mut self, parent_ctx: &mut ArrangeCtx, bounds: Rect) {

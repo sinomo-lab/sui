@@ -1,5 +1,5 @@
 use crate::draw::{inset_rect, mix_color};
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use sui_core::{
     CursorIcon, DragEvent, DragEventKind, Event, InvalidationKind, InvalidationRequest,
@@ -8,9 +8,9 @@ use sui_core::{
     SemanticsRole, SemanticsValue, Size, Vector, WakeEvent, WidgetId, WindowEvent,
 };
 use sui_layout::{
-    Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexJustify, FlexLayout,
-    FlexMeasurePhase, FlexStyle, FlexWrap, IntrinsicSize, Padding as Insets, arrange_flex,
-    flex_layout, flex_layout_with_probes,
+    Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexItemMeasure, FlexJustify,
+    FlexLayout, FlexMeasurePhase, FlexStyle, FlexWrap, IntrinsicSize, Padding as Insets,
+    arrange_flex, flex_layout, flex_layout_with_probes,
 };
 use sui_reactive::Observable;
 use sui_runtime::{
@@ -124,6 +124,25 @@ impl Padding {
     pub fn child_mut(&mut self) -> &mut WidgetPod {
         self.child.child_mut()
     }
+
+    /// Where the child goes in `bounds`.
+    fn child_rect(&self, bounds: Rect) -> Rect {
+        let content = inset_rect(bounds, self.insets);
+        let measured = self.child.child().measured_size();
+        let child_size = Size::new(
+            if self.fill_child_width {
+                content.width()
+            } else {
+                measured.width.min(content.width())
+            },
+            if self.fill_child_height {
+                content.height()
+            } else {
+                measured.height.min(content.height())
+            },
+        );
+        Rect::from_origin_size(content.origin, child_size)
+    }
 }
 
 impl Widget for Padding {
@@ -166,23 +185,13 @@ impl Widget for Padding {
         constraints.clamp(expand_size(child_size, self.insets))
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        child_baseline(&self.child, ctx, self.child_rect(size_rect(size)))
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let content = inset_rect(bounds, self.insets);
-        let measured = self.child.child().measured_size();
-        let child_size = Size::new(
-            if self.fill_child_width {
-                content.width()
-            } else {
-                measured.width.min(content.width())
-            },
-            if self.fill_child_height {
-                content.height()
-            } else {
-                measured.height.min(content.height())
-            },
-        );
-        self.child
-            .arrange(ctx, Rect::from_origin_size(content.origin, child_size));
+        let rect = self.child_rect(bounds);
+        self.child.arrange(ctx, rect);
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -234,6 +243,18 @@ impl Align {
     pub fn child_mut(&mut self) -> &mut WidgetPod {
         self.child.child_mut()
     }
+
+    /// Where the child goes in `bounds`.
+    fn child_rect(&self, bounds: Rect) -> Rect {
+        let child_size = self.child.child().measured_size();
+        Rect::from_origin_size(
+            Point::new(
+                bounds.x() + aligned_offset(self.horizontal, bounds.width() - child_size.width),
+                bounds.y() + aligned_offset(self.vertical, bounds.height() - child_size.height),
+            ),
+            child_size,
+        )
+    }
 }
 
 impl Widget for Align {
@@ -283,18 +304,13 @@ impl Widget for Align {
         ))
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        child_baseline(&self.child, ctx, self.child_rect(size_rect(size)))
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let child_size = self.child.child().measured_size();
-        self.child.arrange(
-            ctx,
-            Rect::from_origin_size(
-                Point::new(
-                    bounds.x() + aligned_offset(self.horizontal, bounds.width() - child_size.width),
-                    bounds.y() + aligned_offset(self.vertical, bounds.height() - child_size.height),
-                ),
-                child_size,
-            ),
-        );
+        let rect = self.child_rect(bounds);
+        self.child.arrange(ctx, rect);
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -364,6 +380,10 @@ impl Widget for Background {
 
     fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.child.measure_size(ctx, constraints)
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.child.first_baseline(ctx, size)
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -483,6 +503,10 @@ impl Widget for SemanticRegion {
         self.child.measure_size(ctx, constraints)
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.child.first_baseline(ctx, size)
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         self.child.arrange(ctx, bounds);
     }
@@ -553,6 +577,10 @@ impl Widget for CursorRegion {
 
     fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.child.measure_size(ctx, constraints)
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.child.first_baseline(ctx, size)
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -686,6 +714,18 @@ impl Widget for SizedBox {
         ))
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        let child = self.child.as_ref()?;
+        let measured = child.child().measured_size();
+        child.first_baseline(
+            ctx,
+            Size::new(
+                measured.width.min(size.width),
+                measured.height.min(size.height),
+            ),
+        )
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         if let Some(child) = &mut self.child {
             let measured = child.child().measured_size();
@@ -810,25 +850,13 @@ impl Stack {
 
         constraints.clamp(axis_size(self.axis, main_extent, cross_extent))
     }
-}
 
-impl Widget for Stack {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
-    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        self.measure_children(ctx, constraints, false)
-    }
-
-    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        self.measure_children(ctx, constraints, true)
-    }
-
-    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+    /// Where each child goes in `bounds`, in child order.
+    fn child_rects(&self, bounds: Rect) -> Vec<Rect> {
         let cross_available = axis_cross(self.axis, bounds.size);
         let mut main_offset = 0.0;
-
-        for (index, child) in self.children.as_mut_slice().iter_mut().enumerate() {
+        let mut rects = Vec::with_capacity(self.children.as_slice().len());
+        for (index, child) in self.children.as_slice().iter().enumerate() {
             if index > 0 {
                 main_offset += self.spacing;
             }
@@ -843,15 +871,43 @@ impl Widget for Stack {
                 self.alignment,
                 cross_available - axis_cross(self.axis, child_size),
             );
-            child.arrange(
-                ctx,
-                Rect::from_origin_size(
-                    Point::new(bounds.x(), bounds.y())
-                        + axis_point(self.axis, main_offset, cross_offset).to_vector(),
-                    child_size,
-                ),
-            );
+            rects.push(Rect::from_origin_size(
+                Point::new(bounds.x(), bounds.y())
+                    + axis_point(self.axis, main_offset, cross_offset).to_vector(),
+                child_size,
+            ));
             main_offset += axis_main(self.axis, child_size);
+        }
+        rects
+    }
+}
+
+impl Widget for Stack {
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.measure_children(ctx, constraints, false)
+    }
+
+    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.measure_children(ctx, constraints, true)
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // The baseline of the first child that has one, as a block takes
+        // the baseline of its first line.
+        self.children
+            .as_slice()
+            .iter()
+            .zip(self.child_rects(size_rect(size)))
+            .find_map(|(child, rect)| Some(rect.y() + child.first_baseline(ctx, rect.size)?))
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        let rects = self.child_rects(bounds);
+        for (child, rect) in self.children.as_mut_slice().iter_mut().zip(rects) {
+            child.arrange(ctx, rect);
         }
     }
 
@@ -1549,6 +1605,9 @@ struct MeasuredFlex {
     style: FlexStyle,
     items: Vec<FlexItem>,
     child_sizes: Vec<Size>,
+    /// The first baselines of the children aligned by baseline, which only
+    /// a measure can ask for.
+    child_baselines: Vec<Option<f32>>,
     layout: FlexLayout,
 }
 
@@ -1602,7 +1661,9 @@ impl Flex {
 
     /// Where children sit across the flex: up and down in a row, side to
     /// side in a column. Unless this is set they stretch, each as deep as
-    /// its line. See [`FlexStyle::align_items`].
+    /// its line. [`Alignment::Baseline`] lines up the first baselines of
+    /// the children of a row, which they report through
+    /// [`Widget::first_baseline`]. See [`FlexStyle::align_items`].
     pub fn align_items(mut self, alignment: Alignment) -> Self {
         self.style = self.style.align_items(alignment);
         self
@@ -1705,52 +1766,92 @@ impl Flex {
         commit: bool,
     ) -> Size {
         let axis = self.style.axis;
+        let style = self.style;
+        // Only the items of a row that align by baseline need one.
+        let aligns_by_baseline = |item: &FlexItem| {
+            axis == Axis::Horizontal
+                && item.align_self.unwrap_or(style.align_items) == Alignment::Baseline
+        };
         let mut child_sizes = vec![Size::ZERO; self.items.len()];
-        let layout =
-            flex_layout_with_probes(self.style, &self.items, constraints, |index, c, phase| {
-                let child = &mut self.children.as_mut_slice()[index];
-                match phase {
-                    FlexMeasurePhase::Probe => {
-                        let main = child.probe_measure_axis(ctx, c, axis);
-                        match axis {
-                            Axis::Horizontal => Size::new(main, 0.0),
-                            Axis::Vertical => Size::new(0.0, main),
-                        }
-                    }
-                    FlexMeasurePhase::Commit if commit => {
-                        let size = child.measure(ctx, c);
-                        child_sizes[index] = size;
-                        size
-                    }
-                    FlexMeasurePhase::Commit => child.probe_measure(ctx, c),
+        let mut child_baselines = vec![None; self.items.len()];
+        let layout = flex_layout_with_probes(style, &self.items, constraints, |index, c, phase| {
+            let child = &mut self.children.as_mut_slice()[index];
+            let wants_baseline = aligns_by_baseline(&self.items[index]);
+            match phase {
+                FlexMeasurePhase::Probe => {
+                    let main = child.probe_measure_axis(ctx, c, axis);
+                    FlexItemMeasure::new(match axis {
+                        Axis::Horizontal => Size::new(main, 0.0),
+                        Axis::Vertical => Size::new(0.0, main),
+                    })
                 }
-            });
+                // A child reports its baseline for the layout it committed,
+                // so even a size-only query of the flex measures one that
+                // aligns by baseline.
+                FlexMeasurePhase::Commit if commit || wants_baseline => {
+                    let size = child.measure(ctx, c);
+                    let baseline = wants_baseline
+                        .then(|| child.first_baseline(ctx, size))
+                        .flatten();
+                    child_sizes[index] = size;
+                    child_baselines[index] = baseline;
+                    FlexItemMeasure::new(size).baseline(baseline)
+                }
+                FlexMeasurePhase::Commit => FlexItemMeasure::new(child.probe_measure(ctx, c)),
+            }
+        });
         let size = layout.size;
         if commit {
             self.measured = Some(MeasuredFlex {
                 style: self.style,
                 items: self.items.clone(),
                 child_sizes,
+                child_baselines,
                 layout,
             });
         }
         size
     }
 
-    /// Where the last committed measure put each child, if the flex is still
-    /// what that measure laid out and `size` is the size it came to.
-    fn measured_rects(&self, size: Size) -> Option<Vec<Rect>> {
+    /// The last committed measure, if the children are still as it left
+    /// them.
+    fn current_measure(&self) -> Option<&MeasuredFlex> {
         let measured = self.measured.as_ref()?;
         let children = self.children.as_slice();
-        let holds = measured.layout.size == size
-            && measured.style == self.style
-            && measured.items == self.items
-            && measured.child_sizes.len() == children.len()
+        let holds = measured.child_sizes.len() == children.len()
             && children
                 .iter()
                 .zip(&measured.child_sizes)
                 .all(|(child, size)| child.measured_size() == *size);
-        holds.then(|| measured.layout.items.iter().map(|item| item.rect).collect())
+        holds.then_some(measured)
+    }
+
+    /// The layout of the flex at `size`. A flex at the size its last
+    /// committed measure came to, still as that measure laid it out, keeps
+    /// that layout. Otherwise it resolves one from the sizes its children
+    /// were last measured at, with the baselines that measure found.
+    fn layout_at(&self, size: Size) -> Cow<'_, FlexLayout> {
+        let current = self.current_measure();
+        if let Some(measured) = current
+            && measured.layout.size == size
+            && measured.style == self.style
+            && measured.items == self.items
+        {
+            return Cow::Borrowed(&measured.layout);
+        }
+        let measures = self
+            .children
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                let baseline = current
+                    .and_then(|measured| measured.child_baselines.get(index).copied())
+                    .flatten();
+                FlexItemMeasure::new(child.measured_size()).baseline(baseline)
+            })
+            .collect::<Vec<_>>();
+        Cow::Owned(arrange_flex(self.style, &self.items, size, &measures))
     }
 }
 
@@ -1791,24 +1892,35 @@ impl Widget for Flex {
         self.measure_flex(ctx, constraints, true)
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // As in CSS: the baseline the first line's items aligned by
+        // baseline share, or else that of the first item, which one
+        // without a baseline has at its bottom edge.
+        let layout = self.layout_at(size);
+        if let Some(baseline) = layout.lines.first().and_then(|line| line.baseline) {
+            return Some(baseline);
+        }
+        let first = layout.items.first()?;
+        let child = self.children.as_slice().first()?;
+        Some(
+            first.rect.y()
+                + child
+                    .first_baseline(ctx, first.rect.size)
+                    .unwrap_or(first.rect.height()),
+        )
+    }
+
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         // A flex arranged at the size it was measured at places its children
         // where that measure put them. Arranged at another size, or without
         // such a measure, it resolves a layout from the sizes its children
-        // were last measured at.
-        let rects = self.measured_rects(bounds.size).unwrap_or_else(|| {
-            let measured_sizes = self
-                .children
-                .as_slice()
-                .iter()
-                .map(WidgetPod::measured_size)
-                .collect::<Vec<_>>();
-            arrange_flex(self.style, &self.items, bounds.size, &measured_sizes)
-                .items
-                .iter()
-                .map(|item| item.rect)
-                .collect()
-        });
+        // were last measured at, and the baselines that measure found.
+        let rects = self
+            .layout_at(bounds.size)
+            .items
+            .iter()
+            .map(|item| item.rect)
+            .collect::<Vec<_>>();
 
         for (index, rect) in rects.into_iter().enumerate() {
             self.children
@@ -5520,10 +5632,24 @@ fn stretched_dimension(alignment: Alignment, max: f32, fallback: f32) -> f32 {
     }
 }
 
+/// A rect of `size` at the origin: the bounds a widget measured at `size`
+/// is arranged in, for asking where it would place its children.
+fn size_rect(size: Size) -> Rect {
+    Rect::from_origin_size(Point::ZERO, size)
+}
+
+/// The first baseline of `child` arranged in `rect`, from the top of its
+/// parent.
+fn child_baseline(child: &SingleChild, ctx: &MeasureCtx, rect: Rect) -> Option<f32> {
+    Some(rect.y() + child.first_baseline(ctx, rect.size)?)
+}
+
 fn aligned_offset(alignment: Alignment, remaining: f32) -> f32 {
     let remaining = remaining.max(0.0);
     match alignment {
-        Alignment::Start | Alignment::Stretch => 0.0,
+        // Only a row flex aligns by baseline; elsewhere it places a child
+        // at the start.
+        Alignment::Start | Alignment::Stretch | Alignment::Baseline => 0.0,
         Alignment::Center => remaining * 0.5,
         Alignment::End => remaining,
     }
@@ -7287,6 +7413,147 @@ mod tests {
         assert_eq!(graph.nodes[2].bounds, Rect::new(0.0, 0.0, 200.0, 30.0));
         assert_eq!(graph.nodes[3].bounds, Rect::new(0.0, 0.0, 20.0, 30.0));
         assert_eq!(graph.nodes[4].bounds, Rect::new(20.0, 0.0, 20.0, 30.0));
+    }
+
+    /// Where each text in `output` was painted: its text, the top of its
+    /// layout, and its first baseline, in window coordinates.
+    fn painted_baselines(output: &RenderOutput) -> Vec<(String, f32)> {
+        let registry = output.frame.text_layout_registry.as_ref();
+        let mut painted = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(text) = command
+                && let Some(layout) = text.resolve(registry)
+                && let Some(first) = layout.lines().first()
+            {
+                painted.push((layout.text().to_string(), text.origin.y + first.baseline));
+            }
+        });
+        painted
+    }
+
+    fn painted_baseline(output: &RenderOutput, text: &str) -> f32 {
+        painted_baselines(output)
+            .into_iter()
+            .find_map(|(painted, baseline)| (painted == text).then_some(baseline))
+            .unwrap_or_else(|| panic!("{text:?} is painted: {:?}", painted_baselines(output)))
+    }
+
+    fn assert_same_baseline(output: &RenderOutput, first: &str, second: &str) {
+        let (first_baseline, second_baseline) = (
+            painted_baseline(output, first),
+            painted_baseline(output, second),
+        );
+        assert!(
+            (first_baseline - second_baseline).abs() < 0.01,
+            "{first:?} sits on {first_baseline} and {second:?} on {second_baseline}"
+        );
+    }
+
+    fn baseline_row() -> Flex {
+        Flex::horizontal().align_items(Alignment::Baseline).gap(8.0)
+    }
+
+    #[test]
+    fn labels_of_different_sizes_in_a_row_share_a_baseline() {
+        let row = |alignment| {
+            Flex::horizontal()
+                .align_items(alignment)
+                .with_child(crate::Label::new("Title").font_size(26.0))
+                .with_child(crate::Label::new("caption").font_size(13.0))
+        };
+        let (output, graph) = render_root(Align::new(Alignment::Start, Alignment::Start, {
+            row(Alignment::Baseline)
+        }));
+        assert_same_baseline(&output, "Title", "caption");
+        // The caption sits lower than the title, and keeps its own height.
+        let title = graph.nodes[2].bounds;
+        let caption = graph.nodes[3].bounds;
+        assert!(caption.y() > title.y(), "{title:?} {caption:?}");
+        assert!(caption.height() < title.height(), "{title:?} {caption:?}");
+
+        // Aligned by their tops, the two do not share a baseline.
+        let (output, _) = render_root(Align::new(
+            Alignment::Start,
+            Alignment::Start,
+            row(Alignment::Start),
+        ));
+        assert!(
+            (painted_baseline(&output, "Title") - painted_baseline(&output, "caption")).abs() > 1.0
+        );
+    }
+
+    #[test]
+    fn a_label_and_a_button_in_a_row_share_a_baseline() {
+        let (output, _) = render_root(Align::new(
+            Alignment::Start,
+            Alignment::Start,
+            baseline_row()
+                .with_child(crate::Label::new("Name").font_size(22.0))
+                .with_child(crate::Button::new("Rename"))
+                .with_child(crate::Label::new("note").font_size(11.0)),
+        ));
+        assert_same_baseline(&output, "Name", "Rename");
+        assert_same_baseline(&output, "Name", "note");
+    }
+
+    #[test]
+    fn a_padded_label_aligns_by_the_baseline_of_its_text() {
+        let (output, _) = render_root(Align::new(
+            Alignment::Start,
+            Alignment::Start,
+            baseline_row()
+                .with_child(crate::Label::new("Heading").font_size(24.0))
+                .with_child(Padding::new(
+                    Insets {
+                        left: 4.0,
+                        top: 17.0,
+                        right: 4.0,
+                        bottom: 2.0,
+                    },
+                    crate::Label::new("padded").font_size(12.0),
+                ))
+                .with_child(SemanticRegion::new(
+                    "region",
+                    SizedBox::new().child(crate::Label::new("wrapped").font_size(15.0)),
+                )),
+        ));
+        assert_same_baseline(&output, "Heading", "padded");
+        assert_same_baseline(&output, "Heading", "wrapped");
+    }
+
+    #[test]
+    fn a_nested_row_aligns_by_the_baseline_of_its_first_item() {
+        // The nested row aligns its own items by their tops, so it takes
+        // its baseline from its first item.
+        let (output, _) = render_root(Align::new(
+            Alignment::Start,
+            Alignment::Start,
+            baseline_row()
+                .with_child(crate::Label::new("Outer").font_size(28.0))
+                .with_child(
+                    Flex::horizontal()
+                        .align_items(Alignment::Start)
+                        .with_child(crate::Label::new("inner").font_size(12.0))
+                        .with_child(crate::Label::new("tall").font_size(40.0)),
+                ),
+        ));
+        assert_same_baseline(&output, "Outer", "inner");
+
+        // A nested row that aligns by baseline takes the baseline its items
+        // share.
+        let (output, _) = render_root(Align::new(
+            Alignment::Start,
+            Alignment::Start,
+            baseline_row()
+                .with_child(crate::Label::new("Outer").font_size(28.0))
+                .with_child(
+                    baseline_row()
+                        .with_child(crate::Label::new("small").font_size(12.0))
+                        .with_child(crate::Label::new("large").font_size(40.0)),
+                ),
+        ));
+        assert_same_baseline(&output, "Outer", "small");
+        assert_same_baseline(&output, "Outer", "large");
     }
 
     #[test]

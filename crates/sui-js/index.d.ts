@@ -1482,7 +1482,7 @@ export function toolbar(children: Widget[], options?: ToolbarOptions): Widget;
 export interface ColumnOptions {
   gap?: number;
   justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly";
-  alignItems?: "start" | "center" | "end" | "stretch";
+  alignItems?: "start" | "center" | "end" | "stretch" | "baseline";
   wrap?: boolean;
 }
 
@@ -1491,7 +1491,7 @@ export function column(children: Widget[], options?: ColumnOptions): Widget;
 export interface RowOptions {
   gap?: number;
   justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly";
-  alignItems?: "start" | "center" | "end" | "stretch";
+  alignItems?: "start" | "center" | "end" | "stretch" | "baseline";
   wrap?: boolean;
 }
 
@@ -1505,7 +1505,7 @@ export interface FlexItemOptions {
   minHeight?: number;
   maxWidth?: number;
   maxHeight?: number;
-  alignSelf?: "start" | "center" | "end" | "stretch";
+  alignSelf?: "start" | "center" | "end" | "stretch" | "baseline";
 }
 
 export function flexItem(child: Widget, options?: FlexItemOptions): Widget;

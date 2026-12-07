@@ -1,7 +1,7 @@
 //! Painting text in a rect: one line, a wrapped paragraph, or a paragraph
 //! laid out during measurement.
 
-use sui_core::{Color, Point, Rect, Size};
+use sui_core::{Color, Point, Rect, Size, WindowId};
 use sui_layout::LayoutContext;
 use sui_runtime::{MeasureCtx, PaintCtx, window_render_options};
 use sui_text::{
@@ -403,28 +403,62 @@ pub(crate) fn paragraph_origin(
     } else {
         rect.x() + (rect.width() - box_width) * horizontal
     };
+    let y = rect.y() + paragraph_offset(ctx.window_id(), rect.height(), layout, vertical);
+    Point::new(x, y)
+}
+
+/// How far below the top of a rect `height` tall [`paragraph_origin`] draws
+/// `layout`.
+fn paragraph_offset(
+    window_id: WindowId,
+    height: f32,
+    layout: &TextLayout,
+    vertical: VerticalAlign,
+) -> f32 {
+    let measurement = layout.measurement();
+    let lines = layout.lines();
     // A rect with room for one line shows the first line, placed as if it
     // were alone, so a one-line slot places text the same whether it wraps
     // or not.
-    let (height, lone_line) = match lines {
+    let (text_height, lone_line) = match lines {
         [line] => (measurement.height, Some(line)),
-        [first, second, ..] if rect.height() < second.rect.max_y() => {
-            (first.rect.max_y(), Some(first))
-        }
+        [first, second, ..] if height < second.rect.max_y() => (first.rect.max_y(), Some(first)),
         _ => (measurement.height, None),
     };
-    let room = (rect.height() - height).max(0.0);
-    let y = match vertical {
-        VerticalAlign::Top => rect.y(),
-        VerticalAlign::Bottom => rect.y() + room,
+    let room = (height - text_height).max(0.0);
+    match vertical {
+        VerticalAlign::Top => 0.0,
+        VerticalAlign::Bottom => room,
         VerticalAlign::Center => match lone_line {
-            Some(line) => {
-                rect.y() + rect.height() * 0.5 - line.baseline - visual_center(ctx, measurement)
-            }
-            None => rect.y() + room * 0.5,
+            Some(line) => height * 0.5 - line.baseline - visual_center_in(window_id, measurement),
+            None => room * 0.5,
         },
-    };
-    Point::new(x, y)
+    }
+}
+
+/// How far below the top of a rect `height` tall the first baseline of
+/// `layout` lies where [`paragraph_origin`] places it, as text painted by
+/// [`Paragraph::paint`] and [`paint_text`] is. `None` for a layout without
+/// lines.
+pub(crate) fn paragraph_first_baseline(
+    window_id: WindowId,
+    height: f32,
+    layout: &TextLayout,
+    vertical: VerticalAlign,
+) -> Option<f32> {
+    let first = layout.lines().first()?;
+    Some(paragraph_offset(window_id, height, layout, vertical) + first.baseline)
+}
+
+/// How far below the top of a rect `height` tall the baseline of one line
+/// of text measured as `measurement` lies where the single-line paths,
+/// [`paint_text_line`] among them, center it.
+pub(crate) fn centered_line_baseline(
+    window_id: WindowId,
+    height: f32,
+    measurement: TextMeasurement,
+) -> f32 {
+    height * 0.5 - visual_center_in(window_id, measurement)
 }
 
 /// Paint `text` in `rect`, wrapped to its width and placed by `placement`.
@@ -894,7 +928,11 @@ pub(crate) fn vertically_centered_text_rect_y(
 }
 
 fn visual_center(ctx: &PaintCtx, measurement: TextMeasurement) -> f32 {
-    let optical_centering = window_render_options(ctx.window_id())
+    visual_center_in(ctx.window_id(), measurement)
+}
+
+fn visual_center_in(window_id: WindowId, measurement: TextMeasurement) -> f32 {
+    let optical_centering = window_render_options(window_id)
         .map(|options| options.optical_vertical_text_alignment_enabled)
         .unwrap_or(true);
     let top = if optical_centering {

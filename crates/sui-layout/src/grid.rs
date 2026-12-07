@@ -533,7 +533,9 @@ fn aligned_extent(alignment: Alignment, available: f32, natural: f32) -> f32 {
 
 fn aligned_origin(alignment: Alignment, start: f32, available: f32, child_extent: f32) -> f32 {
     match alignment {
-        Alignment::Start | Alignment::Stretch => start,
+        // A grid does not align by baseline, so a baseline-aligned item
+        // sits at the start of its area.
+        Alignment::Start | Alignment::Stretch | Alignment::Baseline => start,
         Alignment::Center => start + (available - child_extent).max(0.0) * 0.5,
         Alignment::End => start + (available - child_extent).max(0.0),
     }

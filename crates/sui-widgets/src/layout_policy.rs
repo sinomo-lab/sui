@@ -582,7 +582,7 @@ impl Widget for LayoutTransition {
 
 fn aligned_start(alignment: Alignment, start: f32, available: f32, child: f32) -> f32 {
     match alignment {
-        Alignment::Start | Alignment::Stretch => start,
+        Alignment::Start | Alignment::Stretch | Alignment::Baseline => start,
         Alignment::Center => start + (available - child) * 0.5,
         Alignment::End => start + available - child,
     }

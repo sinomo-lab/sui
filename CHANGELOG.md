@@ -46,6 +46,21 @@ Code that builds a `WindowCursorState` as a struct literal needs the new
 owns directly, rather than through a child pod, forwards `cursor_at` and
 `capture_cursor_at` as well, or the inner widget's cursor is not shown.
 
+Baseline alignment adds to the layout types:
+
+- `Alignment` has a new `Baseline` variant. A `match` on `Alignment` without
+  a wildcard arm needs an arm for it; containers that do not align by
+  baseline treat it as `Start`.
+- `FlexLineLayout` has a new `baseline` field, which code that builds one as
+  a struct literal must set.
+- `flex_layout` and `flex_layout_with_probes` take measure callbacks that
+  return any `Into<FlexItemMeasure>`, and `arrange_flex` takes a slice of
+  them. Callbacks that return a `Size` and slices of `Size` work unchanged;
+  code that names the callback type with a turbofish adds the return type.
+- A widget that hands its `Widget` methods to another widget it owns
+  directly, rather than through a child pod, forwards `first_baseline` as
+  well, or a row aligned by baseline aligns it by its bottom edge.
+
 ### Layout and state
 
 - Rust `sui::row![]` and `sui::column![]` build flex containers from child
@@ -90,6 +105,26 @@ owns directly, rather than through a child pod, forwards `cursor_at` and
   that measure put them. Before, it resolved their sizes a second time from
   the sizes the first pass gave, which moved children when an item that
   grows from its content shared a row with one that grows from nothing.
+- `Alignment::Baseline` lines up the first baselines of the children of a
+  row `Flex`, as CSS `align-items: baseline` does, through `align_items` or
+  `FlexItem::align_self`. The line is as deep as its baseline group reaches
+  above and below the shared baseline, and a child without a baseline is
+  aligned by its bottom edge. Down a column, and in `Stack`, `Align`, and
+  `Grid`, it places a child as `Start` does. Python `align_items="baseline"`
+  and JavaScript `alignItems: "baseline"` select it for rows, columns, and
+  flex items.
+- `Widget::first_baseline` reports how far below its top edge a widget's
+  first baseline lies at a given size, and `WidgetPod::first_baseline` and
+  `SingleChild::first_baseline` ask a child for it after measuring it.
+  `Label`, `Link`, `RichText`, `Button`, `TextInput`, and `TextArea` report
+  the baseline of their text; `Padding`, `SizedBox`, `Align`, `Background`,
+  `SemanticRegion`, `CursorRegion`, `Tooltip`, and `FocusScope` report their
+  child's; `Stack` that of its first child with one; and `Flex` that of its
+  first line's baseline group or else of its first child, as in CSS.
+- `FlexItemMeasure` carries an item's size and first baseline into
+  `flex_layout`, `flex_layout_with_probes`, and `arrange_flex`, and
+  `FlexLineLayout::baseline` reports the baseline a line's baseline group
+  shares.
 
 ### Overlays
 

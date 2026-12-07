@@ -730,6 +730,7 @@ pub fn binding_alignment_from_name(value: &str) -> Option<Alignment> {
         "center" | "centre" | "middle" => Some(Alignment::Center),
         "end" | "right" | "bottom" => Some(Alignment::End),
         "stretch" | "fill" => Some(Alignment::Stretch),
+        "baseline" => Some(Alignment::Baseline),
         _ => None,
     }
 }

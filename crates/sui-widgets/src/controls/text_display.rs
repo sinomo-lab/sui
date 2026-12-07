@@ -549,6 +549,34 @@ impl Widget for Label {
         ))
     }
 
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // Where paint puts the first line: a laid-out paragraph as a block,
+        // and a single line centered in the label's height.
+        if !self.single_line
+            && let Some(layout) = &self.layout
+        {
+            return paragraph_first_baseline(
+                ctx.window_id(),
+                size.height,
+                layout.layout(),
+                VerticalAlign::Center,
+            );
+        }
+        let mut text = self.current_text();
+        if self.single_line {
+            text = text.replace(['\r', '\n'], " ");
+        }
+        let measurement = ctx
+            .layout()
+            .measure_text(text, self.resolved_style())
+            .ok()?;
+        Some(centered_line_baseline(
+            ctx.window_id(),
+            size.height,
+            measurement,
+        ))
+    }
+
     fn paint(&self, ctx: &mut PaintCtx) {
         let text = self.current_text();
         let style = self.resolved_style();
@@ -921,6 +949,16 @@ impl Widget for Link {
         constraints.clamp(Size::new(
             measurement.width,
             measurement.height.max(style.line_height),
+        ))
+    }
+
+    fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        // One line, centered in the link's height as paint centers it.
+        let measurement = self.measurement?;
+        Some(centered_line_baseline(
+            ctx.window_id(),
+            size.height,
+            measurement,
         ))
     }
 

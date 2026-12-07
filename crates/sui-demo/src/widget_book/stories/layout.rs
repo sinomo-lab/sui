@@ -3,11 +3,11 @@ use sui::{GlowTone, SemanticTone, ShadowBox, ShadowParams, ShadowPlacement, Stat
 
 use super::super::SPLIT_VIEW_NAME;
 use super::super::registry::{Category, Story, StoryCtx};
-use super::super::specimen::{Section, boxed, example, strip};
+use super::super::specimen::{BoxedWidget, Section, boxed, example, grid, strip};
 use super::sized;
 use crate::app::{DemoTextRole, demo_text_style};
 
-pub(super) const STORIES: [Story; 10] = [
+pub(super) const STORIES: [Story; 11] = [
     Story {
         id: "surface",
         title: "Surface",
@@ -98,7 +98,93 @@ pub(super) const STORIES: [Story; 10] = [
         category: Category::Layout,
         build: pointer_cursors,
     },
+    Story {
+        id: "baseline-alignment",
+        title: "Baseline alignment",
+        api: "Alignment::Baseline, FlexItem::align_self, Widget::first_baseline",
+        summary: "Rows that line up text of different sizes on its first baseline.",
+        keywords: "baseline align-items text typography row flex",
+        category: Category::Layout,
+        build: baseline_alignment,
+    },
 ];
+
+fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
+    let theme = ctx.theme;
+    const ALIGNMENTS: [(Alignment, &str); 3] = [
+        (Alignment::Start, "Start"),
+        (Alignment::Center, "Center"),
+        (Alignment::Baseline, "Baseline"),
+    ];
+    let rows = |build: &dyn Fn(Alignment) -> Flex| {
+        ALIGNMENTS
+            .iter()
+            .map(|(alignment, _)| boxed(build(*alignment)))
+            .collect::<Vec<BoxedWidget>>()
+    };
+    let row = |alignment| Flex::horizontal().gap(10.0).align_items(alignment);
+    vec![
+        grid(
+            theme,
+            "Each row aligns its children by the alignment above it",
+            &ALIGNMENTS.map(|(_, name)| name),
+            vec![
+                (
+                    "Title and caption",
+                    rows(&|alignment| {
+                        row(alignment)
+                            .with_child(ctx.text("Invoices").font_size(26.0))
+                            .with_child(ctx.muted("12 unpaid").font_size(13.0))
+                    }),
+                ),
+                (
+                    "Label and button",
+                    rows(&|alignment| {
+                        row(alignment)
+                            .with_child(ctx.text("Draft").font_size(20.0))
+                            .with_child(Button::new("Publish").theme(theme))
+                    }),
+                ),
+                (
+                    "Padded label and icon",
+                    rows(&|alignment| {
+                        row(alignment)
+                            .with_child(ctx.text("Storage").font_size(22.0))
+                            .with_child(Padding::new(
+                                Insets {
+                                    left: 0.0,
+                                    top: 14.0,
+                                    right: 0.0,
+                                    bottom: 0.0,
+                                },
+                                ctx.muted("82% used").font_size(12.0),
+                            ))
+                            .with_child(IconButton::new(IconGlyph::Search, "Search").theme(theme))
+                    }),
+                ),
+            ],
+        ),
+        example(
+            "One child joins the baseline group with align_self; the icon has no baseline, so its bottom edge sits on it",
+            Flex::horizontal()
+                .gap(10.0)
+                .align_items(Alignment::Start)
+                .with_child(ctx.text("Starts at the top").font_size(13.0))
+                .with_item(
+                    ctx.text("Heading").font_size(28.0),
+                    FlexItem::new().align_self(Alignment::Baseline),
+                )
+                .with_item(
+                    ctx.muted("on the heading's baseline").font_size(12.0),
+                    FlexItem::new().align_self(Alignment::Baseline),
+                )
+                .with_item(
+                    IconButton::new(IconGlyph::Search, "Search").theme(theme),
+                    FlexItem::new().align_self(Alignment::Baseline),
+                ),
+        ),
+    ]
+}
 
 fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;

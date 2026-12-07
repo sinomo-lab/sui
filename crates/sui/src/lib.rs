@@ -77,9 +77,9 @@ pub use sui_core::{
 pub use sui_layout::Padding as Insets;
 pub use sui_layout::{
     Alignment, Axis, Constraints, FlexAlignContent, FlexBasis, FlexItem, FlexItemLayout,
-    FlexJustify, FlexLayout, FlexLineLayout, FlexStyle, FlexWrap, GridItem, GridItemLayout,
-    GridLayout, GridPlacement, GridStyle, GridTrack, GridTrackMax, IntrinsicSize, LayoutContext,
-    arrange_flex, flex_layout, grid_layout,
+    FlexItemMeasure, FlexJustify, FlexLayout, FlexLineLayout, FlexStyle, FlexWrap, GridItem,
+    GridItemLayout, GridLayout, GridPlacement, GridStyle, GridTrack, GridTrackMax, IntrinsicSize,
+    LayoutContext, arrange_flex, flex_layout, grid_layout,
 };
 #[cfg(all(target_os = "android", feature = "mobile"))]
 pub use sui_platform::AndroidApp;

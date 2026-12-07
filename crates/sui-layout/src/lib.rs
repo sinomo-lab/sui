@@ -52,12 +52,55 @@ impl IntrinsicSize {
     }
 }
 
+/// Where a child sits across the room its container gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Alignment {
     Start,
     Center,
     End,
     Stretch,
+    /// Along the first baselines of the items it applies to, as CSS
+    /// `align-items: baseline` aligns them. Only the lines of a row flex
+    /// align by baseline: see [`FlexStyle::align_items`]. Everywhere else,
+    /// down the cross axis of a column and in containers that do not align
+    /// by baseline, it places a child as [`Alignment::Start`] does.
+    Baseline,
+}
+
+/// What measuring a flex item came to: its size, and where its first
+/// baseline lies below its top edge when it is that size.
+///
+/// The measure callbacks of [`flex_layout`] and [`flex_layout_with_probes`]
+/// and the sizes given to [`arrange_flex`] may be plain [`Size`]s, which
+/// report no baseline. Only items aligned by [`Alignment::Baseline`] use
+/// the baseline; one without a baseline is aligned by its bottom edge.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FlexItemMeasure {
+    pub size: Size,
+    pub baseline: Option<f32>,
+}
+
+impl FlexItemMeasure {
+    /// A size with no baseline.
+    pub const fn new(size: Size) -> Self {
+        Self {
+            size,
+            baseline: None,
+        }
+    }
+
+    /// The first baseline, `baseline` below the item's top edge. A value
+    /// that is not finite reports no baseline.
+    pub fn baseline(mut self, baseline: Option<f32>) -> Self {
+        self.baseline = baseline.filter(|baseline| baseline.is_finite());
+        self
+    }
+}
+
+impl From<Size> for FlexItemMeasure {
+    fn from(size: Size) -> Self {
+        Self::new(size)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +208,14 @@ impl FlexStyle {
     /// In a flex that does not wrap the line is the whole flex. Where the
     /// flex has a set depth, items stretch to that depth, and `Center`
     /// centers an item in a flex that is deeper than its content.
+    ///
+    /// `Baseline` lines up the first baselines of the items of a row line
+    /// that ask for it, as CSS `align-items: baseline` does. They form a
+    /// group at the top of the line, which is as deep as the most any of
+    /// them reaches above the shared baseline plus the most any reaches
+    /// below it, or as deep as an item that does not align by baseline,
+    /// whichever is deeper. An item that reports no baseline is aligned by
+    /// its bottom edge. Down a column, `Baseline` places items as `Start`.
     pub fn align_items(mut self, alignment: Alignment) -> Self {
         self.align_items = alignment;
         self
@@ -343,19 +394,31 @@ pub struct FlexLineLayout {
     pub item_start: usize,
     pub item_end: usize,
     pub rect: Rect,
+    /// The baseline the items of the line aligned by
+    /// [`Alignment::Baseline`] share, from the top of the flex. `None` where
+    /// no item of the line aligns by baseline, and down a column.
+    ///
+    /// As in CSS, a row's own first baseline is that of its first line
+    /// where this is set, and otherwise that of its first item.
+    pub baseline: Option<f32>,
 }
 
-pub fn flex_layout<F>(
+/// Lay out a flex, measuring each item with `measure_child`.
+///
+/// The callback returns a [`Size`], or a [`FlexItemMeasure`] that also
+/// reports the item's first baseline for [`Alignment::Baseline`].
+pub fn flex_layout<F, M>(
     style: FlexStyle,
     items: &[FlexItem],
     constraints: Constraints,
     mut measure_child: F,
 ) -> FlexLayout
 where
-    F: FnMut(usize, Constraints) -> Size,
+    F: FnMut(usize, Constraints) -> M,
+    M: Into<FlexItemMeasure>,
 {
     flex_layout_impl(style, items, constraints, false, |index, constraints, _| {
-        measure_child(index, constraints)
+        measure_child(index, constraints).into()
     })
 }
 
@@ -369,16 +432,26 @@ pub enum FlexMeasurePhase {
     Commit,
 }
 
-pub fn flex_layout_with_probes<F>(
+/// Lay out a flex as [`flex_layout`] does, telling `measure_child` whether
+/// each query is a probe or commits the item's layout. The layout uses the
+/// baselines only of committed measures.
+pub fn flex_layout_with_probes<F, M>(
     style: FlexStyle,
     items: &[FlexItem],
     constraints: Constraints,
-    measure_child: F,
+    mut measure_child: F,
 ) -> FlexLayout
 where
-    F: FnMut(usize, Constraints, FlexMeasurePhase) -> Size,
+    F: FnMut(usize, Constraints, FlexMeasurePhase) -> M,
+    M: Into<FlexItemMeasure>,
 {
-    flex_layout_impl(style, items, constraints, true, measure_child)
+    flex_layout_impl(
+        style,
+        items,
+        constraints,
+        true,
+        |index, constraints, phase| measure_child(index, constraints, phase).into(),
+    )
 }
 
 fn flex_layout_impl<F>(
@@ -389,7 +462,7 @@ fn flex_layout_impl<F>(
     mut measure_child: F,
 ) -> FlexLayout
 where
-    F: FnMut(usize, Constraints, FlexMeasurePhase) -> Size,
+    F: FnMut(usize, Constraints, FlexMeasurePhase) -> FlexItemMeasure,
 {
     if items.is_empty() {
         return FlexLayout::empty(constraints.clamp(Size::ZERO));
@@ -412,16 +485,16 @@ where
         .map(|(index, item)| {
             let child_constraints =
                 flex_probe_constraints(style, *item, constraints, sized_by_items, line_depth);
-            let size = measure_child(index, child_constraints, FlexMeasurePhase::Probe);
+            let measure = measure_child(index, child_constraints, FlexMeasurePhase::Probe);
             // An item sized by its content that reaches the length of the
             // flex may need more. Its basis is its max-content size, as in
             // CSS, so it is asked again with no limit on its length.
             let limit = axis_main(axis, child_constraints.max);
             if !(probes_content(*item, sized_by_items)
                 && limit.is_finite()
-                && axis_main(axis, size) >= limit - FLEX_EPSILON)
+                && axis_main(axis, measure.size) >= limit - FLEX_EPSILON)
             {
-                return (child_constraints, size);
+                return (child_constraints, measure);
             }
             let unbounded = with_main_max(axis, child_constraints, f32::INFINITY);
             let max_content = measure_child(index, unbounded, FlexMeasurePhase::Probe);
@@ -429,15 +502,19 @@ where
             // its own to ask for: unbounded, it reports no length, a stand-in
             // length, or one past what f32 holds to the pixel. Its basis
             // stays the room the flex may take, which is what it fills.
-            let main = axis_main(axis, max_content);
-            if main.is_finite() && main <= MAX_CONTENT_MAIN && main > axis_main(axis, size) {
+            let main = axis_main(axis, max_content.size);
+            if main.is_finite() && main <= MAX_CONTENT_MAIN && main > axis_main(axis, measure.size)
+            {
                 (unbounded, max_content)
             } else {
-                (child_constraints, size)
+                (child_constraints, measure)
             }
         })
         .collect::<Vec<_>>();
-    let probe_sizes = probes.iter().map(|(_, size)| *size).collect::<Vec<_>>();
+    let probe_sizes = probes
+        .iter()
+        .map(|(_, measure)| measure.size)
+        .collect::<Vec<_>>();
     let main_layout = resolve_flex_main(style, items, constraints, &probe_sizes);
 
     // Flex basis and grow/shrink resolution can assign a child a very different
@@ -456,16 +533,19 @@ where
             main_layout.item_mains[index],
             line_depth,
         );
-        let (probe_constraints, probe_size) = probes[index];
-        let size = if !commit_unchanged && child_constraints == probe_constraints {
-            probe_size
+        let (probe_constraints, probe_measure) = probes[index];
+        let measure = if !commit_unchanged && child_constraints == probe_constraints {
+            probe_measure
         } else {
             measure_child(index, child_constraints, FlexMeasurePhase::Commit)
         };
-        measured.push((child_constraints, size));
+        measured.push((child_constraints, measure));
     }
-    let sizes = measured.iter().map(|(_, size)| *size).collect::<Vec<_>>();
-    let mut layout = place_flex(style, items, constraints, &main_layout, &sizes);
+    let measures = measured
+        .iter()
+        .map(|(_, measure)| *measure)
+        .collect::<Vec<_>>();
+    let mut layout = place_flex(style, items, constraints, &main_layout, &measures);
 
     // An item that stretches was measured at the depth its content asks for
     // where the depth of its line was not yet known. Where the line turned
@@ -483,19 +563,31 @@ where
         {
             continue;
         }
-        let size = measure_child(index, stretched, FlexMeasurePhase::Commit);
+        let size = measure_child(index, stretched, FlexMeasurePhase::Commit).size;
         layout.items[index].measured_size = clamp_item_size(*item, size);
     }
 
     layout
 }
 
-pub fn arrange_flex(
+/// Lay out a flex of `container_size` from the sizes its items were already
+/// measured at, without measuring them again.
+///
+/// `measured` holds a [`Size`] for each item, or a [`FlexItemMeasure`] that
+/// also reports the item's first baseline for [`Alignment::Baseline`].
+pub fn arrange_flex<M>(
     style: FlexStyle,
     items: &[FlexItem],
     container_size: Size,
-    measured_sizes: &[Size],
-) -> FlexLayout {
+    measured: &[M],
+) -> FlexLayout
+where
+    M: Into<FlexItemMeasure> + Copy,
+{
+    let measures = measured
+        .iter()
+        .map(|measure| (*measure).into())
+        .collect::<Vec<_>>();
     flex_layout_from_measured(
         style,
         items,
@@ -503,7 +595,7 @@ pub fn arrange_flex(
             finite_non_negative(container_size.width),
             finite_non_negative(container_size.height),
         )),
-        measured_sizes,
+        &measures,
     )
 }
 
@@ -717,14 +809,18 @@ fn flex_layout_from_measured(
     style: FlexStyle,
     items: &[FlexItem],
     constraints: Constraints,
-    measured_sizes: &[Size],
+    measures: &[FlexItemMeasure],
 ) -> FlexLayout {
     if items.is_empty() {
         return FlexLayout::empty(constraints.clamp(Size::ZERO));
     }
 
-    let main_layout = resolve_flex_main(style, items, constraints, measured_sizes);
-    place_flex(style, items, constraints, &main_layout, measured_sizes)
+    let measured_sizes = measures
+        .iter()
+        .map(|measure| measure.size)
+        .collect::<Vec<_>>();
+    let main_layout = resolve_flex_main(style, items, constraints, &measured_sizes);
+    place_flex(style, items, constraints, &main_layout, measures)
 }
 
 fn resolve_flex_main(
@@ -892,7 +988,7 @@ fn place_flex(
     items: &[FlexItem],
     constraints: Constraints,
     main_layout: &FlexMainLayout,
-    measured_sizes: &[Size],
+    measures: &[FlexItemMeasure],
 ) -> FlexLayout {
     let axis = style.axis;
     let main_gap = finite_non_negative(style.main_gap);
@@ -903,19 +999,58 @@ fn place_flex(
         .map(|(index, item)| {
             clamp_item_size(
                 *item,
-                measured_sizes.get(index).copied().unwrap_or(Size::ZERO),
+                measures
+                    .get(index)
+                    .map_or(Size::ZERO, |measure| measure.size),
             )
         })
         .collect::<Vec<_>>();
+    // Where the first baseline of each item aligned by baseline lies below
+    // its top. One that reports none has one synthesized at its bottom
+    // edge, as CSS synthesizes it from the item's box. Only the lines of a
+    // row align by baseline.
+    let baselines = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            (axis == Axis::Horizontal
+                && item.align_self.unwrap_or(style.align_items) == Alignment::Baseline)
+                .then(|| {
+                    measures
+                        .get(index)
+                        .and_then(|measure| measure.baseline)
+                        .filter(|baseline| baseline.is_finite())
+                        .unwrap_or(axis_cross(axis, measured[index]))
+                })
+        })
+        .collect::<Vec<_>>();
     let lines = &main_layout.lines;
-    // A line is as deep as its deepest item.
-    let depths = lines
+    // How far the items of each line that align by baseline reach above
+    // and below the baseline they share.
+    let baseline_groups = lines
         .iter()
         .map(|line| {
-            measured[line.start..line.end]
-                .iter()
-                .map(|size| axis_cross(axis, *size))
-                .fold(0.0_f32, f32::max)
+            (line.start..line.end)
+                .filter_map(|index| {
+                    let baseline = baselines[index]?;
+                    Some((baseline, axis_cross(axis, measured[index]) - baseline))
+                })
+                .reduce(|(above, below), (item_above, item_below)| {
+                    (above.max(item_above), below.max(item_below))
+                })
+        })
+        .collect::<Vec<_>>();
+    // A line is as deep as its deepest item, or as its baseline group
+    // reaches, whichever is deeper.
+    let depths = lines
+        .iter()
+        .zip(&baseline_groups)
+        .map(|(line, group)| {
+            let deepest = (line.start..line.end)
+                .filter(|index| baselines[*index].is_none())
+                .map(|index| axis_cross(axis, measured[index]))
+                .fold(0.0_f32, f32::max);
+            group.map_or(deepest, |(above, below)| deepest.max(above + below))
         })
         .collect::<Vec<_>>();
     let natural_cross =
@@ -954,7 +1089,12 @@ fn place_flex(
             let alignment = item.align_self.unwrap_or(style.align_items);
             let item_cross =
                 arranged_cross_size(axis, item, alignment, measured[index], line_cross);
-            let cross_offset = aligned_offset(alignment, line_cross - item_cross);
+            // An item aligned by baseline sits as far below the top of its
+            // line as its baseline is above the line's.
+            let cross_offset = match (baselines[index], baseline_groups[line_index]) {
+                (Some(baseline), Some((above, _))) => above - baseline,
+                _ => aligned_offset(alignment, line_cross - item_cross),
+            };
             let rect = axis_rect(
                 axis,
                 main_cursor,
@@ -975,6 +1115,7 @@ fn place_flex(
             item_start: line.start,
             item_end: line.end,
             rect: axis_rect(axis, 0.0, cross_cursor, container_main, line_cross),
+            baseline: baseline_groups[line_index].map(|(above, _)| cross_cursor + above),
         });
         cross_cursor += line_cross + arranged_cross_gap;
     }
@@ -1417,7 +1558,7 @@ fn axis_rect(axis: Axis, main: f32, cross: f32, main_size: f32, cross_size: f32)
 fn aligned_offset(alignment: Alignment, remaining: f32) -> f32 {
     let remaining = remaining.max(0.0);
     match alignment {
-        Alignment::Start | Alignment::Stretch => 0.0,
+        Alignment::Start | Alignment::Stretch | Alignment::Baseline => 0.0,
         Alignment::Center => remaining * 0.5,
         Alignment::End => remaining,
     }
@@ -1470,8 +1611,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Alignment, Constraints, FlexAlignContent, FlexItem, FlexJustify, FlexStyle, FlexWrap,
-        LayoutContext, arrange_flex, flex_layout,
+        Alignment, Constraints, FlexAlignContent, FlexItem, FlexItemMeasure, FlexJustify,
+        FlexStyle, FlexWrap, LayoutContext, arrange_flex, flex_layout,
     };
     use sui_core::{Color, DpiInfo, ImageHandle, Rect, Size};
     use sui_scene::{ImageRegistry, RegisteredImage};
@@ -2258,6 +2399,174 @@ mod tests {
         );
         assert_approx_eq(layout.size.width, 300.0);
         assert_eq!(widths(&layout), [200.0, 100.0]);
+    }
+
+    /// Lay out items of `natural` size whose first baselines lie `baselines`
+    /// below their tops, or that report none.
+    fn layout_with_baselines(
+        style: FlexStyle,
+        items: &[FlexItem],
+        constraints: Constraints,
+        natural: &[(Size, Option<f32>)],
+    ) -> super::FlexLayout {
+        flex_layout(style, items, constraints, |index, child| {
+            let (size, baseline) = natural[index];
+            FlexItemMeasure::new(child.clamp(size)).baseline(baseline)
+        })
+    }
+
+    fn tops(layout: &super::FlexLayout) -> Vec<f32> {
+        layout.items.iter().map(|item| item.rect.y()).collect()
+    }
+
+    #[test]
+    fn items_aligned_by_baseline_share_the_first_baseline_of_their_line() {
+        // A 30-deep title with its baseline 24 down, a 16-deep caption with
+        // its baseline 12 down, and a 20-deep item with its baseline 4 down.
+        let natural = [
+            (Size::new(40.0, 30.0), Some(24.0)),
+            (Size::new(40.0, 16.0), Some(12.0)),
+            (Size::new(20.0, 20.0), Some(4.0)),
+        ];
+        let items = [FlexItem::new(); 3];
+        let style = FlexStyle::horizontal().align_items(Alignment::Baseline);
+        let layout = layout_with_baselines(
+            style,
+            &items,
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &natural,
+        );
+        // Each item's baseline is 24 down the line, which reaches 24 above
+        // it and 16 below it, and items keep the depth their content asks.
+        assert_eq!(tops(&layout), [0.0, 12.0, 20.0]);
+        assert_eq!(layout.size, Size::new(100.0, 40.0));
+        assert_eq!(layout.items[2].rect.height(), 20.0);
+        assert_eq!(layout.lines[0].baseline, Some(24.0));
+
+        // Arranged from the measures alone, the items land in the same place.
+        let measures =
+            natural.map(|(size, baseline)| FlexItemMeasure::new(size).baseline(baseline));
+        let arranged = arrange_flex(style, &items, layout.size, &measures);
+        assert_eq!(arranged.items, layout.items);
+        assert_eq!(arranged.lines, layout.lines);
+    }
+
+    #[test]
+    fn an_item_with_no_baseline_is_aligned_by_its_bottom_edge() {
+        let layout = layout_with_baselines(
+            FlexStyle::horizontal().align_items(Alignment::Baseline),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &[
+                (Size::new(40.0, 30.0), Some(24.0)),
+                (Size::new(20.0, 10.0), None),
+            ],
+        );
+        // The box sits on the title's baseline.
+        assert_eq!(tops(&layout), [0.0, 14.0]);
+        assert_eq!(layout.size.height, 30.0);
+
+        // Sizes alone report no baselines, so every item sits on its bottom
+        // edge.
+        let layout = arrange_flex(
+            FlexStyle::horizontal().align_items(Alignment::Baseline),
+            &[FlexItem::new(), FlexItem::new()],
+            Size::new(100.0, 30.0),
+            &[Size::new(40.0, 30.0), Size::new(20.0, 10.0)],
+        );
+        assert_eq!(tops(&layout), [0.0, 20.0]);
+        assert_eq!(layout.lines[0].baseline, Some(30.0));
+    }
+
+    #[test]
+    fn each_line_of_a_wrapping_flex_aligns_its_own_baselines() {
+        let layout = layout_with_baselines(
+            FlexStyle::horizontal()
+                .wrap(FlexWrap::Wrap)
+                .align_items(Alignment::Baseline),
+            &[FlexItem::new(); 4],
+            Constraints::new(Size::ZERO, Size::new(90.0, 200.0)),
+            &[
+                (Size::new(40.0, 30.0), Some(24.0)),
+                (Size::new(40.0, 16.0), Some(12.0)),
+                (Size::new(40.0, 20.0), Some(8.0)),
+                (Size::new(40.0, 10.0), Some(9.0)),
+            ],
+        );
+        // The first line reaches 24 above its baseline and 6 below; the
+        // second 9 above and 12 below, and starts where the first ends.
+        assert_eq!(layout.lines.len(), 2);
+        assert_eq!(tops(&layout), [0.0, 12.0, 31.0, 30.0]);
+        assert_rect_approx_eq(layout.lines[0].rect, Rect::new(0.0, 0.0, 80.0, 30.0));
+        assert_rect_approx_eq(layout.lines[1].rect, Rect::new(0.0, 30.0, 80.0, 21.0));
+        assert_eq!(layout.lines[0].baseline, Some(24.0));
+        assert_eq!(layout.lines[1].baseline, Some(39.0));
+        assert_eq!(layout.size.height, 51.0);
+    }
+
+    #[test]
+    fn only_items_that_ask_for_it_align_by_baseline() {
+        let natural = [
+            (Size::new(40.0, 30.0), Some(24.0)),
+            (Size::new(40.0, 16.0), Some(12.0)),
+            (Size::new(20.0, 50.0), Some(40.0)),
+        ];
+        // Two items ask for baseline alignment in a flex that aligns its
+        // items at the start; the third, 50 deep, sets the depth of the
+        // line and stays at its top.
+        let layout = layout_with_baselines(
+            FlexStyle::horizontal().align_items(Alignment::Start),
+            &[
+                FlexItem::new().align_self(Alignment::Baseline),
+                FlexItem::new().align_self(Alignment::Baseline),
+                FlexItem::new(),
+            ],
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &natural,
+        );
+        assert_eq!(tops(&layout), [0.0, 12.0, 0.0]);
+        assert_eq!(layout.size.height, 50.0);
+        assert_eq!(layout.lines[0].baseline, Some(24.0));
+
+        // In a flex that aligns by baseline, an item can opt out.
+        let layout = layout_with_baselines(
+            FlexStyle::horizontal().align_items(Alignment::Baseline),
+            &[
+                FlexItem::new(),
+                FlexItem::new(),
+                FlexItem::new().align_self(Alignment::End),
+            ],
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &natural,
+        );
+        assert_eq!(tops(&layout), [0.0, 12.0, 0.0]);
+        assert_eq!(layout.size.height, 50.0);
+
+        // Where no item aligns by baseline, the line has no baseline.
+        let layout = layout_with_baselines(
+            FlexStyle::horizontal().align_items(Alignment::Start),
+            &[FlexItem::new(); 3],
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &natural,
+        );
+        assert_eq!(layout.lines[0].baseline, None);
+    }
+
+    #[test]
+    fn a_column_aligned_by_baseline_places_its_items_at_the_start() {
+        let layout = layout_with_baselines(
+            FlexStyle::vertical().align_items(Alignment::Baseline),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::new(Size::ZERO, Size::new(200.0, 200.0)),
+            &[
+                (Size::new(20.0, 30.0), Some(24.0)),
+                (Size::new(40.0, 16.0), Some(4.0)),
+            ],
+        );
+        assert_eq!(layout.size, Size::new(40.0, 46.0));
+        assert_rect_approx_eq(layout.items[0].rect, Rect::new(0.0, 0.0, 20.0, 30.0));
+        assert_rect_approx_eq(layout.items[1].rect, Rect::new(0.0, 30.0, 40.0, 16.0));
+        assert_eq!(layout.lines[0].baseline, None);
     }
 
     #[test]
