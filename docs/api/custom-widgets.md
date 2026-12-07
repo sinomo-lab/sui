@@ -337,6 +337,66 @@ one set from another by identity, and measures the subtree again when a
 widget returns a different one. The values a widget provides apply to the
 widget itself as well as to what is under it.
 
+### Reading the Theme
+
+The theme is one of the values a widget inherits. A `ThemeScope` provides it
+to a subtree and `WindowBuilder::provide(theme)` to a window, and a widget
+reads it from any of its contexts with `ctx.theme()`:
+
+```rust,ignore
+fn paint(&self, ctx: &mut PaintCtx) {
+    let theme = ctx.theme();
+    ctx.fill_bounds(theme.palette.surface);
+}
+```
+
+`theme()` returns `DefaultTheme::default()` where nothing provides a theme.
+Read in `paint`, the theme is followed in paint only: a change of theme
+paints the widget again without measuring it. Read it in `measure` as well
+when the widget's size depends on it.
+
+A widget that lets its caller set a theme, as the built-in widgets do with
+`theme` and `theme_when`, keeps a `WidgetTheme`. It holds the theme or the
+reader set on the widget and falls back on the inherited theme:
+
+```rust,ignore
+pub struct Gauge {
+    theme: WidgetTheme,
+    value: f32,
+}
+
+impl Gauge {
+    /// Draws the gauge in `theme`, in place of the theme it inherits.
+    pub fn theme(mut self, theme: DefaultTheme) -> Self {
+        self.theme.set(theme);
+        self
+    }
+
+    pub fn theme_when(mut self, theme: impl Fn() -> DefaultTheme + 'static) -> Self {
+        self.theme.set_reader(theme);
+        self
+    }
+}
+
+impl Widget for Gauge {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
+        let height = self.theme.get().metrics.min_height;
+        constraints.clamp(Size::new(120.0, height))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
+        let palette = self.theme.get().palette;
+        // ...
+    }
+}
+```
+
+`follow` takes the theme the context inherits, unless the widget has its
+own, and `get` returns the widget's theme wherever it is needed, in methods
+without a context too. Call `follow` first thing in `measure` and in `paint`.
+
 ## Painting Contract
 
 `PaintCtx` emits a renderer-neutral `Scene`. Frequently used operations are:

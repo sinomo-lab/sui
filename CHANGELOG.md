@@ -137,6 +137,31 @@ Baseline alignment adds to the layout types:
   change: the widgets that read it are measured or painted again, and no
   others.
 
+### Themes
+
+- `ThemeScope` gives a theme to every widget under it, and
+  `WindowBuilder::provide(theme)` to every widget in a window. The built-in
+  widgets, the node graph's among them, take the theme of the nearest scope,
+  then the one their window provides, then `DefaultTheme::default()`. A scope
+  inside another themes its part of the interface, such as a dark sidebar in
+  a light window. A theme set on a widget with `theme` or `theme_when` still
+  wins, for that widget and the parts it builds.
+- `ThemeScope::new` and `WindowBuilder::provide_from` take a
+  `Signal<DefaultTheme>`. Setting the signal measures and paints again the
+  widgets that read the theme, and no others, and leaves the retained tree in
+  place. A live theme no longer needs a `theme_when` reader on every widget
+  and a window-wide invalidation.
+- A custom widget reads the theme it inherits with `ctx.theme()`, from any
+  context (`ThemeContext`). `WidgetTheme` gives it what the built-in widgets
+  have: a theme or a reader set on the widget, and the inherited theme
+  otherwise.
+- A theme set on a `FloatingWorkspace` reaches the views added before it was
+  set, their close buttons and scroll bars included.
+- A `VirtualList` measures its rows again when a new theme changes the row
+  padding or the estimated row height. Rows that had scrolled out of view
+  kept the heights of the old theme, which left the scroll thumb off by a
+  little.
+
 ### Overlays
 
 - Notifications can show what kind of news they are.

@@ -168,11 +168,11 @@ The same pattern is available through `CanvasRulerColors` and
 widget factory, use a different theme system entirely, or set every color
 field directly. Theme values remain defaults, not a mandatory styling engine.
 
-## Applying a Static Theme
+## Applying a Theme
 
-Built-in widgets expose `theme(DefaultTheme)` where styling is relevant.
-Themes are explicit values; creating a facade-level `Theme` does not
-automatically inject it into every descendant.
+A `ThemeScope` gives a theme to every widget under it, however deep. The
+built-in widgets take the theme of the nearest scope, so one scope around a
+form themes the whole form:
 
 ```rust
 use sui::prelude::*;
@@ -180,84 +180,128 @@ use sui::prelude::*;
 fn dark_form() -> impl Widget {
     let theme = DefaultTheme::dark().with_size(ControlSize::Medium);
 
-    Background::new(
-        theme.palette.surface,
-        Padding::all(
+    ThemeScope::fixed(
+        theme,
+        Surface::window(Padding::all(
             20.0,
             Stack::vertical()
                 .gap(10.0)
-                .with_child(Label::new("Sign in").theme(theme))
-                .with_child(TextInput::new("Email").theme(theme))
-                .with_child(PasswordInput::new("Password").theme(theme))
-                .with_child(Button::primary("Continue").theme(theme)),
-        ),
+                .with_child(Label::new("Sign in"))
+                .with_child(TextInput::new("Email"))
+                .with_child(PasswordInput::new("Password"))
+                .with_child(Button::primary("Continue")),
+        )),
     )
 }
 ```
 
-`DefaultTheme` is `Copy`, so pass one scoped value to all controls that should
-share it. Composite widgets also expose theme builders when their child chrome
-uses built-in tokens.
+`WindowBuilder::provide(theme)` gives a theme to a whole window. A scope
+inside another, or inside a themed window, gives its part of the interface a
+theme of its own: a dark sidebar in a light window, or a panel of compact
+controls.
+
+```rust
+use sui::prelude::*;
+
+fn shell(sidebar: impl Widget + 'static, content: impl Widget + 'static) -> impl Widget {
+    Flex::horizontal()
+        .with_child(ThemeScope::fixed(
+            DefaultTheme::dark(),
+            Surface::new(SurfaceRole::Sidebar, sidebar),
+        ))
+        .with_item(Surface::window(content), FlexItem::flex(1.0))
+}
+```
+
+A built-in widget resolves its theme in this order:
+
+1. the theme set on the widget itself with `theme(DefaultTheme)`, or the
+   reader set with `theme_when`, whichever was set last;
+2. the theme of the nearest `ThemeScope` above it;
+3. the theme its window provides;
+4. `DefaultTheme::default()`.
+
+So `theme(DefaultTheme)` on one widget is an exception to its scope, for that
+widget and the parts it builds, such as the buttons of a dialog. Widgets
+passed to it as children keep taking the scope's theme.
+
+A custom widget reads the same theme from any of its contexts with
+`ctx.theme()`, or keeps a `WidgetTheme` to offer `theme` and `theme_when`
+setters of its own. See
+[Providing Values to a Subtree](custom-widgets.md#providing-values-to-a-subtree).
 
 ## Live Theme Switching
 
-Use `theme_when` and other reader builders when the theme can change without
-replacing the retained tree:
+Give the scope a `Signal<DefaultTheme>` to change the theme while the
+interface runs:
+
+```rust
+use sui::prelude::*;
+
+fn theme_switcher() -> impl Widget {
+    let theme = Signal::new(DefaultTheme::light());
+
+    let toggle = Button::new("Toggle theme").on_press({
+        let theme = theme.clone();
+        move || {
+            let next = if theme.get().colors.scheme == ThemeColorScheme::Light {
+                DefaultTheme::dark()
+            } else {
+                DefaultTheme::light()
+            };
+            theme.set(next);
+        }
+    });
+
+    ThemeScope::new(
+        theme,
+        Surface::window(Padding::all(
+            20.0,
+            Stack::vertical()
+                .gap(10.0)
+                .with_child(TextInput::new("Preview text").value("Live theme"))
+                .with_child(toggle),
+        )),
+    )
+}
+```
+
+Setting the signal measures and paints again the widgets under the scope that
+read the theme, and no others. The retained tree stays in place: focus, text
+being edited, scroll positions, and open popups survive the change, and no
+invalidation request is needed. `WindowBuilder::provide_from(theme)` does the
+same for a whole window.
+
+`theme_when` reads a widget's theme from a closure each time the widget lays
+out or paints. Use it for a theme that only one widget follows, or one
+computed from state that is not a signal. Nothing tells the runtime when the
+closure's answer changes, so request the invalidation yourself:
 
 ```rust
 use std::{cell::Cell, rc::Rc};
 use sui::prelude::*;
 use sui::{InvalidationKind, InvalidationRequest, InvalidationTarget};
 
-fn theme_switcher() -> impl Widget {
+fn preview_card() -> impl Widget {
     let theme = Rc::new(Cell::new(DefaultTheme::light()));
 
-    let input_theme = Rc::clone(&theme);
-    let input = TextInput::new("Preview text")
-        .value("Live theme")
-        .theme_when(move || input_theme.get());
-
-    let button_theme = Rc::clone(&theme);
+    let card_theme = Rc::clone(&theme);
     let action_theme = Rc::clone(&theme);
-    let toggle = Button::new("Toggle theme")
-        .theme_when(move || button_theme.get())
+    Button::new("Preview the dark theme")
+        .theme_when(move || card_theme.get())
         .on_press_with_ctx(move |ctx| {
-            let next = if action_theme.get().colors.scheme == ThemeColorScheme::Light {
-                DefaultTheme::dark()
-            } else {
-                DefaultTheme::light()
-            };
-            action_theme.set(next);
-            // Multiple sibling controls and the background read this theme.
-            for kind in [
-                InvalidationKind::Measure,
-                InvalidationKind::Paint,
-                InvalidationKind::Semantics,
-            ] {
+            action_theme.set(DefaultTheme::dark());
+            for kind in [InvalidationKind::Measure, InvalidationKind::Paint] {
                 ctx.request(InvalidationRequest::new(
                     InvalidationTarget::Window(ctx.window_id()),
                     kind,
                 ));
             }
-        });
-
-    let background_theme = Rc::clone(&theme);
-    Background::new(
-        theme.get().palette.surface,
-        Padding::all(
-            20.0,
-            Stack::vertical()
-                .gap(10.0)
-                .with_child(input)
-                .with_child(toggle),
-        ),
-    )
-    .brush_when(move || background_theme.get().palette.surface)
+        })
 }
 ```
 
-Every themed control needs access to the same reader. Keep the closure cheap;
-copying a `DefaultTheme` is intentional.
+Keep the closure cheap; copying a `DefaultTheme` is intentional.
 
 ## Token Layers
 

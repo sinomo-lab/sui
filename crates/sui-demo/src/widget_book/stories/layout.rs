@@ -7,7 +7,7 @@ use super::super::specimen::{BoxedWidget, Section, boxed, example, grid, strip};
 use super::sized;
 use crate::app::{DemoTextRole, demo_text_style};
 
-pub(super) const STORIES: [Story; 11] = [
+pub(super) const STORIES: [Story; 12] = [
     Story {
         id: "surface",
         title: "Surface",
@@ -107,7 +107,96 @@ pub(super) const STORIES: [Story; 11] = [
         category: Category::Layout,
         build: baseline_alignment,
     },
+    Story {
+        id: "theme-scope",
+        title: "Theme scope",
+        api: "ThemeScope, WindowBuilder::provide, ThemeContext::theme, WidgetTheme",
+        summary: "A theme given to everything under a scope, with none set on each widget.",
+        keywords: "theme scope inherit dark light compact sidebar live switch",
+        category: Category::Layout,
+        build: theme_scope,
+    },
 ];
+
+fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
+    let theme = ctx.theme;
+    // A small form whose widgets have no theme set on them: they take the
+    // theme of the scope the form is put under.
+    let form = |name: &'static str| {
+        Surface::panel(
+            Stack::vertical()
+                .gap(8.0)
+                .with_child(Label::new("Sync settings"))
+                .with_child(sized(
+                    200.0,
+                    TextInput::new(format!("{name} scope server")).placeholder("Server"),
+                ))
+                .with_child(Checkbox::new("Sync on start").checked(true))
+                .with_child(
+                    Flex::horizontal()
+                        .gap(8.0)
+                        .with_child(Button::primary("Save"))
+                        .with_child(Button::new("Cancel")),
+                ),
+        )
+        .padding(Insets::all(12.0))
+    };
+    let scoped = |name: &'static str, scope: DefaultTheme| {
+        (name, boxed(ThemeScope::fixed(scope, form(name))))
+    };
+
+    let live = Signal::new(DefaultTheme::light());
+    let switch = {
+        let live = live.clone();
+        Button::new("Switch theme").theme(theme).on_press(move || {
+            let next = if live.get().colors.scheme == ThemeColorScheme::Light {
+                DefaultTheme::dark()
+            } else {
+                DefaultTheme::light()
+            };
+            live.set(next);
+        })
+    };
+
+    vec![
+        strip(
+            theme,
+            "One scope themes everything under it",
+            vec![
+                scoped("Light", DefaultTheme::light()),
+                scoped("Dark", DefaultTheme::dark()),
+                scoped(
+                    "Dark and compact",
+                    DefaultTheme::dark().with_size(ControlSize::Small),
+                ),
+            ],
+        ),
+        strip(
+            theme,
+            "A theme set on a widget wins over its scope",
+            vec![(
+                "Dark scope",
+                boxed(ThemeScope::fixed(
+                    DefaultTheme::dark(),
+                    Surface::panel(
+                        Flex::horizontal()
+                            .gap(8.0)
+                            .with_child(Button::new("Inherits"))
+                            .with_child(Button::new("Light").theme(DefaultTheme::light())),
+                    )
+                    .padding(Insets::all(12.0)),
+                )),
+            )],
+        ),
+        example(
+            "A scope that follows a signal",
+            Stack::vertical()
+                .gap(8.0)
+                .with_child(switch)
+                .with_child(ThemeScope::new(live, form("Live"))),
+        ),
+    ]
+}
 
 fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
