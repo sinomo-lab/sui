@@ -3,6 +3,8 @@ use crate::ButtonAppearance;
 use crate::DefaultTheme;
 use crate::Progress;
 use crate::SemanticTone;
+use crate::Themed;
+use crate::WidgetTheme;
 use crate::animation::AnimationSpec;
 use crate::animation::Reveal;
 use crate::binding::Binding;
@@ -59,50 +61,64 @@ use sui_scene::LayerProperties;
 use sui_text::TextStyle;
 use sui_text::{TextAlign, TextMeasurement};
 
-/// A theme source shared between a surface and the action buttons it builds.
-/// Actions read the surface's current theme through it, so they follow
-/// `theme(...)` and `theme_when(...)` regardless of builder call order and
-/// keep following live theme switches.
-#[derive(Clone)]
-pub(super) struct SharedTheme(Rc<RefCell<SharedThemeSource>>);
-
-enum SharedThemeSource {
-    Fixed(Box<DefaultTheme>),
-    Live(Box<dyn Fn() -> DefaultTheme>),
+/// A footer button that a dialog or sheet builds from a label and a press
+/// handler. The surface keeps the way to build it, so that a theme set on the
+/// surface after the action was added reaches the button as well.
+pub(super) struct BuiltAction {
+    /// Where the button sits among the surface's actions.
+    index: usize,
+    build: Box<dyn Fn(&WidgetTheme) -> Button>,
 }
 
-impl SharedTheme {
-    pub(super) fn new() -> Self {
-        Self(Rc::new(RefCell::new(SharedThemeSource::Fixed(
-            Box::default(),
-        ))))
-    }
-
-    pub(super) fn set(&self, theme: DefaultTheme) {
-        *self.0.borrow_mut() = SharedThemeSource::Fixed(Box::new(theme));
-    }
-
-    pub(super) fn set_reader(&self, reader: impl Fn() -> DefaultTheme + 'static) {
-        *self.0.borrow_mut() = SharedThemeSource::Live(Box::new(reader));
-    }
-
-    pub(super) fn resolve(&self) -> DefaultTheme {
-        match &*self.0.borrow() {
-            SharedThemeSource::Fixed(theme) => **theme,
-            SharedThemeSource::Live(reader) => reader(),
+impl BuiltAction {
+    /// Adds the button that `build` makes to `actions`, with its theme taken
+    /// from where the surface takes its own, `theme`.
+    fn push(
+        actions: &mut WidgetChildren,
+        theme: &WidgetTheme,
+        build: impl Fn(&WidgetTheme) -> Button + 'static,
+    ) -> Self {
+        let index = actions.len();
+        actions.push(build(theme));
+        Self {
+            index,
+            build: Box::new(build),
         }
     }
 
-    /// A reader for child widgets that always resolves the current source.
-    pub(super) fn reader(&self) -> impl Fn() -> DefaultTheme + 'static {
-        let shared = self.clone();
-        move || shared.resolve()
+    /// Builds the buttons in `built` again, from the surface's theme as it is
+    /// now. Their press handlers carry over.
+    fn rebuild(actions: &mut WidgetChildren, built: &[Self], theme: &WidgetTheme) {
+        for action in built {
+            actions.as_mut_slice()[action.index] = WidgetPod::new((action.build)(theme));
+        }
+    }
+}
+
+/// How a surface builds a footer button: `button` makes it from its label,
+/// and every button built for the action calls the one `on_press`.
+fn action_button<F>(
+    label: String,
+    on_press: F,
+    button: fn(String) -> Button,
+) -> impl Fn(&WidgetTheme) -> Button + 'static
+where
+    F: FnMut() + 'static,
+{
+    let on_press = Rc::new(RefCell::new(on_press));
+    move |theme| {
+        let on_press = Rc::clone(&on_press);
+        button(label.clone())
+            .theme_from(theme)
+            .min_width_from_theme(|theme| theme.metrics.dialog_action_min_width)
+            .on_press(move || (*on_press.borrow_mut())())
     }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct DialogFocusState {
-    pub(super) theme: DefaultTheme,
+    /// Where the dialog takes its theme from, which the focus ring follows.
+    pub(super) theme: WidgetTheme,
     pub(super) frame: Rect,
     pub(super) shown: bool,
     pub(super) animation: Progress,
@@ -111,7 +127,7 @@ pub(super) struct DialogFocusState {
 impl DialogFocusState {
     pub(super) fn new() -> Self {
         Self {
-            theme: DefaultTheme::default(),
+            theme: WidgetTheme::default(),
             frame: Rect::ZERO,
             shown: false,
             animation: Progress::new(0.0),
@@ -141,6 +157,7 @@ impl Widget for DialogFocusSurface {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.shown {
             return;
         }
@@ -148,17 +165,17 @@ impl Widget for DialogFocusSurface {
         if progress <= Progress::EPSILON {
             return;
         }
-        let metrics = state.theme.metrics;
+        let theme = state.theme.get();
+        let metrics = theme.metrics;
         draw_focus_ring(
             ctx,
             ctx.bounds(),
             metrics.corner_radius + 3.0,
             metrics,
-            state
-                .theme
+            theme
                 .palette
                 .focus_ring
-                .with_alpha(state.theme.palette.focus_ring.alpha * progress),
+                .with_alpha(theme.palette.focus_ring.alpha * progress),
         );
     }
 
@@ -181,7 +198,7 @@ impl Widget for DialogFocusSurface {
 
 #[doc(alias = "Modal")]
 pub struct Dialog {
-    pub(super) theme: SharedTheme,
+    pub(super) theme: WidgetTheme,
     pub(super) title: String,
     pub(super) description: Option<String>,
     pub(super) shown: bool,
@@ -192,6 +209,8 @@ pub struct Dialog {
     pub(super) header_action: Option<SingleChild>,
     pub(super) body: SingleChild,
     pub(super) actions: WidgetChildren,
+    /// The buttons among `actions` that the dialog built itself.
+    pub(super) built_actions: Vec<BuiltAction>,
     pub(super) body_frame: Rect,
     pub(super) dialog_frame: Rect,
     pub(super) title_measurement: Option<TextMeasurement>,
@@ -215,7 +234,7 @@ impl Dialog {
     {
         let focus_state = Rc::new(RefCell::new(DialogFocusState::new()));
         Self {
-            theme: SharedTheme::new(),
+            theme: WidgetTheme::default(),
             title: title.into(),
             description: None,
             shown: true,
@@ -226,6 +245,7 @@ impl Dialog {
             header_action: None,
             body: SingleChild::new(body),
             actions: WidgetChildren::new(),
+            built_actions: Vec::new(),
             body_frame: Rect::ZERO,
             dialog_frame: Rect::ZERO,
             title_measurement: None,
@@ -256,23 +276,34 @@ impl Dialog {
         self
     }
 
-    pub fn theme(self, theme: DefaultTheme) -> Self {
+    /// Sets the theme of the dialog and of its built-in action buttons,
+    /// whether they were added before or after.
+    pub fn theme(mut self, theme: DefaultTheme) -> Self {
         self.theme.set(theme);
+        self.sync_part_themes();
         self
     }
 
     /// Resolve the theme on every layout and paint, including for the
     /// dialog's built-in action buttons.
-    pub fn theme_when<F>(self, theme: F) -> Self
+    pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self.sync_part_themes();
         self
     }
 
+    /// Hands the dialog's theme on to the parts it built before the theme
+    /// was set.
+    fn sync_part_themes(&mut self) {
+        BuiltAction::rebuild(&mut self.actions, &self.built_actions, &self.theme);
+        self.focus_state.borrow_mut().theme = self.theme.clone();
+    }
+
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme.resolve()
+        self.theme.get()
     }
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -391,12 +422,9 @@ impl Dialog {
     where
         F: FnMut() + 'static,
     {
-        self.actions.push(
-            Button::primary(label.into())
-                .theme_when(self.theme.reader())
-                .min_width_from_theme(|theme| theme.metrics.dialog_action_min_width)
-                .on_press(on_press),
-        );
+        let build = action_button(label.into(), on_press, Button::primary);
+        self.built_actions
+            .push(BuiltAction::push(&mut self.actions, &self.theme, build));
         self
     }
 
@@ -404,12 +432,9 @@ impl Dialog {
     where
         F: FnMut() + 'static,
     {
-        self.actions.push(
-            Button::new(label.into())
-                .theme_when(self.theme.reader())
-                .min_width_from_theme(|theme| theme.metrics.dialog_action_min_width)
-                .on_press(on_press),
-        );
+        let build = action_button(label.into(), on_press, Button::new);
+        self.built_actions
+            .push(BuiltAction::push(&mut self.actions, &self.theme, build));
         self
     }
 
@@ -514,6 +539,7 @@ impl Widget for Dialog {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.open_binding.observe(|open| {
             ctx.observe::<bool, _>(open);
         });
@@ -635,7 +661,6 @@ impl Widget for Dialog {
         self.body_frame = Rect::new(padding.left, body_top, body_size.width, body_size.height);
         {
             let mut focus = self.focus_state.borrow_mut();
-            focus.theme = theme;
             focus.shown = true;
             focus.frame = self.dialog_frame;
             focus.animation = self.focus_animation;
@@ -651,6 +676,7 @@ impl Widget for Dialog {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         if !self.shown {
             return;
         }
@@ -716,6 +742,7 @@ impl Widget for Dialog {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         if !self.shown {
             return;
         }
@@ -1125,7 +1152,7 @@ impl Default for SheetState {
 /// reveal appropriate to a drawer.
 #[doc(alias = "Drawer")]
 pub struct SideSheet {
-    pub(super) theme: SharedTheme,
+    pub(super) theme: WidgetTheme,
     pub(super) title: String,
     pub(super) description: Option<String>,
     pub(super) shown: bool,
@@ -1139,6 +1166,8 @@ pub struct SideSheet {
     pub(super) body: SingleChild,
     pub(super) header_action: Option<SingleChild>,
     pub(super) actions: WidgetChildren,
+    /// The buttons among `actions` that the sheet built itself.
+    pub(super) built_actions: Vec<BuiltAction>,
     pub(super) sheet_frame: Rect,
     pub(super) body_frame: Rect,
     pub(super) header_action_frame: Rect,
@@ -1159,7 +1188,7 @@ impl SideSheet {
         W: Widget + 'static,
     {
         Self {
-            theme: SharedTheme::new(),
+            theme: WidgetTheme::default(),
             title: title.into(),
             description: None,
             shown: true,
@@ -1173,6 +1202,7 @@ impl SideSheet {
             body: SingleChild::new(body),
             header_action: None,
             actions: WidgetChildren::new(),
+            built_actions: Vec::new(),
             sheet_frame: Rect::ZERO,
             body_frame: Rect::ZERO,
             header_action_frame: Rect::ZERO,
@@ -1188,16 +1218,22 @@ impl SideSheet {
         }
     }
 
-    pub fn theme(self, theme: DefaultTheme) -> Self {
+    /// Sets the theme of the sheet and of its built-in action buttons,
+    /// whether they were added before or after.
+    pub fn theme(mut self, theme: DefaultTheme) -> Self {
         self.theme.set(theme);
+        BuiltAction::rebuild(&mut self.actions, &self.built_actions, &self.theme);
         self
     }
 
-    pub fn theme_when<F>(self, theme: F) -> Self
+    /// Reads the theme of the sheet and of its built-in action buttons from
+    /// `theme` each time it is needed.
+    pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        BuiltAction::rebuild(&mut self.actions, &self.built_actions, &self.theme);
         self
     }
 
@@ -1322,12 +1358,9 @@ impl SideSheet {
     where
         F: FnMut() + 'static,
     {
-        self.actions.push(
-            Button::primary(label)
-                .theme_when(self.theme.reader())
-                .min_width_from_theme(|theme| theme.metrics.dialog_action_min_width)
-                .on_press(on_press),
-        );
+        let build = action_button(label.into(), on_press, Button::primary);
+        self.built_actions
+            .push(BuiltAction::push(&mut self.actions, &self.theme, build));
         self
     }
 
@@ -1335,14 +1368,13 @@ impl SideSheet {
     where
         F: FnMut() + 'static,
     {
-        self.actions.push(
+        let build = action_button(label.into(), on_press, |label| {
             Button::new(label)
-                .theme_when(self.theme.reader())
                 .appearance(ButtonAppearance::Outline)
                 .tone(SemanticTone::Neutral)
-                .min_width_from_theme(|theme| theme.metrics.dialog_action_min_width)
-                .on_press(on_press),
-        );
+        });
+        self.built_actions
+            .push(BuiltAction::push(&mut self.actions, &self.theme, build));
         self
     }
 
@@ -1364,7 +1396,7 @@ impl SideSheet {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme.resolve()
+        self.theme.get()
     }
 
     pub(super) fn resolved_width(&self, viewport_width: f32, theme: &DefaultTheme) -> f32 {
@@ -1550,6 +1582,7 @@ impl Widget for SideSheet {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if let Some(state) = &self.state {
             self.shown = ctx.observe(&state.shown);
         } else {
@@ -1683,6 +1716,7 @@ impl Widget for SideSheet {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         if !self.shown {
             return;
         }
@@ -1724,6 +1758,7 @@ impl Widget for SideSheet {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         if !self.shown {
             return;
         }
@@ -2104,5 +2139,67 @@ impl Widget for BottomSheet {
 
     fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
         self.inner.visit_children_mut(visitor);
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{BottomSheet, CommandPalette, Dialog, SideSheet};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    /// Caller content that paints nothing of its own.
+    fn body() -> SizedBox {
+        SizedBox::new().width(240.0).height(80.0)
+    }
+
+    #[test]
+    fn dialogs_and_their_action_buttons_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                Dialog::new("Export", body())
+                    .description("Choose where the file goes")
+                    .secondary_action("Cancel", || {})
+                    .primary_action("Export", || {})
+            },
+            Dialog::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Dialog::new("Project settings", body())
+                    .secondary_action("Cancel", || {})
+                    .primary_action("Apply", || {})
+                    .show_inline()
+            },
+            Dialog::theme,
+        );
+    }
+
+    #[test]
+    fn command_palettes_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || CommandPalette::new("Commands", body()).description("Type to search"),
+            CommandPalette::theme,
+        );
+    }
+
+    #[test]
+    fn sheets_and_their_action_buttons_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                SideSheet::new("Inspector", body())
+                    .description("Selection details")
+                    .secondary_action("Reset", || {})
+                    .primary_action("Apply", || {})
+            },
+            SideSheet::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                BottomSheet::new("Share", body())
+                    .secondary_action("Cancel", || {})
+                    .primary_action("Send", || {})
+            },
+            BottomSheet::theme,
+        );
     }
 }

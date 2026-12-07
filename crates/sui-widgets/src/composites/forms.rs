@@ -3,6 +3,7 @@ use crate::DecorativeHue;
 use crate::DefaultTheme;
 use crate::IconGlyph;
 use crate::SemanticTone;
+use crate::WidgetTheme;
 use crate::animation::{AnimationSpec, Progress, StateMotion};
 use crate::composites::indicators::text_token_style;
 use crate::composites::surfaces::SurfaceElevation;
@@ -46,8 +47,7 @@ use sui_text::TextStyle;
 use sui_text::{FontWeight, TextAlign};
 
 pub struct ActionCard {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) title: String,
     pub(super) description: String,
     pub(super) icon: Option<IconGlyph>,
@@ -73,8 +73,7 @@ pub struct ActionCard {
 impl ActionCard {
     pub fn new(title: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             title: title.into(),
             description: description.into(),
             icon: None,
@@ -99,8 +98,7 @@ impl ActionCard {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -108,7 +106,7 @@ impl ActionCard {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -195,10 +193,7 @@ impl ActionCard {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_padding(&self, metrics: ControlMetrics) -> Insets {
@@ -390,6 +385,7 @@ impl Widget for ActionCard {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let padding = self.resolved_padding(metrics);
@@ -431,6 +427,7 @@ impl Widget for ActionCard {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let metrics = theme.metrics;
@@ -846,8 +843,7 @@ pub(super) enum PropertyRowDefaults {
 }
 
 pub struct PropertyRow {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) label: String,
     pub(super) defaults: PropertyRowDefaults,
     pub(super) layout: PropertyRowLayout,
@@ -866,8 +862,7 @@ impl PropertyRow {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             defaults: PropertyRowDefaults::Property,
             layout: PropertyRowLayout::Stacked,
@@ -882,8 +877,7 @@ impl PropertyRow {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -891,7 +885,7 @@ impl PropertyRow {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -951,10 +945,7 @@ impl PropertyRow {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn with_form_defaults(mut self) -> Self {
@@ -1049,6 +1040,7 @@ impl PropertyRow {
 
 impl Widget for PropertyRow {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let gap = self.resolved_gap(metrics);
@@ -1081,6 +1073,7 @@ impl Widget for PropertyRow {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let gap = self.resolved_gap(metrics);
@@ -1115,6 +1108,7 @@ impl Widget for PropertyRow {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let label_style = self.resolved_label_style();
@@ -1140,6 +1134,7 @@ impl Widget for PropertyRow {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let mut row = SemanticsNode::new(
@@ -1198,8 +1193,7 @@ pub(super) fn property_row_label_id(parent: WidgetId) -> WidgetId {
 }
 
 pub struct SectionLabel {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) label: String,
     pub(super) semantic_name: Option<String>,
     pub(super) color: Option<Color>,
@@ -1208,8 +1202,7 @@ pub struct SectionLabel {
 impl SectionLabel {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             semantic_name: None,
             color: None,
@@ -1217,8 +1210,7 @@ impl SectionLabel {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1226,7 +1218,7 @@ impl SectionLabel {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1241,10 +1233,7 @@ impl SectionLabel {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn display_text(&self) -> String {
@@ -1258,6 +1247,7 @@ impl SectionLabel {
 
 impl Widget for SectionLabel {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let style = self.text_style(&theme);
         let text = self.display_text();
@@ -1266,6 +1256,7 @@ impl Widget for SectionLabel {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let style = self.text_style(&theme);
         let text = self.display_text();
@@ -1346,8 +1337,7 @@ pub(super) fn section_label_text_style(theme: &DefaultTheme, color: Option<Color
 }
 
 pub struct DetailRow {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) label: String,
     pub(super) label_reader: Option<Box<dyn Fn() -> String>>,
     pub(super) value: String,
@@ -1358,8 +1348,7 @@ pub struct DetailRow {
 impl DetailRow {
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             value: value.into(),
@@ -1369,8 +1358,7 @@ impl DetailRow {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1378,7 +1366,7 @@ impl DetailRow {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1418,15 +1406,13 @@ impl DetailRow {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
 impl Widget for DetailRow {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let label_style = detail_row_label_style(&theme);
         let value_style = detail_row_value_style(&theme);
@@ -1445,6 +1431,7 @@ impl Widget for DetailRow {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         paint_detail_row_at(
             ctx,
@@ -1702,8 +1689,7 @@ impl Widget for FormRow {
 }
 
 pub struct FieldGroup {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) children: WidgetChildren,
     pub(super) spacing: Option<f32>,
     pub(super) padding: Insets,
@@ -1714,8 +1700,7 @@ pub struct FieldGroup {
 impl FieldGroup {
     pub fn new() -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             children: WidgetChildren::new(),
             spacing: None,
             padding: Insets::ZERO,
@@ -1725,8 +1710,7 @@ impl FieldGroup {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1734,7 +1718,7 @@ impl FieldGroup {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1808,10 +1792,7 @@ impl FieldGroup {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_spacing(&self) -> f32 {
@@ -1828,6 +1809,7 @@ impl Default for FieldGroup {
 
 impl Widget for FieldGroup {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let spacing = self.resolved_spacing();
         let content_max_width = self.content_max_width(constraints);
         let mut y: f32 = 0.0;
@@ -1858,6 +1840,7 @@ impl Widget for FieldGroup {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let spacing = self.resolved_spacing();
         let content = self.content_rect(bounds);
         let mut y = content.y();
@@ -1894,8 +1877,7 @@ impl Widget for FieldGroup {
 }
 
 pub struct FormSection {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) title: String,
     pub(super) description: Option<String>,
     pub(super) title_style: Option<TextStyle>,
@@ -1921,8 +1903,7 @@ impl FormSection {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             title: title.into(),
             description: None,
             title_style: None,
@@ -1944,8 +1925,7 @@ impl FormSection {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1953,7 +1933,7 @@ impl FormSection {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2031,10 +2011,7 @@ impl FormSection {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_padding(&self, metrics: ControlMetrics) -> Insets {
@@ -2170,6 +2147,7 @@ impl FormSection {
 
 impl Widget for FormSection {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let padding = self.resolved_padding(metrics);
@@ -2229,6 +2207,7 @@ impl Widget for FormSection {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let body_gap = self.resolved_body_gap(metrics);
@@ -2263,6 +2242,7 @@ impl Widget for FormSection {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let card = self.card_rect(ctx.bounds());
@@ -2336,6 +2316,7 @@ impl Widget for FormSection {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let card = self.card_rect(ctx.bounds());
         let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::GenericContainer, card);
         node.name = Some(self.title.clone());
@@ -2363,8 +2344,7 @@ impl Widget for FormSection {
 }
 
 pub struct PanelSection {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) title: String,
     pub(super) gap: Option<f32>,
     pub(super) action_gap: Option<f32>,
@@ -2387,8 +2367,7 @@ impl PanelSection {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             title: title.into(),
             gap: None,
             action_gap: None,
@@ -2407,8 +2386,7 @@ impl PanelSection {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2416,7 +2394,7 @@ impl PanelSection {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2469,10 +2447,7 @@ impl PanelSection {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_gap(&self, metrics: ControlMetrics) -> f32 {
@@ -2653,6 +2628,7 @@ impl Widget for PanelSection {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let gap = self.resolved_gap(metrics);
@@ -2698,6 +2674,7 @@ impl Widget for PanelSection {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let gap = self.resolved_gap(metrics);
@@ -2739,6 +2716,7 @@ impl Widget for PanelSection {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let title_style = self.resolved_title_style();
@@ -2797,6 +2775,7 @@ impl Widget for PanelSection {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let mut section = SemanticsNode::new(
             ctx.widget_id(),
             SemanticsRole::GenericContainer,
@@ -2915,8 +2894,7 @@ pub(super) fn paint_panel_section_disclosure(
 }
 
 pub struct DockPanel {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: Option<String>,
     pub(super) title: String,
     pub(super) header_height: Option<f32>,
@@ -2933,8 +2911,7 @@ impl DockPanel {
         W: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: None,
             title: title.into(),
             header_height: None,
@@ -2947,8 +2924,7 @@ impl DockPanel {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2956,7 +2932,7 @@ impl DockPanel {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2999,10 +2975,7 @@ impl DockPanel {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn resolved_header_height(&self, metrics: ControlMetrics) -> f32 {
@@ -3067,6 +3040,7 @@ impl DockPanel {
 
 impl Widget for DockPanel {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let padding = self.resolved_padding(metrics);
@@ -3085,10 +3059,12 @@ impl Widget for DockPanel {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.child.arrange(ctx, self.content_rect(bounds));
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let metrics = theme.metrics;
@@ -3128,6 +3104,7 @@ impl Widget for DockPanel {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let padding = self.resolved_padding(theme.metrics);
         let mut panel = SemanticsNode::new(
@@ -3173,4 +3150,108 @@ pub(super) fn dock_panel_title_id(parent: WidgetId) -> WidgetId {
     const LOW_MASK: u64 = (1_u64 << 50) - 1;
 
     WidgetId::new(TAG | (parent.get().wrapping_mul(467).wrapping_add(11) & LOW_MASK))
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_core::{Color, Size};
+    use sui_layout::Constraints;
+    use sui_runtime::{MeasureCtx, PaintCtx, Widget};
+
+    use super::{
+        ActionCard, DetailRow, DockPanel, FieldGroup, FormRow, FormSection, PanelSection,
+        PropertyRow, SectionLabel,
+    };
+    use crate::{IconGlyph, SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    /// Caller content that paints nothing of its own.
+    fn control() -> SizedBox {
+        SizedBox::new().width(160.0).height(28.0)
+    }
+
+    /// Caller content that paints one color in every theme, so that what a
+    /// theme changes about it is only where the widget around it places it.
+    struct Block;
+
+    impl Widget for Block {
+        fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            constraints.clamp(Size::new(160.0, 28.0))
+        }
+
+        fn paint(&self, ctx: &mut PaintCtx) {
+            ctx.fill_bounds(Color::WHITE);
+        }
+    }
+
+    #[test]
+    fn action_cards_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                ActionCard::new("Export", "Write the project to a file")
+                    .icon(IconGlyph::ChevronRight)
+            },
+            ActionCard::theme,
+        );
+        assert_follows_theme_scope(
+            || ActionCard::new("Import", "Read a project").enabled(false),
+            ActionCard::theme,
+        );
+    }
+
+    #[test]
+    fn property_and_form_rows_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| PropertyRow::new("Width", control()), PropertyRow::theme);
+        assert_follows_theme_scope(
+            || PropertyRow::new("Height", control()).inline(),
+            PropertyRow::theme,
+        );
+        assert_follows_theme_scope(|| FormRow::new("Name", control()), FormRow::theme);
+        assert_follows_theme_scope(
+            || FormRow::new("Email", control()).stacked(),
+            FormRow::theme,
+        );
+    }
+
+    #[test]
+    fn section_labels_and_detail_rows_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| SectionLabel::new("Layers"), SectionLabel::theme);
+        assert_follows_theme_scope(
+            || DetailRow::new("Path", "/projects/atlas/maps/coastline.svg"),
+            DetailRow::theme,
+        );
+    }
+
+    #[test]
+    fn field_groups_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                FieldGroup::new()
+                    .with_child(Block)
+                    .with_child(Block)
+                    .with_child(Block)
+            },
+            FieldGroup::theme,
+        );
+    }
+
+    #[test]
+    fn form_and_panel_sections_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || FormSection::new("Account", control()).description("Who signs the commits"),
+            FormSection::theme,
+        );
+        assert_follows_theme_scope(
+            || PanelSection::new("Layers", control()),
+            PanelSection::theme,
+        );
+        assert_follows_theme_scope(
+            || PanelSection::new("Effects", control()).collapsible(true),
+            PanelSection::theme,
+        );
+    }
+
+    #[test]
+    fn dock_panels_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| DockPanel::new("Inspector", control()), DockPanel::theme);
+    }
 }
