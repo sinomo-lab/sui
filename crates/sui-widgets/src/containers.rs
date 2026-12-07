@@ -20,8 +20,8 @@ use sui_runtime::{
 };
 use sui_scene::{Brush, LayerCompositionMode};
 
-use crate::DefaultTheme;
 use crate::frame::{physical_pixels, snap_to_pixels, stroke_border};
+use crate::{DefaultTheme, Themed, WidgetTheme};
 
 pub struct Padding {
     insets: Insets,
@@ -3035,8 +3035,7 @@ fn set_focus_animation_target(
 }
 
 pub struct ScrollBar {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     state: ScrollState,
     axis: ScrollBarAxis,
     name: Option<String>,
@@ -3055,8 +3054,7 @@ pub struct ScrollBar {
 impl ScrollBar {
     pub fn vertical(state: ScrollState) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             state,
             axis: ScrollBarAxis::Vertical,
             name: None,
@@ -3081,8 +3079,7 @@ impl ScrollBar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -3090,7 +3087,7 @@ impl ScrollBar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -3131,10 +3128,7 @@ impl ScrollBar {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn track_rect(&self, bounds: Rect, clock: &impl FrameClock) -> Rect {
@@ -3510,6 +3504,7 @@ impl Widget for ScrollBar {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.state.bind_scroll_bar(ctx.widget_id());
         let width = self.resolved_width();
         let desired = match self.axis {
@@ -3536,6 +3531,7 @@ impl Widget for ScrollBar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let Some(metrics) = self.metrics(ctx.bounds(), ctx) else {
             return;
         };
@@ -3699,35 +3695,56 @@ pub(crate) struct ScrollBars {
 }
 
 impl ScrollBars {
+    /// Bars that read their theme from `theme` each time they need it.
     pub(crate) fn new(
         state: ScrollState,
         theme: Rc<RefCell<DefaultTheme>>,
         name: Option<&str>,
         axes: ScrollAxes,
     ) -> Self {
+        Self::build(state, name, axes, |bar| {
+            let theme = Rc::clone(&theme);
+            bar.theme_when(move || *theme.borrow())
+        })
+    }
+
+    /// Bars that take their theme from where the scroll view that builds
+    /// them takes its own: the theme or the reader set on the view, or else
+    /// the theme they inherit, which is the one the view inherits.
+    pub(crate) fn themed(
+        state: ScrollState,
+        theme: &WidgetTheme,
+        name: Option<&str>,
+        axes: ScrollAxes,
+    ) -> Self {
+        Self::build(state, name, axes, |bar| bar.theme_from(theme))
+    }
+
+    fn build(
+        state: ScrollState,
+        name: Option<&str>,
+        axes: ScrollAxes,
+        theme: impl Fn(ScrollBar) -> ScrollBar,
+    ) -> Self {
         // Compact thumb styling is independent of layout: the full hit area
         // lives inside a reserved gutter, outside the content viewport.
         let vertical = axes.allows_vertical().then(|| {
-            let vertical_theme = Rc::clone(&theme);
             let vertical_name = name
                 .map(|name| format!("{name} vertical scroll bar"))
                 .unwrap_or_else(|| "Vertical scroll bar".to_string());
             SingleChild::new_with_paint_boundary(
-                ScrollBar::vertical(state.clone())
-                    .theme_when(move || *vertical_theme.borrow())
+                theme(ScrollBar::vertical(state.clone()))
                     .name(vertical_name)
                     .overlay(),
             )
         });
 
         let horizontal = axes.allows_horizontal().then(|| {
-            let horizontal_theme = Rc::clone(&theme);
             let horizontal_name = name
                 .map(|name| format!("{name} horizontal scroll bar"))
                 .unwrap_or_else(|| "Horizontal scroll bar".to_string());
             SingleChild::new_with_paint_boundary(
-                ScrollBar::horizontal(state)
-                    .theme_when(move || *horizontal_theme.borrow())
+                theme(ScrollBar::horizontal(state))
                     .name(horizontal_name)
                     .overlay(),
             )
@@ -3869,9 +3886,7 @@ impl ScrollBars {
 }
 
 pub struct ScrollView {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Rc<dyn Fn() -> DefaultTheme>>,
-    scroll_bar_theme: Rc<RefCell<DefaultTheme>>,
+    theme: WidgetTheme,
     name: Option<String>,
     state: ScrollState,
     overflow_x: Overflow,
@@ -3898,11 +3913,8 @@ impl ScrollView {
     where
         W: Widget + 'static,
     {
-        let theme = DefaultTheme::default();
         Self {
-            theme: Box::new(theme),
-            theme_reader: None,
-            scroll_bar_theme: Rc::new(RefCell::new(theme)),
+            theme: WidgetTheme::default(),
             name: None,
             state: ScrollState::new(),
             overflow_x: Overflow::Clip,
@@ -4016,18 +4028,22 @@ impl ScrollView {
         self
     }
 
+    /// Sets the theme of the view and of its built-in scroll bars.
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
-        *self.scroll_bar_theme.borrow_mut() = theme;
+        self.theme.set(theme);
+        // Built bars are made again, from the new theme.
+        self.bars = None;
         self
     }
 
+    /// Reads the theme of the view and of its built-in scroll bars from
+    /// `theme` each time it is needed.
     pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Rc::new(theme));
+        self.theme.set_reader(theme);
+        self.bars = None;
         self
     }
 
@@ -4186,24 +4202,15 @@ impl ScrollView {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
-    }
-
-    fn sync_scroll_bar_theme(&self) -> DefaultTheme {
-        let theme = self.resolved_theme();
-        *self.scroll_bar_theme.borrow_mut() = theme;
-        theme
+        self.theme.get()
     }
 
     fn ensure_scroll_bars(&mut self) {
         let axes = self.scroll_axes();
         if self.scroll_bars && axes != ScrollAxes::None && self.bars.is_none() {
-            self.bars = Some(ScrollBars::new(
+            self.bars = Some(ScrollBars::themed(
                 self.state.clone(),
-                Rc::clone(&self.scroll_bar_theme),
+                &self.theme,
                 self.name.as_deref(),
                 axes,
             ));
@@ -4407,9 +4414,7 @@ impl ScrollView {
 }
 
 pub struct VirtualScrollView {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Rc<dyn Fn() -> DefaultTheme>>,
-    scroll_bar_theme: Rc<RefCell<DefaultTheme>>,
+    theme: WidgetTheme,
     name: Option<String>,
     padding: Insets,
     spacing: f32,
@@ -4431,11 +4436,8 @@ pub struct VirtualScrollView {
 
 impl VirtualScrollView {
     pub fn new() -> Self {
-        let theme = DefaultTheme::default();
         Self {
-            theme: Box::new(theme),
-            theme_reader: None,
-            scroll_bar_theme: Rc::new(RefCell::new(theme)),
+            theme: WidgetTheme::default(),
             name: None,
             padding: Insets::ZERO,
             spacing: 0.0,
@@ -4461,18 +4463,22 @@ impl VirtualScrollView {
         self
     }
 
+    /// Sets the theme of the view and of its built-in scroll bar.
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
-        *self.scroll_bar_theme.borrow_mut() = theme;
+        self.theme.set(theme);
+        // A built bar is made again, from the new theme.
+        self.bars = None;
         self
     }
 
+    /// Reads the theme of the view and of its built-in scroll bar from
+    /// `theme` each time it is needed.
     pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Rc::new(theme));
+        self.theme.set_reader(theme);
+        self.bars = None;
         self
     }
 
@@ -4562,23 +4568,14 @@ impl VirtualScrollView {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
-    }
-
-    fn sync_scroll_bar_theme(&self) -> DefaultTheme {
-        let theme = self.resolved_theme();
-        *self.scroll_bar_theme.borrow_mut() = theme;
-        theme
+        self.theme.get()
     }
 
     fn ensure_scroll_bars(&mut self) {
         if self.scroll_bars && self.bars.is_none() {
-            self.bars = Some(ScrollBars::new(
+            self.bars = Some(ScrollBars::themed(
                 self.state.clone(),
-                Rc::clone(&self.scroll_bar_theme),
+                &self.theme,
                 self.name.as_deref(),
                 ScrollAxes::Vertical,
             ));
@@ -4834,10 +4831,9 @@ impl Default for VirtualScrollView {
 
 impl Widget for ScrollView {
     fn supports_output_reuse(&self) -> bool {
-        self.theme_reader.is_none()
+        !self.theme.has_reader()
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.sync_scroll_bar_theme();
         let viewport = self.viewport_rect(ctx.bounds()).size;
         if let Event::Pointer(pointer) = event {
             self.handle_touch_pointer(ctx, pointer, viewport);
@@ -4932,7 +4928,8 @@ impl Widget for ScrollView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
+        let theme = self.resolved_theme();
         self.ensure_scroll_bars();
         let previous_gutter = self.gutter;
         self.gutter = Size::ZERO;
@@ -5026,7 +5023,8 @@ impl Widget for ScrollView {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let theme = self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
+        let theme = self.resolved_theme();
         let previous_offset = self.offset;
         self.gutter = scroll_bar_gutter(
             self.scroll_bars,
@@ -5071,7 +5069,7 @@ impl Widget for ScrollView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
         if self.should_clip_paint() {
             ctx.push_clip_rect(self.clip_rect(ctx.bounds()));
             self.child.paint(ctx);
@@ -5114,7 +5112,7 @@ impl Widget for ScrollView {
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
-        let theme = self.sync_scroll_bar_theme();
+        let theme = self.resolved_theme();
         set_focus_animation_target(&mut self.focus_animation, focused as u8 as f32, &theme, ctx);
         ctx.request_paint();
         ctx.request_semantics();
@@ -5137,7 +5135,6 @@ impl Widget for ScrollView {
 
 impl Widget for VirtualScrollView {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.sync_scroll_bar_theme();
         let viewport = self.viewport_rect(ctx.bounds());
         if let Event::Pointer(pointer) = event {
             self.handle_touch_pointer(ctx, pointer, viewport);
@@ -5224,7 +5221,8 @@ impl Widget for VirtualScrollView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
+        let theme = self.resolved_theme();
         self.ensure_scroll_bars();
         let previous_content_height = self.content_height;
         let previous_item_offsets = std::mem::take(&mut self.item_offsets);
@@ -5306,7 +5304,8 @@ impl Widget for VirtualScrollView {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let theme = self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
+        let theme = self.resolved_theme();
         let viewport = self.viewport_rect(bounds);
         let previous_offset_y = self.offset_y;
         self.sync_state(ctx, viewport.size);
@@ -5358,7 +5357,7 @@ impl Widget for VirtualScrollView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.sync_scroll_bar_theme();
+        self.theme.follow(ctx);
         let viewport = self.viewport_rect(ctx.bounds());
         ctx.push_clip_rect(viewport);
         for child in self.visible_children() {
@@ -5398,7 +5397,7 @@ impl Widget for VirtualScrollView {
     }
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
-        let theme = self.sync_scroll_bar_theme();
+        let theme = self.resolved_theme();
         set_focus_animation_target(&mut self.focus_animation, focused as u8 as f32, &theme, ctx);
         ctx.request_paint();
         ctx.request_semantics();
@@ -10425,6 +10424,62 @@ mod tests {
         assert_eq!(
             content.bounds,
             Rect::new(0.0, -80.0, scroll_view.bounds.width(), 120.0)
+        );
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_core::Size;
+
+    use super::{ScrollAxes, ScrollBar, ScrollState, ScrollView, SizedBox, VirtualScrollView};
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+
+    /// A scroll state whose content is three times the height and width of
+    /// its viewport, so a bar bound to it paints a thumb.
+    fn overflowing_state() -> ScrollState {
+        let state = ScrollState::new();
+        state.sync_metrics(
+            ScrollAxes::Both,
+            Size::new(80.0, 40.0),
+            Size::new(240.0, 120.0),
+        );
+        state
+    }
+
+    #[test]
+    fn scroll_bars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || ScrollBar::vertical(overflowing_state()).name("Vertical"),
+            ScrollBar::theme,
+        );
+        assert_follows_theme_scope(
+            || ScrollBar::horizontal(overflowing_state()).name("Horizontal"),
+            ScrollBar::theme,
+        );
+    }
+
+    #[test]
+    fn scroll_views_and_their_bars_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || ScrollView::new(SizedBox::new().width(200.0).height(2000.0)),
+            ScrollView::theme,
+        );
+        assert_follows_theme_scope(
+            || ScrollView::both(SizedBox::new().width(2000.0).height(2000.0)),
+            ScrollView::theme,
+        );
+    }
+
+    #[test]
+    fn virtual_scroll_views_and_their_bar_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                (0..40).fold(VirtualScrollView::new().gap(4.0), |view, _| {
+                    view.with_child(SizedBox::new().height(40.0))
+                })
+            },
+            VirtualScrollView::theme,
         );
     }
 }

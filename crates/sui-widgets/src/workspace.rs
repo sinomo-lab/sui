@@ -12,7 +12,9 @@ use sui_runtime::{
 };
 use sui_scene::LayerCompositionMode;
 
-use crate::{DefaultTheme, SplitExtent, SplitState, SplitStateSnapshot, ThemeBreakpoints};
+use crate::{
+    DefaultTheme, SplitExtent, SplitState, SplitStateSnapshot, ThemeBreakpoints, WidgetTheme,
+};
 
 /// Constraint-derived presentation class for adaptive workspace layouts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -514,8 +516,7 @@ pub enum ResponsiveSidebarMode {
 /// A stable sidebar/content layout that becomes an overlay drawer in compact
 /// constraints and a collapsible rail or inline pane in wider constraints.
 pub struct ResponsiveSidebar {
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: Option<String>,
     breakpoints: AdaptiveBreakpoints,
     state: ResponsiveSidebarState,
@@ -546,8 +547,7 @@ impl ResponsiveSidebar {
         let content_scope = FocusScopeState::new();
         let split_state = SplitState::pixels(280.0);
         Self {
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: None,
             breakpoints: AdaptiveBreakpoints::default(),
             state: ResponsiveSidebarState::new(),
@@ -570,8 +570,7 @@ impl ResponsiveSidebar {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -581,15 +580,12 @@ impl ResponsiveSidebar {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     pub fn name(mut self, name: impl Into<String>) -> Self {
@@ -743,6 +739,7 @@ impl Widget for ResponsiveSidebar {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.snapshot = ctx.observe(&self.state.snapshot);
         self.split_snapshot = ctx.observe(self.split_state.observable());
         let width = constraint_width(constraints);
@@ -795,6 +792,7 @@ impl Widget for ResponsiveSidebar {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.content.paint(ctx);
         if self.mode == ResponsiveSidebarMode::OverlayOpen {
             ctx.fill_bounds(self.resolved_theme().surfaces.overlay_scrim);
@@ -1403,5 +1401,28 @@ mod tests {
         let _ = settle(&mut runtime);
         let _ = settle(&mut runtime);
         assert_eq!(runtime.focused_widget(window_id).unwrap(), Some(outside));
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{AdaptiveBreakpoints, ResponsiveSidebar, ResponsiveSidebarState};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn responsive_sidebars_take_the_theme_of_their_scope() {
+        // Compact at the width of the test window, with the drawer open
+        // over a scrim. The panes paint nothing, as panes the caller
+        // supplies keep their own theme.
+        assert_follows_theme_scope(
+            || {
+                let state = ResponsiveSidebarState::new();
+                state.open_overlay();
+                ResponsiveSidebar::new(SizedBox::new(), SizedBox::new())
+                    .breakpoints(AdaptiveBreakpoints::new(1000.0, 2000.0))
+                    .state(state)
+            },
+            ResponsiveSidebar::theme,
+        );
     }
 }

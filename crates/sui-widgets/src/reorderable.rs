@@ -13,7 +13,7 @@ use sui_runtime::{
 };
 
 use crate::frame::stroke_border;
-use crate::{AnimationSpec, DefaultTheme, Easing};
+use crate::{AnimationSpec, DefaultTheme, Easing, WidgetTheme};
 
 const DEFAULT_DRAG_THRESHOLD: f32 = 4.0;
 const REORDERABLE_LIST_PAYLOAD_KIND: &str = "sui-widgets.reorderable-list";
@@ -99,8 +99,7 @@ impl RowMotion {
 }
 
 pub struct ReorderableList {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     scope: DragDropScope,
     name: String,
     children: WidgetChildren,
@@ -131,8 +130,7 @@ pub struct ReorderableList {
 impl ReorderableList {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             scope: DragDropScope::new(),
             name: name.into(),
             children: WidgetChildren::new(),
@@ -162,8 +160,7 @@ impl ReorderableList {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -171,7 +168,7 @@ impl ReorderableList {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -349,10 +346,7 @@ impl ReorderableList {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn sync_storage(&mut self) {
@@ -683,6 +677,7 @@ impl Widget for ReorderableList {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_storage();
 
         let child_constraints = Constraints::new(
@@ -720,6 +715,7 @@ impl Widget for ReorderableList {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let bounds = ctx.bounds();
         ctx.push_clip_rect(bounds);
 
@@ -1080,5 +1076,39 @@ mod tests {
             "focus stays"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_core::{DragSessionId, Point};
+
+    use super::{ActiveReorderDrag, ReorderableList};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn reorderable_lists_take_the_theme_of_their_scope() {
+        // A list with its first row held over the third, so it paints the
+        // marker of where the row would land. The rows paint nothing, as
+        // rows the caller supplies keep their own theme.
+        assert_follows_theme_scope(
+            || {
+                let mut list = ReorderableList::new("Tasks")
+                    .item(SizedBox::new().height(32.0))
+                    .item(SizedBox::new().height(32.0))
+                    .item(SizedBox::new().height(32.0));
+                list.active_drag = Some(ActiveReorderDrag {
+                    pointer_id: 1,
+                    session_id: DragSessionId::new(1),
+                    item: 0,
+                    from: 0,
+                    target: 2,
+                    drag_offset_y: 8.0,
+                    position: Point::new(40.0, 60.0),
+                });
+                list
+            },
+            ReorderableList::theme,
+        );
     }
 }

@@ -1,5 +1,7 @@
 //! Widgets that provide values, a theme among them, to everything under them.
 
+use std::{cell::RefCell, rc::Rc};
+
 use sui_core::{Rect, Size};
 use sui_layout::{Axis, Constraints};
 use sui_reactive::Observable;
@@ -244,15 +246,22 @@ pub trait ThemeContext {
     /// Read in measure, arrange, paint or semantics, the theme is followed:
     /// the widget is measured, arranged or painted again when it changes.
     /// An event handler gets the theme as it is.
-    fn theme(&self) -> DefaultTheme;
+    fn theme(&self) -> DefaultTheme {
+        self.inherited_theme().unwrap_or_default()
+    }
+
+    /// The theme of the nearest [`ThemeScope`], or the theme the window
+    /// provides, read as [`theme`](Self::theme) reads it. `None` where
+    /// neither is there.
+    fn inherited_theme(&self) -> Option<DefaultTheme>;
 }
 
 macro_rules! impl_theme_context {
     ($($ctx:ty),* $(,)?) => {
         $(
             impl ThemeContext for $ctx {
-                fn theme(&self) -> DefaultTheme {
-                    self.inherited::<DefaultTheme>().unwrap_or_default()
+                fn inherited_theme(&self) -> Option<DefaultTheme> {
+                    self.inherited::<DefaultTheme>()
                 }
             }
         )*
@@ -260,6 +269,223 @@ macro_rules! impl_theme_context {
 }
 
 impl_theme_context!(MeasureCtx, ArrangeCtx, PaintCtx, SemanticsCtx, EventCtx);
+
+/// Where a stock widget takes its theme from: the theme or the reader set on
+/// it, or else the theme it inherits from a [`ThemeScope`] or its window.
+///
+/// The widget calls [`follow`](Self::follow) with its context first thing in
+/// measure, arrange, paint and semantics, and [`get`](Self::get) wherever it
+/// needs the theme.
+pub(crate) struct WidgetTheme {
+    source: ThemeSource,
+    /// The theme the widget inherited when it last followed its context.
+    inherited: RefCell<Option<Box<DefaultTheme>>>,
+}
+
+#[derive(Clone)]
+enum ThemeSource {
+    Inherited,
+    Fixed(Box<DefaultTheme>),
+    Reader(Rc<dyn Fn() -> DefaultTheme>),
+}
+
+impl Clone for WidgetTheme {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            inherited: RefCell::new(self.inherited.borrow().clone()),
+        }
+    }
+}
+
+impl std::fmt::Debug for WidgetTheme {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self.source {
+            ThemeSource::Inherited => "WidgetTheme::Inherited",
+            ThemeSource::Fixed(_) => "WidgetTheme::Fixed",
+            ThemeSource::Reader(_) => "WidgetTheme::Reader",
+        })
+    }
+}
+
+impl Default for WidgetTheme {
+    /// The theme the widget inherits, and the default theme where it
+    /// inherits none.
+    fn default() -> Self {
+        Self {
+            source: ThemeSource::Inherited,
+            inherited: RefCell::new(None),
+        }
+    }
+}
+
+impl WidgetTheme {
+    /// Sets the widget's own theme, as its `theme` setter does. It wins
+    /// over the theme the widget inherits.
+    pub(crate) fn set(&mut self, theme: DefaultTheme) {
+        self.source = ThemeSource::Fixed(Box::new(theme));
+    }
+
+    /// Reads the widget's own theme from `reader` each time it is needed,
+    /// as its `theme_when` setter does.
+    pub(crate) fn set_reader(&mut self, reader: impl Fn() -> DefaultTheme + 'static) {
+        self.source = ThemeSource::Reader(Rc::new(reader));
+    }
+
+    /// Whether a reader supplies the theme. What such a widget paints can
+    /// change with nothing telling the runtime, so its output is not reused.
+    pub(crate) fn has_reader(&self) -> bool {
+        matches!(self.source, ThemeSource::Reader(_))
+    }
+
+    /// Takes the theme `ctx` inherits, where the widget has none of its
+    /// own. Read through a measure, arrange, paint or semantics context,
+    /// the theme is followed: that pass runs again when the theme changes.
+    pub(crate) fn follow(&self, ctx: &impl ThemeContext) {
+        if !matches!(self.source, ThemeSource::Inherited) {
+            return;
+        }
+        let theme = ctx.inherited_theme();
+        let mut inherited = self.inherited.borrow_mut();
+        match (inherited.as_mut(), theme) {
+            (Some(kept), Some(theme)) => **kept = theme,
+            (None, Some(theme)) => *inherited = Some(Box::new(theme)),
+            (_, None) => *inherited = None,
+        }
+    }
+
+    /// The widget's theme: its own, or the one it inherited when it last
+    /// followed a context, or the default theme.
+    pub(crate) fn get(&self) -> DefaultTheme {
+        match &self.source {
+            ThemeSource::Inherited => self
+                .inherited
+                .borrow()
+                .as_deref()
+                .copied()
+                .unwrap_or_default(),
+            ThemeSource::Fixed(theme) => **theme,
+            ThemeSource::Reader(reader) => reader(),
+        }
+    }
+}
+
+/// A stock widget that a widget which builds it can hand its theme on to.
+pub(crate) trait Themed: Sized {
+    fn with_theme(self, theme: DefaultTheme) -> Self;
+
+    fn with_theme_reader(self, reader: Rc<dyn Fn() -> DefaultTheme>) -> Self;
+
+    /// Takes its theme from where `parent`, the widget that builds it, takes
+    /// its own: the theme or the reader set on the parent, or else the theme
+    /// the widget inherits itself, which is the one the parent inherits.
+    fn theme_from(self, parent: &WidgetTheme) -> Self {
+        match &parent.source {
+            ThemeSource::Inherited => self,
+            ThemeSource::Fixed(theme) => self.with_theme(**theme),
+            ThemeSource::Reader(reader) => self.with_theme_reader(Rc::clone(reader)),
+        }
+    }
+}
+
+macro_rules! impl_themed {
+    ($($widget:ty),* $(,)?) => {
+        $(
+            impl Themed for $widget {
+                fn with_theme(self, theme: DefaultTheme) -> Self {
+                    self.theme(theme)
+                }
+
+                fn with_theme_reader(self, reader: Rc<dyn Fn() -> DefaultTheme>) -> Self {
+                    self.theme_when(move || reader())
+                }
+            }
+        )*
+    };
+}
+
+impl_themed!(
+    crate::ActionCard,
+    crate::BottomSheet,
+    crate::Breadcrumb,
+    crate::BrowserTabBar,
+    crate::BrushPreview,
+    crate::Button,
+    crate::Canvas,
+    crate::CanvasRuler,
+    crate::Checkbox,
+    crate::ColorPalette,
+    crate::ColorPicker,
+    crate::ColorSwatch,
+    crate::CommandGroup,
+    crate::CommandPalette,
+    crate::ContextMenu,
+    crate::CoverageDots,
+    crate::DateTimeInput,
+    crate::DetailRow,
+    crate::Dialog,
+    crate::DockPanel,
+    crate::DockWorkspace,
+    crate::DragDropHost,
+    crate::EmptyState,
+    crate::FieldGroup,
+    crate::FloatingWorkspace,
+    crate::FormRow,
+    crate::FormSection,
+    crate::FramedField,
+    crate::Icon,
+    crate::IconButton,
+    crate::Image,
+    crate::Label,
+    crate::LayerList,
+    crate::Link,
+    crate::ListView,
+    crate::Menu,
+    crate::NotificationHost,
+    crate::NumberInput,
+    crate::PanelSection,
+    crate::PasswordInput,
+    crate::PixelCanvas,
+    crate::PlacementBadge,
+    crate::Popover,
+    crate::PresetStrip,
+    crate::ProgressBar,
+    crate::PropertyRow,
+    crate::RadioButton,
+    crate::RadioGroup,
+    crate::ReorderableList,
+    crate::ResponsiveSidebar,
+    crate::RichDocumentView,
+    crate::ScrollBar,
+    crate::ScrollView,
+    crate::SectionLabel,
+    crate::SegmentedControl,
+    crate::Select,
+    crate::Separator,
+    crate::ShadowBox,
+    crate::SideSheet,
+    crate::SignalMeter,
+    crate::SimpleColorPicker,
+    crate::Slider,
+    crate::Spinner,
+    crate::SplitView,
+    crate::StatusBadge,
+    crate::StatusBar,
+    crate::Surface,
+    crate::Switch,
+    crate::TabBar,
+    crate::Table,
+    crate::Tabs,
+    crate::TextArea,
+    crate::TextInput,
+    crate::TextSurface,
+    crate::ToolPalette,
+    crate::Toolbar,
+    crate::Tooltip,
+    crate::TreeView,
+    crate::VirtualScrollView,
+    crate::VirtualTable,
+);
 
 #[cfg(test)]
 mod tests {
@@ -419,6 +645,72 @@ mod tests {
             ),
         );
         assert_eq!(high_rect.get().y() - low_rect.get().y(), 10.0);
+    }
+
+    #[test]
+    fn labels_links_and_buttons_take_the_theme_of_their_scope() {
+        use crate::{
+            Button, Label, Link, SemanticTone, theme_scope_testing::assert_follows_theme_scope,
+        };
+
+        assert_follows_theme_scope(|| Label::new("Several words of text"), Label::theme);
+        assert_follows_theme_scope(|| Label::new("One line").single_line(true), Label::theme);
+        assert_follows_theme_scope(
+            || Link::new("Read the guide", "https://example.com/guide"),
+            Link::theme,
+        );
+        assert_follows_theme_scope(|| Button::new("Save"), Button::theme);
+        assert_follows_theme_scope(
+            || Button::new("Delete").tone(SemanticTone::Danger),
+            Button::theme,
+        );
+    }
+
+    #[test]
+    fn theme_set_on_a_widget_wins_over_the_scope_and_a_reader_over_both() {
+        use crate::{Label, theme_scope_testing::other_theme};
+
+        // What a label paints, by the color of its text.
+        fn text_color(root: impl Widget + 'static) -> Color {
+            let (mut runtime, window_id) = open(WindowBuilder::new().root(root));
+            let output = runtime.render(window_id).unwrap();
+            let registry = output.frame.text_layout_registry.as_ref();
+            let mut color = None;
+            output.frame.scene.visit_commands(&mut |command| {
+                if let sui_scene::SceneCommand::DrawShapedText(text) = command
+                    && let Some(layout) = text.resolve(registry)
+                {
+                    color = Some(text.color_override.unwrap_or(layout.style().color));
+                }
+            });
+            color.expect("the label paints its text")
+        }
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let other = other_theme();
+        let body = |theme: DefaultTheme| theme.body_text_style().color;
+        assert_ne!(body(light), body(dark));
+
+        assert_eq!(
+            text_color(Label::new("Text")),
+            body(DefaultTheme::default())
+        );
+        assert_eq!(
+            text_color(ThemeScope::fixed(dark, Label::new("Text"))),
+            body(dark)
+        );
+        assert_eq!(
+            text_color(ThemeScope::fixed(dark, Label::new("Text").theme(light))),
+            body(light)
+        );
+        assert_eq!(
+            text_color(ThemeScope::fixed(
+                dark,
+                Label::new("Text").theme(light).theme_when(move || other)
+            )),
+            body(other)
+        );
     }
 
     #[test]

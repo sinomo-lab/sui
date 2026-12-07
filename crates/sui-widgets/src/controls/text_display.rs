@@ -7,9 +7,8 @@ pub struct Label {
     text_reader: Option<Box<dyn Fn() -> String>>,
     text_source: Option<Arc<dyn Observable<String>>>,
     semantic_name: Option<String>,
-    /// The theme's body style, the default the label falls back on.
-    style: TextStyle,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    /// The theme whose body style the label falls back on.
+    theme: WidgetTheme,
     /// A complete style set on the label, which wins over the theme.
     text_style: Option<TextStyle>,
     style_reader: Option<Box<dyn Fn() -> TextStyle>>,
@@ -32,8 +31,7 @@ impl Label {
             text_reader: None,
             text_source: None,
             semantic_name: None,
-            style: DefaultTheme::default().body_text_style(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             text_style: None,
             style_reader: None,
             font_size_override: None,
@@ -104,11 +102,11 @@ impl Label {
         self.selection_scope.as_ref()
     }
 
-    /// Take the default text style from `theme`. A style, color, font size,
-    /// or line height set on the label wins over it, whichever came first.
+    /// Take the default text style from `theme`, in place of the theme the
+    /// label inherits. A style, color, font size, or line height set on the
+    /// label wins over it, whichever came first.
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.style = theme.body_text_style();
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -117,7 +115,7 @@ impl Label {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -195,10 +193,8 @@ impl Label {
             reader()
         } else if let Some(style) = &self.text_style {
             style.clone()
-        } else if let Some(theme) = &self.theme_reader {
-            theme().body_text_style()
         } else {
-            self.style.clone()
+            self.theme.get().body_text_style()
         };
         if let Some(font_size) = self.font_size_override {
             style.font_size = font_size;
@@ -303,7 +299,7 @@ impl Label {
 impl Widget for Label {
     fn supports_output_reuse(&self) -> bool {
         self.text_reader.is_none()
-            && self.theme_reader.is_none()
+            && !self.theme.has_reader()
             && self.style_reader.is_none()
             && self.color_reader.is_none()
             && self.selection_scope.is_none()
@@ -465,6 +461,7 @@ impl Widget for Label {
         axis: Axis,
         available_cross: f32,
     ) -> IntrinsicSize {
+        self.theme.follow(ctx);
         if axis == Axis::Horizontal {
             let text = self.observed_text(ctx);
             let style = self.resolved_style();
@@ -489,6 +486,7 @@ impl Widget for Label {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let text = self.observed_text(ctx);
         let style = self.resolved_style();
         let natural_measurement = measure_text_size(ctx, &text, &style);
@@ -550,6 +548,7 @@ impl Widget for Label {
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.theme.follow(ctx);
         // Where paint puts the first line: a laid-out paragraph as a block,
         // and a single line centered in the label's height.
         if !self.single_line
@@ -578,6 +577,7 @@ impl Widget for Label {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let text = self.current_text();
         let style = self.resolved_style();
         if self.single_line {
@@ -597,7 +597,7 @@ impl Widget for Label {
                 VerticalAlign::Center,
             );
             if let Some(range) = self.active_selection_range(ctx.widget_id(), text.len()) {
-                let theme = DefaultTheme::default();
+                let theme = self.theme.get();
                 for rect in layout.selection_rects(range) {
                     ctx.fill_rect(rect.translate(origin.to_vector()), theme.palette.selection);
                 }
@@ -641,8 +641,7 @@ impl Widget for Label {
 }
 
 pub struct Link {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     label: String,
     label_reader: Option<Box<dyn Fn() -> String>>,
     url: String,
@@ -661,8 +660,7 @@ pub struct Link {
 impl Link {
     pub fn new(label: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             url: url.into(),
@@ -714,8 +712,7 @@ impl Link {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -723,7 +720,7 @@ impl Link {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -790,10 +787,7 @@ impl Link {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_text_style(&self, color: Color) -> TextStyle {
@@ -935,6 +929,7 @@ impl Widget for Link {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let label = self.current_label();
         let url = self.current_url();
         if !Self::is_visible_parts(&label, &url) {
@@ -963,6 +958,7 @@ impl Widget for Link {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let label = self.current_label();
         let url = self.current_url();
         if !Self::is_visible_parts(&label, &url) {

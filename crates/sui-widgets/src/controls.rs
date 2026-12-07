@@ -6,7 +6,7 @@ use crate::frame::draw_control_frame;
 use crate::{
     AnimationSpec, ControlMetrics, ControlPalette, DefaultTheme, GlowTone, HdrThemeMode,
     Interpolate, Progress, ResolvedEffectStyle, ResolvedHdrStyle, SemanticTone, WidgetColorRole,
-    WidgetLuminanceRole, WidgetMaterialRole,
+    WidgetLuminanceRole, WidgetMaterialRole, WidgetTheme,
     editable_text::{
         CaretBlink, EditableTextController, EditableTextLineMode, TextChangeCallbacks,
         keyboard_text, single_line_text,
@@ -1467,8 +1467,7 @@ mod text_display;
 pub use text_display::{Label, Link};
 
 pub struct Button {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     label: String,
     label_reader: Option<Box<dyn Fn() -> String>>,
     semantic_name: Option<String>,
@@ -1507,8 +1506,7 @@ impl Button {
     /// Creates a neutral, tonal button for an ordinary action.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             semantic_name: None,
@@ -1592,8 +1590,7 @@ impl Button {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1601,7 +1598,7 @@ impl Button {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1735,10 +1732,7 @@ impl Button {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_text_style(&self) -> TextStyle {
@@ -2011,16 +2005,13 @@ impl Button {
 
 impl Widget for Button {
     fn supports_output_reuse(&self) -> bool {
-        self.theme_reader.is_none() && !self.enabled.is_live()
+        !self.theme.has_reader() && !self.enabled.is_live()
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.sync_label_reader();
         let enabled = self.is_enabled();
         let theme = &self.theme;
-        let reader = &self.theme_reader;
-        let activate = self.interaction.event(ctx, event, enabled, || {
-            reader.as_ref().map(|read| read()).unwrap_or(**theme)
-        });
+        let activate = self.interaction.event(ctx, event, enabled, || theme.get());
         if activate {
             self.activate(ctx);
             ctx.request_paint();
@@ -2030,6 +2021,7 @@ impl Widget for Button {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_label_reader();
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
@@ -2071,6 +2063,7 @@ impl Widget for Button {
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.theme.follow(ctx);
         // The baseline of the label, centered in its slot as paint centers
         // it. A button without a label has none.
         if self.label.is_empty() {
@@ -2089,6 +2082,7 @@ impl Widget for Button {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.observe_enabled(|source| ctx.observe(source));
         let theme = self.resolved_theme();
         let metrics = theme.metrics;

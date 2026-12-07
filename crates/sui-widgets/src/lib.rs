@@ -33,6 +33,8 @@ mod text_align;
 pub mod text_command;
 pub mod text_surface;
 pub mod theme;
+#[cfg(test)]
+mod theme_scope_testing;
 pub mod workspace;
 
 pub use animation::{
@@ -112,6 +114,7 @@ pub use hdr_theme::{
     resolve_material_role, resolve_semantic_color, resolve_widget_hdr_style,
 };
 pub use inherit::{Provide, ThemeContext, ThemeScope};
+pub(crate) use inherit::{Themed, WidgetTheme};
 pub use layout_policy::{
     AspectRatio, AspectRatioFit, Grid, GridCell, LayoutTransition, SafeArea, SafeAreaEdges,
 };

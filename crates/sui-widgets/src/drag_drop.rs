@@ -18,7 +18,7 @@ use sui_runtime::{
 };
 use sui_scene::{Border, LayerCompositionMode};
 
-use crate::DefaultTheme;
+use crate::{DefaultTheme, WidgetTheme};
 
 const DEFAULT_DRAG_THRESHOLD: f32 = 4.0;
 
@@ -41,24 +41,22 @@ struct DropDwell {
     /// last seen.
     pending: Option<(sui_core::TimerToken, DragEvent)>,
 }
-type ThemeReader = Rc<dyn Fn() -> DefaultTheme>;
 type PreviewBuilder = Box<dyn FnMut(&DragPreview) -> Option<Box<dyn Widget>>>;
 
 /// How far below and right of the pointer drag previews are drawn.
 const DRAG_PREVIEW_OFFSET: Vector = Vector::new(12.0, 12.0);
 
+/// The theme a [`DragDropHost`] shares with its drag-preview overlay. The
+/// host's `theme` and `theme_when` set it; the overlay, which paints with
+/// it, follows the theme it inherits where the host has none of its own.
 #[derive(Default)]
 struct DragPreviewThemeSource {
-    theme: DefaultTheme,
-    reader: Option<ThemeReader>,
+    theme: WidgetTheme,
 }
 
 impl DragPreviewThemeSource {
     fn resolve(&self) -> DefaultTheme {
-        self.reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 }
 
@@ -122,13 +120,10 @@ impl DragDropHost {
         &self.external_hovered
     }
 
-    /// Sets the theme used to paint the drag-preview overlay.
+    /// Sets the theme used to paint the drag-preview overlay, in place of
+    /// the theme the host inherits.
     pub fn theme(self, theme: DefaultTheme) -> Self {
-        {
-            let mut source = self.preview_theme.borrow_mut();
-            source.theme = theme;
-            source.reader = None;
-        }
+        self.preview_theme.borrow_mut().theme.set(theme);
         self
     }
 
@@ -137,7 +132,7 @@ impl DragDropHost {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.preview_theme.borrow_mut().reader = Some(Rc::new(reader));
+        self.preview_theme.borrow_mut().theme.set_reader(reader);
         self
     }
 
@@ -429,7 +424,8 @@ impl DragPreviewOverlay {
 }
 
 impl Widget for DragPreviewOverlay {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.borrow().theme.follow(ctx);
         constraints.clamp(Size::new(
             constraints.max.width.max(0.0),
             constraints.max.height.max(0.0),
@@ -437,6 +433,7 @@ impl Widget for DragPreviewOverlay {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.borrow().theme.follow(ctx);
         let Some(active) = self.scope.active_drag() else {
             return;
         };
@@ -2208,5 +2205,42 @@ mod tests {
         assert_ne!(left, other);
         assert_eq!(left.custom_data::<u32>(), Some(&1));
         assert_eq!(right.custom_data::<u32>(), Some(&2));
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use std::sync::Arc;
+
+    use sui_core::{
+        DragDropScope, DragPayload, DragPreview, DragSessionId, DropEffect, DropEffects, Point,
+        WidgetId,
+    };
+
+    use super::DragDropHost;
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn drag_drop_hosts_take_the_theme_of_their_scope() {
+        // A host in the middle of a drag, so it paints the preview label.
+        assert_follows_theme_scope(
+            || {
+                let scope = DragDropScope::new();
+                scope.set_active_drag(DragPreview {
+                    session_id: DragSessionId::new(1),
+                    scope_id: scope.id(),
+                    pointer_id: 1,
+                    source: WidgetId::new(1),
+                    position: Point::new(40.0, 40.0),
+                    start_position: Point::new(20.0, 20.0),
+                    payload: DragPayload::text("Report"),
+                    allowed_effect: DropEffect::Move,
+                    allowed_effects: DropEffects::MOVE,
+                    preview_label: Some(Arc::from("Report.pdf")),
+                });
+                DragDropHost::new(scope, SizedBox::new())
+            },
+            DragDropHost::theme,
+        );
     }
 }
