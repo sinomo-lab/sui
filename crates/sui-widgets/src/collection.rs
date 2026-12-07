@@ -1125,7 +1125,6 @@ type VirtualListContextEdge = Box<dyn FnMut(&mut EventCtx)>;
 /// pinned rows are never recycled.
 pub struct VirtualList<K, T> {
     theme: WidgetTheme,
-    scroll_bar_theme: Rc<RefCell<DefaultTheme>>,
     name: String,
     source: Arc<dyn VirtualCollectionSource<K, T>>,
     state: VirtualListState<K>,
@@ -1182,7 +1181,6 @@ where
     {
         Self {
             theme: WidgetTheme::default(),
-            scroll_bar_theme: Rc::new(RefCell::new(DefaultTheme::default())),
             name: name.into(),
             source: Arc::new(source),
             state: VirtualListState::new(),
@@ -1234,7 +1232,7 @@ where
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
         self.theme.set(theme);
-        *self.scroll_bar_theme.borrow_mut() = theme;
+        self.bars = None;
         self
     }
 
@@ -1243,6 +1241,7 @@ where
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(reader);
+        self.bars = None;
         self
     }
 
@@ -1395,17 +1394,11 @@ where
         self.theme.get()
     }
 
-    fn sync_scroll_bar_theme(&self) -> DefaultTheme {
-        let theme = self.resolved_theme();
-        *self.scroll_bar_theme.borrow_mut() = theme;
-        theme
-    }
-
     fn ensure_scroll_bars(&mut self) {
         if self.scroll_bars && self.bars.is_none() {
-            self.bars = Some(ScrollBars::new(
+            self.bars = Some(ScrollBars::themed(
                 self.state.scroll.clone(),
-                Rc::clone(&self.scroll_bar_theme),
+                &self.theme,
                 Some(&self.name),
                 ScrollAxes::Vertical,
             ));
@@ -2341,7 +2334,7 @@ where
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
-        let theme = self.sync_scroll_bar_theme();
+        let theme = self.resolved_theme();
         self.ensure_scroll_bars();
         let _ = ctx.observe_with(self.source.as_ref(), InvalidationKind::Measure);
         let _ = ctx.observe(&self.state.revision);
@@ -2422,7 +2415,7 @@ where
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         self.theme.follow(ctx);
-        let theme = self.sync_scroll_bar_theme();
+        let theme = self.resolved_theme();
         let viewport = self.viewport_rect(bounds);
         let row_padding = self.resolved_row_padding();
         self.offset_y = self.state.scroll.current_offset().y;
@@ -2485,7 +2478,6 @@ where
     fn paint(&self, ctx: &mut PaintCtx) {
         self.theme.follow(ctx);
         self.sync_focused_row(ctx.focused_widget_id());
-        self.sync_scroll_bar_theme();
         let theme = self.resolved_theme();
         let viewport = self.viewport_rect(ctx.bounds());
         let selected = self.state.selected_key();

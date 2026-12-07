@@ -79,10 +79,25 @@ fn painted(runtime: &mut Runtime, window_id: WindowId) -> Vec<String> {
                     text.resolve(registry)
                 )
             ),
-            other => format!("{other:?}"),
+            other => without_image_handles(&format!("{other:?}")),
         });
     });
     commands
+}
+
+/// `command` without the numbers of its image handles. A widget that paints
+/// an image of its own registers it under a handle made from its widget id,
+/// which differs from one window to the next.
+fn without_image_handles(command: &str) -> String {
+    const HANDLE: &str = "ImageHandle(";
+    let mut kept = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(at) = rest.find(HANDLE) {
+        kept.push_str(&rest[..at + HANDLE.len()]);
+        rest = rest[at + HANDLE.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    kept.push_str(rest);
+    kept
 }
 
 fn paint<W>(root: W) -> Vec<String>

@@ -3695,19 +3695,6 @@ pub(crate) struct ScrollBars {
 }
 
 impl ScrollBars {
-    /// Bars that read their theme from `theme` each time they need it.
-    pub(crate) fn new(
-        state: ScrollState,
-        theme: Rc<RefCell<DefaultTheme>>,
-        name: Option<&str>,
-        axes: ScrollAxes,
-    ) -> Self {
-        Self::build(state, name, axes, |bar| {
-            let theme = Rc::clone(&theme);
-            bar.theme_when(move || *theme.borrow())
-        })
-    }
-
     /// Bars that take their theme from where the scroll view that builds
     /// them takes its own: the theme or the reader set on the view, or else
     /// the theme they inherit, which is the one the view inherits.
@@ -3717,15 +3704,6 @@ impl ScrollBars {
         name: Option<&str>,
         axes: ScrollAxes,
     ) -> Self {
-        Self::build(state, name, axes, |bar| bar.theme_from(theme))
-    }
-
-    fn build(
-        state: ScrollState,
-        name: Option<&str>,
-        axes: ScrollAxes,
-        theme: impl Fn(ScrollBar) -> ScrollBar,
-    ) -> Self {
         // Compact thumb styling is independent of layout: the full hit area
         // lives inside a reserved gutter, outside the content viewport.
         let vertical = axes.allows_vertical().then(|| {
@@ -3733,7 +3711,8 @@ impl ScrollBars {
                 .map(|name| format!("{name} vertical scroll bar"))
                 .unwrap_or_else(|| "Vertical scroll bar".to_string());
             SingleChild::new_with_paint_boundary(
-                theme(ScrollBar::vertical(state.clone()))
+                ScrollBar::vertical(state.clone())
+                    .theme_from(theme)
                     .name(vertical_name)
                     .overlay(),
             )
@@ -3744,7 +3723,8 @@ impl ScrollBars {
                 .map(|name| format!("{name} horizontal scroll bar"))
                 .unwrap_or_else(|| "Horizontal scroll bar".to_string());
             SingleChild::new_with_paint_boundary(
-                theme(ScrollBar::horizontal(state))
+                ScrollBar::horizontal(state)
+                    .theme_from(theme)
                     .name(horizontal_name)
                     .overlay(),
             )

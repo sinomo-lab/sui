@@ -6035,14 +6035,8 @@ mod tests {
 #[cfg(test)]
 mod theme_scope_tests {
     use super::{Canvas, CanvasRuler, CanvasShape, CanvasViewport, PixelCanvas};
-    use crate::{
-        DefaultTheme, ThemeScope,
-        theme_scope_testing::{assert_follows_theme_scope, other_theme},
-    };
-    use sui_core::{Color, Event, Point, Rect, Size, WindowEvent, WindowId};
-    use sui_reactive::Signal;
-    use sui_runtime::{Application, Runtime, Widget, WindowBuilder};
-    use sui_scene::SceneCommand;
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+    use sui_core::{Color, Point, Rect, Size};
 
     #[test]
     fn canvas_ruler_takes_the_theme_of_its_scope() {
@@ -6083,82 +6077,7 @@ mod theme_scope_tests {
     }
 
     #[test]
-    #[ignore = "waits for assert_follows_theme_scope to compare widget images by content"]
     fn pixel_canvas_takes_the_theme_of_its_scope() {
         assert_follows_theme_scope(pixels, PixelCanvas::theme);
-    }
-
-    /// What the window paints, with the handles of widget images, which
-    /// differ from one window to the next, left out.
-    fn painted_without_image_handles(runtime: &mut Runtime, window_id: WindowId) -> Vec<String> {
-        let output = runtime.render(window_id).unwrap();
-        let mut commands = Vec::new();
-        output.frame.scene.visit_commands(&mut |command| {
-            let line = match command {
-                SceneCommand::Layer(layer) => {
-                    let layer = &layer.descriptor;
-                    format!(
-                        "layer bounds {:?} content {:?} paint {:?} properties {:?}",
-                        layer.bounds, layer.content_bounds, layer.paint_bounds, layer.properties
-                    )
-                }
-                other => format!("{other:?}"),
-            };
-            let mut kept = String::with_capacity(line.len());
-            let mut rest = line.as_str();
-            while let Some(at) = rest.find("ImageHandle(") {
-                kept.push_str(&rest[..at + "ImageHandle(".len()]);
-                rest = rest[at + "ImageHandle(".len()..]
-                    .trim_start_matches(|c: char| c.is_ascii_digit());
-            }
-            kept.push_str(rest);
-            commands.push(kept);
-        });
-        commands
-    }
-
-    fn open(root: impl Widget + 'static) -> (Runtime, WindowId) {
-        let mut runtime = Application::new()
-            .window(WindowBuilder::new().title("Theme scope").root(root))
-            .build()
-            .unwrap();
-        let window_id = runtime.window_ids()[0];
-        runtime
-            .handle_event(
-                window_id,
-                Event::Window(WindowEvent::Resized(Size::new(640.0, 480.0))),
-            )
-            .unwrap();
-        (runtime, window_id)
-    }
-
-    fn paint(root: impl Widget + 'static) -> Vec<String> {
-        let (mut runtime, window_id) = open(root);
-        painted_without_image_handles(&mut runtime, window_id)
-    }
-
-    /// The check of `assert_follows_theme_scope`, with the pixel canvas's
-    /// image compared by what it paints rather than by its handle.
-    #[test]
-    fn pixel_canvas_paints_in_the_theme_of_its_scope() {
-        let default = DefaultTheme::default();
-        let plain = paint(ThemeScope::fixed(default, pixels()));
-        for other in [DefaultTheme::dark(), other_theme()] {
-            let expected = paint(ThemeScope::fixed(default, pixels().theme(other)));
-            assert_ne!(plain, expected);
-            assert_eq!(paint(ThemeScope::fixed(other, pixels())), expected);
-
-            let theme = Signal::new(default);
-            let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), pixels()));
-            assert_eq!(
-                painted_without_image_handles(&mut runtime, window_id),
-                plain
-            );
-            theme.set(other);
-            assert_eq!(
-                painted_without_image_handles(&mut runtime, window_id),
-                expected
-            );
-        }
     }
 }
