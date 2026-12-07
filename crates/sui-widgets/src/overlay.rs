@@ -22,7 +22,7 @@ use sui_runtime::{
 use sui_scene::{Border, LayerCompositionMode};
 
 use crate::controls::draw_icon_glyph;
-use crate::{DefaultTheme, IconGlyph, SemanticTone};
+use crate::{DefaultTheme, IconGlyph, SemanticTone, WidgetTheme};
 
 use sui_core::Point;
 
@@ -591,8 +591,7 @@ pub struct NotificationHost {
     timers: HashMap<TimerToken, NotificationId>,
     scheduled: HashMap<NotificationId, TimerToken>,
     frames: Vec<(NotificationId, Rect)>,
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     width: f32,
     margin: f32,
     gap: f32,
@@ -609,8 +608,7 @@ impl NotificationHost {
             timers: HashMap::new(),
             scheduled: HashMap::new(),
             frames: Vec::new(),
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             width: 340.0,
             margin: 16.0,
             gap: 8.0,
@@ -619,8 +617,7 @@ impl NotificationHost {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -629,8 +626,7 @@ impl NotificationHost {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme = theme();
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -696,11 +692,12 @@ impl NotificationHost {
     /// A toast is as tall as its text, so the space above and below the text
     /// is the same for every notification and every text size.
     fn notification_height(&self, notification: &TransientNotification) -> f32 {
-        let title = self.theme.body_text_style().line_height;
+        let theme = self.theme.get();
+        let title = theme.body_text_style().line_height;
         let text = if notification.message.is_empty() {
             title
         } else {
-            title + TOAST_LINE_GAP + self.theme.placeholder_text_style().line_height
+            title + TOAST_LINE_GAP + theme.placeholder_text_style().line_height
         };
         (text + TOAST_PADDING_Y * 2.0).round()
     }
@@ -708,7 +705,7 @@ impl NotificationHost {
     /// Bring toasts in step with the notifications: new ones arrive, removed
     /// ones start leaving, and finished ones go.
     fn reconcile_toasts(&mut self, ctx: &mut MeasureCtx) {
-        let motion = self.theme.motion;
+        let motion = self.theme.get().motion;
         if self.inline {
             // In flow, toasts come and go with the layout instead of fading.
             let notifications = &self.notifications;
@@ -800,9 +797,7 @@ impl Widget for NotificationHost {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        if let Some(theme) = &self.theme_reader {
-            self.theme = theme();
-        }
+        self.theme.follow(ctx);
         let _ = ctx.observe(&self.center.revision);
         self.notifications = self.center.snapshot();
         self.reconcile_toasts(ctx);
@@ -829,6 +824,7 @@ impl Widget for NotificationHost {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.frames.clear();
         let margin = if self.inline { 0.0 } else { self.margin };
         let width = self.width.min((bounds.width() - margin * 2.0).max(0.0));
@@ -837,7 +833,7 @@ impl Widget for NotificationHost {
         } else {
             bounds.max_x() - margin - width
         };
-        let glide = self.theme.motion.layout_spec();
+        let glide = self.theme.get().motion.layout_spec();
         let mut y = bounds.y() + margin;
         for index in 0..self.toasts.len() {
             if self.toasts[index].leaving {
@@ -860,7 +856,9 @@ impl Widget for NotificationHost {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let metrics = self.theme.metrics;
+        self.theme.follow(ctx);
+        let theme = self.theme.get();
+        let metrics = theme.metrics;
         let policy = motion_policy();
         let top = ctx.bounds().y();
         for toast in &self.toasts {
@@ -877,17 +875,17 @@ impl Widget for NotificationHost {
                 toast.frame.width(),
                 toast.frame.height(),
             );
-            let mut title_style = self.theme.body_text_style();
+            let mut title_style = theme.body_text_style();
             title_style.color = fade(title_style.color);
-            let mut message_style = self.theme.placeholder_text_style();
+            let mut message_style = theme.placeholder_text_style();
             message_style.color = fade(message_style.color);
             ctx.fill_rrect_bordered(
                 *frame,
                 [metrics.corner_radius; 4],
-                fade(self.theme.palette.surface_raised),
+                fade(theme.palette.surface_raised),
                 Border {
                     width: metrics.border_width,
-                    color: fade(self.theme.palette.border),
+                    color: fade(theme.palette.border),
                 },
             );
             // The icon, or else the tone dot, sits beside the title's line;
@@ -906,9 +904,9 @@ impl Widget for NotificationHost {
                 let slot = leading(TOAST_ICON_SIZE);
                 // A neutral icon takes the title's ink.
                 let ink = if notification.tone == SemanticTone::Neutral {
-                    self.theme.palette.text
+                    theme.palette.text
                 } else {
-                    self.theme.semantic_tone_color(notification.tone)
+                    theme.semantic_tone_color(notification.tone)
                 };
                 draw_icon_glyph(ctx, icon, slot, fade(ink));
                 text_x = slot.max_x() + TOAST_LEADING_GAP;
@@ -922,7 +920,7 @@ impl Widget for NotificationHost {
                         ),
                         slot.width() * 0.5,
                     ),
-                    fade(self.theme.semantic_tone_color(notification.tone)),
+                    fade(theme.semantic_tone_color(notification.tone)),
                 );
                 text_x = slot.max_x() + TOAST_LEADING_GAP;
             }
@@ -1401,5 +1399,36 @@ mod tests {
         let notifications = center.snapshot();
         assert_eq!(notifications.len(), 1);
         assert_eq!(notifications[0].title, "Background task");
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{NotificationCenter, NotificationHost, TransientNotification};
+    use crate::{IconGlyph, SemanticTone, theme_scope_testing::assert_follows_theme_scope};
+
+    fn center() -> NotificationCenter {
+        let center = NotificationCenter::new();
+        center.push(TransientNotification::new(
+            "Saved",
+            "All changes are on disk",
+        ));
+        center.push(TransientNotification::new("Failed", "").tone(SemanticTone::Danger));
+        center.push(
+            TransientNotification::new("Synced", "")
+                .tone(SemanticTone::Success)
+                .icon(IconGlyph::Check),
+        );
+        center
+    }
+
+    #[test]
+    fn notification_hosts_take_the_theme_of_their_scope() {
+        // In flow, so the toasts paint in the first frame instead of
+        // fading in.
+        assert_follows_theme_scope(
+            || NotificationHost::new(center()).width(300.0).show_inline(),
+            NotificationHost::theme,
+        );
     }
 }

@@ -1,6 +1,7 @@
 use crate::draw::mix_color;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    rc::Rc,
     sync::{Arc, Mutex, MutexGuard},
 };
 use sui_text::TextAlign;
@@ -21,14 +22,13 @@ use sui_scene::{LayerCompositionMode, StrokeStyle};
 
 use crate::frame::{physical_pixels, stroke_border};
 use crate::{
-    ButtonAppearance, DefaultTheme, IconButton, IconGlyph,
+    ButtonAppearance, DefaultTheme, IconButton, IconGlyph, ThemeContext, Themed, WidgetTheme,
     containers::{ScrollBar, ScrollState, ScrollView},
     text_align::paint_text_line,
 };
 
 /// Widget state progress the runtime animates (see [`Progress`]).
 type AnimatedScalar = crate::Progress;
-type ThemeReader = std::rc::Rc<dyn Fn() -> DefaultTheme>;
 
 fn retained_subtree_contains(root: &WidgetPod, target: WidgetId) -> bool {
     if root.id() == target {
@@ -453,9 +453,54 @@ struct FloatingWorkspaceGesture {
     initial_bounds: Rect,
 }
 
+/// The theme a [`FloatingWorkspace`] shares with the frames of its views,
+/// which paint for it. The workspace's `theme` and `theme_when` set it, also
+/// after views are added, and each frame builds its close button and scroll
+/// bars from it again when it changes.
+#[derive(Clone, Default)]
+struct FloatingTheme(Rc<RefCell<FloatingThemeSource>>);
+
+#[derive(Default)]
+struct FloatingThemeSource {
+    theme: WidgetTheme,
+    /// Counts the changes to `theme`, so that a frame can tell whether the
+    /// parts it built still take their theme from where the workspace does.
+    revision: u64,
+}
+
+impl FloatingTheme {
+    fn set(&self, theme: DefaultTheme) {
+        let mut source = self.0.borrow_mut();
+        source.theme.set(theme);
+        source.revision += 1;
+    }
+
+    fn set_reader(&self, reader: impl Fn() -> DefaultTheme + 'static) {
+        let mut source = self.0.borrow_mut();
+        source.theme.set_reader(reader);
+        source.revision += 1;
+    }
+
+    fn follow(&self, ctx: &impl ThemeContext) {
+        self.0.borrow().theme.follow(ctx);
+    }
+
+    fn get(&self) -> DefaultTheme {
+        self.0.borrow().theme.get()
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.borrow().revision
+    }
+
+    /// Where the parts a frame builds take their theme from.
+    fn source(&self) -> WidgetTheme {
+        self.0.borrow().theme.clone()
+    }
+}
+
 pub struct FloatingWorkspace {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<ThemeReader>,
+    theme: FloatingTheme,
     name: Option<String>,
     state: FloatingWorkspaceState,
     views: Vec<FloatingWorkspaceEntry>,
@@ -466,8 +511,7 @@ pub struct FloatingWorkspace {
 impl FloatingWorkspace {
     pub fn new(state: FloatingWorkspaceState) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: FloatingTheme::default(),
             name: None,
             state,
             views: Vec::new(),
@@ -483,17 +527,18 @@ impl FloatingWorkspace {
         self
     }
 
-    pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+    /// Sets the theme of the workspace and of the frames of its views, in
+    /// place of the theme it inherits.
+    pub fn theme(self, theme: DefaultTheme) -> Self {
+        self.theme.set(theme);
         self
     }
 
-    pub fn theme_when<F>(mut self, theme: F) -> Self
+    pub fn theme_when<F>(self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(std::rc::Rc::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -527,8 +572,7 @@ impl FloatingWorkspace {
             "floating workspace view must be registered before attaching its widget"
         );
         let child = WidgetPod::new(FloatingViewSurface::new(
-            self.resolved_theme(),
-            self.theme_reader.clone(),
+            self.theme.clone(),
             self.state.clone(),
             view_id,
             child,
@@ -544,8 +588,7 @@ impl FloatingWorkspace {
     {
         let view_id = self.state.add_view(config);
         let child = WidgetPod::new(FloatingViewSurface::new(
-            self.resolved_theme(),
-            self.theme_reader.clone(),
+            self.theme.clone(),
             self.state.clone(),
             view_id,
             child,
@@ -564,10 +607,7 @@ impl FloatingWorkspace {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn active_view_ids(&self) -> Vec<u64> {
@@ -796,6 +836,7 @@ impl Widget for FloatingWorkspace {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let snapshots = self.state.snapshots();
         let fallback = snapshots.iter().fold(Size::ZERO, |size, view| {
             Size::new(
@@ -832,6 +873,7 @@ impl Widget for FloatingWorkspace {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         for view_id in self.active_view_ids() {
             let Some(snapshot) = self.state.snapshot(view_id) else {
@@ -848,6 +890,7 @@ impl Widget for FloatingWorkspace {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         if !self.transparent {
             let theme = self.resolved_theme();
             let palette = theme.palette;
@@ -925,8 +968,9 @@ enum FloatingWorkspaceHitRegion {
 }
 
 struct FloatingViewSurface {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<ThemeReader>,
+    theme: FloatingTheme,
+    /// The [`FloatingTheme::revision`] the close button was built at.
+    parts_revision: u64,
     state: FloatingWorkspaceState,
     view_id: u64,
     host: SingleChild,
@@ -935,42 +979,52 @@ struct FloatingViewSurface {
 }
 
 impl FloatingViewSurface {
-    fn new<W>(
-        theme: DefaultTheme,
-        theme_reader: Option<ThemeReader>,
-        state: FloatingWorkspaceState,
-        view_id: u64,
-        child: W,
-    ) -> Self
+    fn new<W>(theme: FloatingTheme, state: FloatingWorkspaceState, view_id: u64, child: W) -> Self
     where
         W: Widget + 'static,
     {
-        let close = state
+        Self {
+            parts_revision: theme.revision(),
+            close: Self::close_button(&theme.source(), &state, view_id),
+            host: SingleChild::new(FloatingViewHost::new(
+                theme.clone(),
+                state.clone(),
+                view_id,
+                child,
+            )),
+            theme,
+            state,
+            view_id,
+        }
+    }
+
+    /// The close button of a closable view.
+    fn close_button(
+        theme: &WidgetTheme,
+        state: &FloatingWorkspaceState,
+        view_id: u64,
+    ) -> Option<SingleChild> {
+        state
             .snapshot(view_id)
             .filter(|view| view.closable)
             .map(|view| {
                 let close_state = state.clone();
-                let button = IconButton::new(IconGlyph::Close, format!("Close {}", view.title))
-                    .appearance(ButtonAppearance::Ghost)
-                    .on_press_with_ctx(move |ctx| close_view(&close_state, view_id, ctx));
-                SingleChild::new(match theme_reader.clone() {
-                    Some(theme_reader) => button.theme_when(move || theme_reader()),
-                    None => button.theme(theme),
-                })
-            });
-        Self {
-            theme: Box::new(theme),
-            theme_reader: theme_reader.clone(),
-            state: state.clone(),
-            view_id,
-            host: SingleChild::new(FloatingViewHost::new(
-                theme,
-                theme_reader,
-                state,
-                view_id,
-                child,
-            )),
-            close,
+                SingleChild::new(
+                    IconButton::new(IconGlyph::Close, format!("Close {}", view.title))
+                        .appearance(ButtonAppearance::Ghost)
+                        .on_press_with_ctx(move |ctx| close_view(&close_state, view_id, ctx))
+                        .theme_from(theme),
+                )
+            })
+    }
+
+    /// Builds the close button again if the workspace's theme was set
+    /// after it was built.
+    fn refresh_parts(&mut self) {
+        let revision = self.theme.revision();
+        if revision != self.parts_revision {
+            self.parts_revision = revision;
+            self.close = Self::close_button(&self.theme.source(), &self.state, self.view_id);
         }
     }
 
@@ -983,10 +1037,7 @@ impl FloatingViewSurface {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
@@ -1004,6 +1055,8 @@ impl Widget for FloatingViewSurface {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
+        self.refresh_parts();
         let size = self.host.measure(ctx, constraints);
         if self.shows_close_button() {
             let button = floating_view_close_button_rect(
@@ -1018,6 +1071,7 @@ impl Widget for FloatingViewSurface {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.host.arrange(ctx, bounds);
         if self.shows_close_button() {
             let button = floating_view_close_button_rect(&self.resolved_theme(), bounds);
@@ -1032,6 +1086,7 @@ impl Widget for FloatingViewSurface {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let Some(view) = self.state.snapshot(self.view_id) else {
             return;
         };
@@ -1154,8 +1209,9 @@ fn close_view(state: &FloatingWorkspaceState, view_id: u64, ctx: &mut EventCtx) 
 }
 
 struct FloatingViewHost {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<ThemeReader>,
+    theme: FloatingTheme,
+    /// The [`FloatingTheme::revision`] the scroll bars were built at.
+    parts_revision: u64,
     state: FloatingWorkspaceState,
     view_id: u64,
     content: SingleChild,
@@ -1166,13 +1222,7 @@ struct FloatingViewHost {
 }
 
 impl FloatingViewHost {
-    fn new<W>(
-        theme: DefaultTheme,
-        theme_reader: Option<ThemeReader>,
-        state: FloatingWorkspaceState,
-        view_id: u64,
-        child: W,
-    ) -> Self
+    fn new<W>(theme: FloatingTheme, state: FloatingWorkspaceState, view_id: u64, child: W) -> Self
     where
         W: Widget + 'static,
     {
@@ -1182,38 +1232,50 @@ impl FloatingViewHost {
             .scroll_bars(false)
             .viewport_size_hint(true)
             .name("Floating view content");
-        let vertical_scroll_bar = ScrollBar::vertical(scroll_state.clone());
-        let vertical_scroll_bar = if let Some(theme_reader) = theme_reader.clone() {
-            vertical_scroll_bar.theme_when(move || theme_reader())
-        } else {
-            vertical_scroll_bar.theme(theme)
-        };
-        let horizontal_scroll_bar = ScrollBar::horizontal(scroll_state.clone());
-        let horizontal_scroll_bar = if let Some(theme_reader) = theme_reader.clone() {
-            horizontal_scroll_bar.theme_when(move || theme_reader())
-        } else {
-            horizontal_scroll_bar.theme(theme)
-        };
+        let (vertical_scroll_bar, horizontal_scroll_bar) =
+            Self::scroll_bars(&theme.source(), &scroll_state);
         Self {
-            theme: Box::new(theme),
-            theme_reader,
+            parts_revision: theme.revision(),
+            theme,
             state,
             view_id,
-            vertical_scroll_bar: SingleChild::new(vertical_scroll_bar.name("Vertical scroll bar")),
-            horizontal_scroll_bar: SingleChild::new(
-                horizontal_scroll_bar.name("Horizontal scroll bar"),
-            ),
+            vertical_scroll_bar,
+            horizontal_scroll_bar,
             content: SingleChild::new(scroll_view),
             scroll_state,
             gutter: Size::ZERO,
         }
     }
 
+    /// The vertical and horizontal scroll bars beside the view's content.
+    fn scroll_bars(theme: &WidgetTheme, scroll_state: &ScrollState) -> (SingleChild, SingleChild) {
+        (
+            SingleChild::new(
+                ScrollBar::vertical(scroll_state.clone())
+                    .theme_from(theme)
+                    .name("Vertical scroll bar"),
+            ),
+            SingleChild::new(
+                ScrollBar::horizontal(scroll_state.clone())
+                    .theme_from(theme)
+                    .name("Horizontal scroll bar"),
+            ),
+        )
+    }
+
+    /// Builds the scroll bars again if the workspace's theme was set after
+    /// they were built.
+    fn refresh_parts(&mut self) {
+        let revision = self.theme.revision();
+        if revision != self.parts_revision {
+            self.parts_revision = revision;
+            (self.vertical_scroll_bar, self.horizontal_scroll_bar) =
+                Self::scroll_bars(&self.theme.source(), &self.scroll_state);
+        }
+    }
+
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resizing(&self) -> bool {
@@ -1223,6 +1285,8 @@ impl FloatingViewHost {
 
 impl Widget for FloatingViewHost {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
+        self.refresh_parts();
         let Some(view) = self.state.snapshot(self.view_id) else {
             return constraints.max;
         };
@@ -1259,6 +1323,7 @@ impl Widget for FloatingViewHost {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let Some(view) = self.state.snapshot(self.view_id) else {
             return;
         };
@@ -1502,8 +1567,7 @@ impl Default for SplitState {
 
 #[doc(alias = "ResizablePane")]
 pub struct SplitView {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<ThemeReader>,
+    theme: WidgetTheme,
     name: Option<String>,
     axis: Axis,
     state: SplitState,
@@ -1534,8 +1598,7 @@ impl SplitView {
         W2: Widget + 'static,
     {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: None,
             axis,
             state: SplitState::default(),
@@ -1577,8 +1640,7 @@ impl SplitView {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1586,7 +1648,7 @@ impl SplitView {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(std::rc::Rc::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1686,10 +1748,7 @@ impl SplitView {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_divider_thickness(&self) -> f32 {
@@ -1890,7 +1949,7 @@ impl SplitView {
 
 impl Widget for SplitView {
     fn supports_output_reuse(&self) -> bool {
-        self.theme_reader.is_none()
+        !self.theme.has_reader()
     }
 
     fn cursor_at(&self, bounds: Rect, point: Point) -> Option<CursorIcon> {
@@ -2011,6 +2070,7 @@ impl Widget for SplitView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let snapshot = ctx.observe(self.state.observable());
         self.sync_snapshot(snapshot, None);
         if self.pending_focus_restore.get().is_some() {
@@ -2055,6 +2115,7 @@ impl Widget for SplitView {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let divider = self.resolved_divider_thickness();
         let size = bounds.size;
 
@@ -2083,6 +2144,7 @@ impl Widget for SplitView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.remember_focus(ctx.focused_widget_id());
         if self.snapshot.collapsed != Some(SplitPaneSide::First) {
             self.first.paint(ctx);
@@ -4140,5 +4202,49 @@ mod tests {
 
         assert_eq!(host.surfaces.len(), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_core::{Rect, Size};
+
+    use super::{FloatingViewConfig, FloatingWorkspace, FloatingWorkspaceState, SplitView};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn floating_workspaces_take_the_theme_of_their_scope() {
+        // A closable view, with a close button in its title bar, and one
+        // whose content overflows it, with scroll bars. The content paints
+        // nothing, as content the caller supplies keeps its own theme.
+        assert_follows_theme_scope(
+            || {
+                FloatingWorkspace::new(FloatingWorkspaceState::new())
+                    .with_view(
+                        FloatingViewConfig::new("Layers", Rect::new(24.0, 24.0, 220.0, 180.0))
+                            .closable(true),
+                        SizedBox::new().size(Size::new(120.0, 80.0)),
+                    )
+                    .with_view(
+                        FloatingViewConfig::new("Preview", Rect::new(280.0, 40.0, 200.0, 160.0)),
+                        SizedBox::new().size(Size::new(600.0, 500.0)),
+                    )
+            },
+            FloatingWorkspace::theme,
+        );
+    }
+
+    #[test]
+    fn split_views_take_the_theme_of_their_scope() {
+        // The panes paint nothing, as panes the caller supplies keep their
+        // own theme.
+        assert_follows_theme_scope(
+            || SplitView::horizontal(SizedBox::new(), SizedBox::new()),
+            SplitView::theme,
+        );
+        assert_follows_theme_scope(
+            || SplitView::vertical(SizedBox::new(), SizedBox::new()).ratio(0.3),
+            SplitView::theme,
+        );
     }
 }

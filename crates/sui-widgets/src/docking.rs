@@ -33,7 +33,7 @@ use crate::controls::draw_icon_glyph;
 mod serde_support;
 
 use crate::frame::{snap_to_pixels, snap_width_to_pixels, stroke_border};
-use crate::{DefaultTheme, IconGlyph, text_align::paint_text_line};
+use crate::{DefaultTheme, IconGlyph, WidgetTheme, text_align::paint_text_line};
 
 const MAX_DOCK_DEPTH: usize = 64;
 const MAX_DOCK_NODES: usize = 4_096;
@@ -1461,8 +1461,6 @@ impl DockDropCandidate {
 type DockCloseRequest = Box<dyn FnMut(DockPanelId) -> DockCloseAction>;
 type DockPanelBuilder = Box<dyn FnMut(DockPanelId) -> Box<dyn Widget>>;
 
-type ThemeReader = std::rc::Rc<dyn Fn() -> DefaultTheme>;
-
 /// Retained editor workspace with a split/tab dock graph and same-window
 /// floating panels.
 ///
@@ -1471,8 +1469,7 @@ type ThemeReader = std::rc::Rc<dyn Fn() -> DefaultTheme>;
 /// which registered panel is measured, arranged, and visited at each logical
 /// location.
 pub struct DockWorkspace {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<ThemeReader>,
+    theme: WidgetTheme,
     name: String,
     state: DockWorkspaceState,
     panels: Vec<DockPanelEntry>,
@@ -1496,8 +1493,7 @@ pub struct DockWorkspace {
 impl DockWorkspace {
     pub fn new(state: DockWorkspaceState) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: "Dock workspace".to_string(),
             state,
             panels: Vec::new(),
@@ -1605,8 +1601,7 @@ impl DockWorkspace {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1614,7 +1609,7 @@ impl DockWorkspace {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(std::rc::Rc::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1740,10 +1735,7 @@ impl DockWorkspace {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn options_map(&self) -> HashMap<DockPanelId, DockPanelOptions> {
@@ -2629,6 +2621,7 @@ impl Widget for DockWorkspace {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let _registry_revision = ctx.observe(&self.state.registry_revision);
         self.apply_registry_ops();
         let snapshot = ctx.observe(&self.state.snapshot);
@@ -2662,6 +2655,7 @@ impl Widget for DockWorkspace {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.layout = self.rebuild_layout(&self.state.snapshot(), bounds);
         let placements = self
             .layout
@@ -2677,6 +2671,7 @@ impl Widget for DockWorkspace {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         ctx.fill_bounds(theme.palette.surface);
 
@@ -2717,6 +2712,7 @@ impl Widget for DockWorkspace {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let mut workspace = SemanticsNode::new(
             ctx.widget_id(),
             SemanticsRole::GenericContainer,
@@ -5274,5 +5270,38 @@ mod tests {
             .apply_snapshot(restored)
             .expect("state-only restore validates graph structure");
         assert!(workspace.validate_registered_panels().is_err());
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_layout::Axis;
+
+    use super::{DockNode, DockPanelId, DockWorkspace, DockWorkspaceSnapshot, DockWorkspaceState};
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    #[test]
+    fn dock_workspaces_take_the_theme_of_their_scope() {
+        const SCENE: DockPanelId = DockPanelId::new(1);
+        const VIEWPORT: DockPanelId = DockPanelId::new(2);
+        const DETAILS: DockPanelId = DockPanelId::new(3);
+        // Tabs, a splitter and a group of two tabs. The panels paint
+        // nothing, as panels the caller supplies keep their own theme.
+        assert_follows_theme_scope(
+            || {
+                let state = DockWorkspaceState::new(DockWorkspaceSnapshot::new(DockNode::split(
+                    Axis::Horizontal,
+                    0.3,
+                    DockNode::tabs([SCENE], SCENE),
+                    DockNode::tabs([VIEWPORT, DETAILS], VIEWPORT),
+                )))
+                .expect("valid layout");
+                DockWorkspace::new(state)
+                    .with_panel(SCENE, "Scene", SizedBox::new())
+                    .with_panel(VIEWPORT, "Viewport", SizedBox::new())
+                    .with_panel(DETAILS, "Details", SizedBox::new())
+            },
+            DockWorkspace::theme,
+        );
     }
 }

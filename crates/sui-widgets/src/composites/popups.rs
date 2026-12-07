@@ -7,6 +7,7 @@ use crate::WidgetColorRole;
 use crate::WidgetEffectRole;
 use crate::WidgetLuminanceRole;
 use crate::WidgetMaterialRole;
+use crate::WidgetTheme;
 use crate::animation::Reveal;
 use crate::binding::Binding;
 use crate::composites::forms::{
@@ -99,8 +100,7 @@ pub enum TooltipAlignment {
 }
 
 pub struct Menu {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) enabled: Binding<bool>,
     pub(super) name: String,
     pub(super) items: Vec<MenuItem>,
@@ -121,8 +121,7 @@ impl Menu {
     pub fn new(name: impl Into<String>) -> Self {
         let theme = DefaultTheme::default();
         Self {
-            theme: Box::new(theme),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             items: Vec::new(),
@@ -141,8 +140,7 @@ impl Menu {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -150,7 +148,7 @@ impl Menu {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -299,10 +297,7 @@ impl Menu {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn set_highlighted(&mut self, highlighted: Option<usize>, ctx: &mut EventCtx) {
@@ -438,6 +433,7 @@ impl Widget for Menu {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         self.measured_width = menu_width_for_items(ctx, &theme, &self.items, false);
         let height = themed_menu_height_for_rows(&theme, self.row_height(), self.items.len());
@@ -448,6 +444,7 @@ impl Widget for Menu {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -556,6 +553,7 @@ impl Widget for Menu {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -725,7 +723,8 @@ pub(super) fn tooltip_bubble_rect(
 
 #[derive(Debug, Clone)]
 pub(super) struct TooltipPresentationState {
-    pub(super) theme: DefaultTheme,
+    /// The tooltip's theme, which the bubble paints with as well.
+    pub(super) theme: WidgetTheme,
     pub(super) text: String,
     pub(super) placement: TooltipPlacement,
     pub(super) resolved_placement: TooltipPlacement,
@@ -742,7 +741,7 @@ pub(super) struct TooltipPresentationState {
 impl TooltipPresentationState {
     pub(super) fn new(text: String) -> Self {
         Self {
-            theme: DefaultTheme::default(),
+            theme: WidgetTheme::default(),
             text,
             placement: TooltipPlacement::Above,
             resolved_placement: TooltipPlacement::Above,
@@ -770,7 +769,7 @@ impl TooltipPresentationState {
             reveal,
             Vector::new(
                 0.0,
-                self.theme.metrics.tooltip_reveal_offset
+                self.theme.get().metrics.tooltip_reveal_offset
                     * sui_runtime::motion_policy().entrance_offset(reveal)
                     * direction,
             ),
@@ -789,8 +788,9 @@ impl TooltipOverlay {
 }
 
 impl Widget for TooltipOverlay {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             return Size::ZERO;
         }
@@ -803,18 +803,20 @@ impl Widget for TooltipOverlay {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             return;
         }
 
+        let theme = state.theme.get();
         let bubble = ctx.bounds();
-        let metrics = state.theme.metrics;
+        let metrics = theme.metrics;
         // Soft elevation behind the tooltip bubble, drawn before the fill.
         paint_theme_shadow(
             ctx,
             bubble,
             [metrics.corner_radius; 4],
-            &state.theme.shadows.box_shadow.sm,
+            &theme.shadows.box_shadow.sm,
         );
         // The tail is outlined like the bubble: a wider tail in the border
         // color goes under the bubble, then the tail's fill covers the
@@ -829,15 +831,15 @@ impl Widget for TooltipOverlay {
                 border_width,
                 border_width,
             );
-            ctx.fill(outline, state.theme.surfaces.tooltip_border);
+            ctx.fill(outline, theme.surfaces.tooltip_border);
         }
         draw_control_frame(
             ctx,
             bubble,
             metrics.corner_radius,
             metrics,
-            state.theme.surfaces.tooltip,
-            state.theme.surfaces.tooltip_border,
+            theme.surfaces.tooltip,
+            theme.surfaces.tooltip_border,
             None,
         );
         let tail = tooltip_tail(
@@ -847,12 +849,8 @@ impl Widget for TooltipOverlay {
             border_width.max(1.0),
             0.0,
         );
-        ctx.fill(tail, state.theme.surfaces.tooltip);
-        let text_style = text_token_style(
-            &state.theme,
-            state.theme.text.sm,
-            state.theme.surfaces.tooltip_text,
-        );
+        ctx.fill(tail, theme.surfaces.tooltip);
+        let text_style = text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
         let text_slot = inset_rect(bubble, metrics.tooltip_padding);
         ctx.push_clip_rect(text_slot);
         paint_text(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
@@ -889,7 +887,6 @@ pub struct Tooltip {
     pub(super) child: SingleChild,
     pub(super) overlay: SingleChild,
     pub(super) state: Rc<RefCell<TooltipPresentationState>>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
 }
 
 impl Tooltip {
@@ -902,23 +899,20 @@ impl Tooltip {
             child: SingleChild::new(child),
             overlay: SingleChild::new(TooltipOverlay::new(Rc::clone(&state))),
             state,
-            theme_reader: None,
         }
     }
 
-    pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.state.borrow_mut().theme = theme;
-        self.theme_reader = None;
+    pub fn theme(self, theme: DefaultTheme) -> Self {
+        self.state.borrow_mut().theme.set(theme);
         self
     }
 
     /// Resolve the theme each time the tooltip lays out.
-    pub fn theme_when<F>(mut self, theme: F) -> Self
+    pub fn theme_when<F>(self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.state.borrow_mut().theme = theme();
-        self.theme_reader = Some(Box::new(theme));
+        self.state.borrow_mut().theme.set_reader(theme);
         self
     }
 
@@ -949,8 +943,9 @@ impl Tooltip {
     /// [`Self::alignment`], with the bubble above or below the trigger.
     pub(super) fn inline_layout(&self, origin: Point, trigger_size: Size) -> (Rect, Rect, Size) {
         let state = self.state.borrow();
-        let bubble_size = tooltip_bubble_size(state.measurement, &state.theme);
-        let gap = state.theme.metrics.tooltip_gap;
+        let theme = state.theme.get();
+        let bubble_size = tooltip_bubble_size(state.measurement, &theme);
+        let gap = theme.metrics.tooltip_gap;
         let width = trigger_size.width.max(bubble_size.width);
         let align = match state.alignment {
             TooltipAlignment::Start => 0.0,
@@ -990,7 +985,7 @@ impl Tooltip {
             return;
         }
         let was_presented = state.is_presented();
-        let motion = state.theme.motion;
+        let motion = state.theme.get().motion;
         state.hovered = hovered;
         let until = state.reveal.start(
             hovered as u8 as f32,
@@ -1033,18 +1028,13 @@ impl Widget for Tooltip {
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let mut state = self.state.borrow_mut();
-        if let Some(theme) = &self.theme_reader {
-            state.theme = theme();
-        }
+        state.theme.follow(ctx);
         if state.reveal.settle(ctx.frame_time()) {
             // Finished hiding: the bubble leaves the overlay stack.
             request_measure_child(ctx, self.overlay.child().id(), InvalidationKind::Visibility);
         }
-        let text_style = text_token_style(
-            &state.theme,
-            state.theme.text.sm,
-            state.theme.surfaces.tooltip_text,
-        );
+        let theme = state.theme.get();
+        let text_style = text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
         state.measurement = Some(measure_text(ctx, &state.text, &text_style));
         let inline = state.inline;
         drop(state);
@@ -1059,6 +1049,7 @@ impl Widget for Tooltip {
 
     fn first_baseline(&self, ctx: &MeasureCtx, _size: Size) -> Option<f32> {
         // The baseline of the trigger, wherever the tooltip places it.
+        self.state.borrow().theme.follow(ctx);
         let trigger_size = self.child.child().measured_size();
         let trigger = if self.state.borrow().inline {
             self.inline_layout(Point::ZERO, trigger_size).0
@@ -1069,6 +1060,7 @@ impl Widget for Tooltip {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.state.borrow().theme.follow(ctx);
         let trigger_size = self.child.child().measured_size();
         if self.state.borrow().inline {
             let (trigger_bounds, bubble_bounds, _) =
@@ -1092,7 +1084,7 @@ impl Widget for Tooltip {
         let (bubble_bounds, resolved_placement) = tooltip_bubble_rect(
             trigger_bounds,
             state.measurement,
-            &state.theme,
+            &state.theme.get(),
             state.placement,
             state.alignment,
             viewport,
@@ -1159,7 +1151,8 @@ pub(super) struct PopoverVisuals {
 
 #[derive(Debug, Clone)]
 pub(super) struct PopoverSurfaceState {
-    pub(super) theme: DefaultTheme,
+    /// The popover's theme, which its surfaces paint with as well.
+    pub(super) theme: WidgetTheme,
     pub(super) frame_rect: Rect,
     pub(super) arrival_active: bool,
     pub(super) reveal: Reveal,
@@ -1171,7 +1164,7 @@ pub(super) struct PopoverSurfaceState {
 impl PopoverSurfaceState {
     pub(super) fn new() -> Self {
         Self {
-            theme: DefaultTheme::default(),
+            theme: WidgetTheme::default(),
             frame_rect: Rect::ZERO,
             arrival_active: false,
             reveal: Reveal::new(0.0),
@@ -1185,7 +1178,7 @@ impl PopoverSurfaceState {
     }
 
     pub(super) fn arrival_duration(&self) -> f64 {
-        (0.18 / self.theme.hdr.effects.pulse.speed.max(0.25) as f64).clamp(0.10, 0.28)
+        (0.18 / self.theme.get().hdr.effects.pulse.speed.max(0.25) as f64).clamp(0.10, 0.28)
     }
 
     pub(super) fn layer_properties_at(&self, time: f64) -> LayerProperties {
@@ -1195,7 +1188,7 @@ impl PopoverSurfaceState {
             reveal,
             Vector::new(
                 0.0,
-                -self.theme.metrics.popover_reveal_offset
+                -self.theme.get().metrics.popover_reveal_offset
                     * sui_runtime::motion_policy().entrance_offset(reveal),
             ),
         )
@@ -1214,8 +1207,9 @@ impl PopoverSurfaceState {
         &self,
         output: Option<OutputColorRange>,
     ) -> PopoverVisuals {
-        let palette = self.theme.palette;
-        let hdr = self.theme.hdr.limited_to(output);
+        let theme = self.theme.get();
+        let palette = theme.palette;
+        let hdr = theme.hdr.limited_to(output);
 
         if !self.is_presented() || matches!(hdr.mode, HdrThemeMode::Disabled) {
             return PopoverVisuals {
@@ -1272,10 +1266,11 @@ impl PopoverSurface {
 impl Widget for PopoverSurface {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             return Size::ZERO;
         }
-        let padding = state.theme.metrics.popover_padding;
+        let padding = state.theme.get().metrics.popover_padding;
         drop(state);
 
         let content_constraints = Constraints::new(
@@ -1302,13 +1297,14 @@ impl Widget for PopoverSurface {
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             drop(state);
             self.content
                 .arrange(ctx, Rect::from_origin_size(bounds.origin, Size::ZERO));
             return;
         }
-        let padding = state.theme.metrics.popover_padding;
+        let padding = state.theme.get().metrics.popover_padding;
         drop(state);
         let content_size = self.content.child().measured_size();
         self.content.arrange(
@@ -1324,21 +1320,18 @@ impl Widget for PopoverSurface {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             return;
         }
 
         let rect = ctx.bounds();
-        let metrics = state.theme.metrics;
+        let theme = state.theme.get();
+        let metrics = theme.metrics;
         let visuals = state.resolved_visuals_for_output(ctx.output_color_range());
         // Elevation shadow behind the popover surface, drawn before the fill.
         let surface_radius = metrics.corner_radius + 2.0;
-        paint_theme_shadow(
-            ctx,
-            rect,
-            [surface_radius; 4],
-            &state.theme.shadows.box_shadow.md,
-        );
+        paint_theme_shadow(ctx, rect, [surface_radius; 4], &theme.shadows.box_shadow.md);
         draw_control_frame(
             ctx,
             rect,
@@ -1415,8 +1408,9 @@ impl PopoverFocusSurface {
 }
 
 impl Widget for PopoverFocusSurface {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if state.is_presented() {
             state.frame_rect.size
         } else {
@@ -1426,6 +1420,7 @@ impl Widget for PopoverFocusSurface {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() || !state.focus_animation.is_presented() {
             return;
         }
@@ -1441,7 +1436,7 @@ impl Widget for PopoverFocusSurface {
             return;
         }
 
-        let metrics = state.theme.metrics;
+        let metrics = state.theme.get().metrics;
         draw_focus_ring(
             ctx,
             ctx.bounds(),
@@ -1500,11 +1495,9 @@ pub struct Popover {
     pub(super) focus_surface: SingleChild,
     pub(super) open: bool,
     pub(super) open_binding: Binding<bool>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
     pub(super) on_open_change: Option<Box<dyn FnMut(bool)>>,
     pub(super) on_open_change_with_ctx: Option<Box<dyn FnMut(&mut EventCtx, bool)>>,
     pub(super) alignment: PopoverAlignment,
-    pub(super) gap: f32,
     pub(super) arrival_timer: Option<TimerToken>,
     pub(super) state: Rc<RefCell<PopoverSurfaceState>>,
     /// Whether the popover or something in its surface holds focus.
@@ -1525,36 +1518,32 @@ impl Popover {
             focus_surface: SingleChild::new(PopoverFocusSurface::new(Rc::clone(&state))),
             open: false,
             open_binding: Binding::new(false),
-            theme_reader: None,
             on_open_change: None,
             on_open_change_with_ctx: None,
             alignment: PopoverAlignment::Start,
-            gap: DefaultTheme::default().metrics.popover_gap,
             arrival_timer: None,
             focus_within: false,
             state,
         }
     }
 
-    pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.apply_theme(theme);
-        self.theme_reader = None;
+    pub fn theme(self, theme: DefaultTheme) -> Self {
+        self.state.borrow_mut().theme.set(theme);
         self
     }
 
     /// Resolve the theme each time the popover lays out.
-    pub fn theme_when<F>(mut self, theme: F) -> Self
+    pub fn theme_when<F>(self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.apply_theme(theme());
-        self.theme_reader = Some(Box::new(theme));
+        self.state.borrow_mut().theme.set_reader(theme);
         self
     }
 
-    fn apply_theme(&mut self, theme: DefaultTheme) {
-        self.gap = theme.metrics.popover_gap;
-        self.state.borrow_mut().theme = theme;
+    /// The space between the trigger and the surface.
+    fn gap(&self) -> f32 {
+        self.state.borrow().theme.get().metrics.popover_gap
     }
 
     /// Whether the surface is open. The popover still opens and closes
@@ -1662,10 +1651,9 @@ impl Popover {
         // The arrival pulse is an HDR effect: skip it where the output cannot
         // show the popover's HDR styling.
         let output = sui_runtime::window_output_color_range(ctx.window_id());
-        state.arrival_active = !matches!(
-            state.theme.hdr.mode.limited_to(output),
-            HdrThemeMode::Disabled
-        ) && state.theme.hdr.effects.pulse.intensity > 0.0;
+        let theme = state.theme.get();
+        state.arrival_active = !matches!(theme.hdr.mode.limited_to(output), HdrThemeMode::Disabled)
+            && theme.hdr.effects.pulse.intensity > 0.0;
         if state.arrival_active {
             self.arrival_timer = Some(ctx.schedule_timer_after(state.arrival_duration()));
         }
@@ -1713,7 +1701,7 @@ impl Popover {
         let focus_surface_id = self.focus_surface.child().id();
         let mut state = self.state.borrow_mut();
         let was_presented = state.is_presented();
-        let motion = state.theme.motion;
+        let motion = state.theme.get().motion;
         let until = state.reveal.start(
             open as u8 as f32,
             ctx.current_time(),
@@ -1812,10 +1800,8 @@ impl Widget for Popover {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        if let Some(theme) = &self.theme_reader {
-            let theme = theme();
-            self.apply_theme(theme);
-        }
+        self.state.borrow().theme.follow(ctx);
+        let gap = self.gap();
         self.open_binding.observe(|open| {
             ctx.observe::<bool, _>(open);
         });
@@ -1842,7 +1828,7 @@ impl Widget for Popover {
                 .measure(ctx, Constraints::tight(surface_size));
             return constraints.clamp(Size::new(
                 surface_size.width,
-                trigger_size.height + self.gap + surface_size.height,
+                trigger_size.height + gap + surface_size.height,
             ));
         }
         // A popover's trigger belongs to its parent's layout, but its surface belongs to the
@@ -1851,7 +1837,7 @@ impl Widget for Popover {
         // narrow slot. Measure the overlay against the viewport instead and keep it out of the
         // parent's reported size.
         let viewport = ctx.dpi().viewport;
-        let viewport_margin = self.gap.max(4.0);
+        let viewport_margin = gap.max(4.0);
         let surface_max = Size::new(
             if viewport.width > 0.0 {
                 (viewport.width - viewport_margin * 2.0).max(0.0)
@@ -1884,6 +1870,8 @@ impl Widget for Popover {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.state.borrow().theme.follow(ctx);
+        let gap = self.gap();
         let trigger_size = self.trigger.child().measured_size();
         let aligned_x = |width: f32| match self.alignment {
             PopoverAlignment::Start => bounds.x(),
@@ -1903,14 +1891,14 @@ impl Widget for Popover {
             let surface_size = Size::new(measured.width.max(trigger_size.width), measured.height);
             Rect::new(
                 aligned_x(surface_size.width),
-                trigger_bounds.max_y() + self.gap,
+                trigger_bounds.max_y() + gap,
                 surface_size.width,
                 surface_size.height,
             )
         } else if presented {
             let surface_size = self.surface.child().measured_size();
             let viewport = Rect::from_origin_size(Point::ZERO, ctx.dpi().viewport);
-            let margin = self.gap.max(4.0);
+            let margin = gap.max(4.0);
             let width = surface_size.width.max(trigger_size.width);
             let alignment = match self.alignment {
                 PopoverAlignment::Start => OverlayAlignment::Start,
@@ -1924,7 +1912,7 @@ impl Widget for Popover {
                     OverlayPlacement::new(OverlaySide::Bottom, alignment),
                 )
                 .fallbacks([OverlayPlacement::new(OverlaySide::Top, alignment)])
-                .gap(self.gap)
+                .gap(gap)
                 .margin(margin),
             )
             .bounds
@@ -1985,7 +1973,7 @@ impl Widget for Popover {
         let focus_surface_id = self.focus_surface.child().id();
         let mut state = self.state.borrow_mut();
         let was_focus_presented = state.focus_animation.is_presented();
-        let spec = state.theme.motion.focus_spec();
+        let spec = state.theme.get().motion.focus_spec();
         let until = state
             .focus_animation
             .start(focused as u8 as f32, ctx.current_time(), spec);
@@ -2056,7 +2044,8 @@ impl ContextMenuPanel {
 
 #[derive(Debug, Clone)]
 pub(super) struct ContextMenuPresentationState {
-    pub(super) theme: DefaultTheme,
+    /// The menu's theme, which its surfaces paint with as well.
+    pub(super) theme: WidgetTheme,
     pub(super) panels: Vec<ContextMenuPanel>,
     pub(super) highlighted: Option<Vec<usize>>,
     pub(super) highlight_visual: Option<Vec<usize>>,
@@ -2076,7 +2065,7 @@ impl ContextMenuPresentationState {
     pub(super) fn new() -> Self {
         let theme = DefaultTheme::default();
         Self {
-            theme,
+            theme: WidgetTheme::default(),
             panels: Vec::new(),
             highlighted: None,
             highlight_visual: None,
@@ -2094,12 +2083,6 @@ impl ContextMenuPresentationState {
 
     pub(super) fn is_presented(&self) -> bool {
         self.reveal.is_presented()
-    }
-
-    pub(super) fn item_rect(&self, panel: usize, index: usize) -> Option<Rect> {
-        self.panels
-            .get(panel)?
-            .item_rect(&self.theme, self.row_height, index)
     }
 
     /// How far an inline surface at `bounds` has moved since the panels were
@@ -2121,7 +2104,7 @@ impl ContextMenuPresentationState {
             reveal,
             Vector::new(
                 0.0,
-                -self.theme.metrics.popover_reveal_offset
+                -self.theme.get().metrics.popover_reveal_offset
                     * sui_runtime::motion_policy().entrance_offset(reveal),
             ),
         )
@@ -2157,8 +2140,9 @@ impl ContextMenuSurface {
 }
 
 impl Widget for ContextMenuSurface {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if state.is_presented() {
             state.surface_rect.size
         } else {
@@ -2168,11 +2152,12 @@ impl Widget for ContextMenuSurface {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() {
             return;
         }
 
-        let theme = state.theme;
+        let theme = state.theme.get();
         let metrics = theme.metrics;
         let palette = theme.palette;
         let interaction = theme.interaction;
@@ -2181,7 +2166,7 @@ impl Widget for ContextMenuSurface {
         let submenu_width = menu_submenu_indicator_width(&theme);
         let offset = state.paint_offset(ctx.bounds());
 
-        for (panel_index, panel) in state.panels.iter().enumerate() {
+        for panel in &state.panels {
             let menu = panel.frame_rect.translate(offset);
             paint_theme_shadow(ctx, menu, [surface_radius; 4], &theme.shadows.box_shadow.lg);
             draw_control_frame(
@@ -2195,7 +2180,7 @@ impl Widget for ContextMenuSurface {
             );
 
             for (index, item) in panel.items.iter().enumerate() {
-                let Some(row) = state.item_rect(panel_index, index) else {
+                let Some(row) = panel.item_rect(&theme, state.row_height, index) else {
                     continue;
                 };
                 let row = row.translate(offset);
@@ -2334,8 +2319,9 @@ impl ContextMenuFocusSurface {
 }
 
 impl Widget for ContextMenuFocusSurface {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if state.is_presented() {
             state.surface_rect.size
         } else {
@@ -2345,6 +2331,7 @@ impl Widget for ContextMenuFocusSurface {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let state = self.state.borrow();
+        state.theme.follow(ctx);
         if !state.is_presented() || !state.focus_animation.is_presented() {
             return;
         }
@@ -2354,8 +2341,9 @@ impl Widget for ContextMenuFocusSurface {
             return;
         }
 
-        let metrics = state.theme.metrics;
-        let palette = state.theme.palette;
+        let theme = state.theme.get();
+        let metrics = theme.metrics;
+        let palette = theme.palette;
         let offset = state.paint_offset(ctx.bounds());
         let color = palette
             .focus_ring
@@ -2509,8 +2497,7 @@ impl ContextMenuHandle {
 }
 
 pub struct ContextMenu {
-    pub(super) theme: Box<DefaultTheme>,
-    pub(super) theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    pub(super) theme: WidgetTheme,
     pub(super) name: String,
     pub(super) trigger: SingleChild,
     pub(super) items: Vec<MenuItem>,
@@ -2550,8 +2537,7 @@ impl ContextMenu {
     {
         let surface_state = Rc::new(RefCell::new(ContextMenuPresentationState::new()));
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             trigger: SingleChild::new(trigger),
             items: Vec::new(),
@@ -2585,8 +2571,7 @@ impl ContextMenu {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2594,7 +2579,7 @@ impl ContextMenu {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2774,10 +2759,7 @@ impl ContextMenu {
     }
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     pub(super) fn trigger_rect(&self) -> Rect {
@@ -2833,10 +2815,9 @@ impl ContextMenu {
     }
 
     pub(super) fn sync_surface_state(&self, bounds: Rect) {
-        let theme = self.resolved_theme();
         let translation = bounds.origin.to_vector();
         let mut state = self.surface_state.borrow_mut();
-        state.theme = theme;
+        state.theme = self.theme.clone();
         state.panels = self
             .panels
             .iter()
@@ -3102,7 +3083,7 @@ impl ContextMenu {
         let focus_surface_id = self.focus_surface.child().id();
         let theme = self.resolved_theme();
         let mut state = self.surface_state.borrow_mut();
-        state.theme = theme;
+        state.theme = self.theme.clone();
         state.panels.clear();
         state.highlighted = self.highlighted.clone();
         state.highlight_visual = self.highlight_visual.clone();
@@ -3392,6 +3373,7 @@ impl Widget for ContextMenu {
     }
 
     fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if self.inline {
             return self.measure(ctx, constraints);
         }
@@ -3399,6 +3381,7 @@ impl Widget for ContextMenu {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if let Some(handle) = &self.handle {
             handle.menu.set(Some(ctx.widget_id()));
         }
@@ -3488,6 +3471,7 @@ impl Widget for ContextMenu {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.trigger.arrange(
             ctx,
             Rect::from_origin_size(bounds.origin, self.trigger.child().measured_size()),
@@ -3599,6 +3583,7 @@ impl Widget for ContextMenu {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let mut node =
             SemanticsNode::new(ctx.widget_id(), SemanticsRole::ContextMenu, ctx.bounds());
         node.name = Some(self.name.clone());
@@ -3672,7 +3657,7 @@ impl Widget for ContextMenu {
         {
             let mut state = self.surface_state.borrow_mut();
             let was_focus_presented = state.focus_animation.is_presented();
-            let spec = state.theme.motion.focus_spec();
+            let spec = state.theme.get().motion.focus_spec();
             let until = state
                 .focus_animation
                 .start(focused as u8 as f32, ctx.current_time(), spec);
@@ -3701,5 +3686,81 @@ impl Widget for ContextMenu {
             self.surface.visit_children_mut(visitor);
             self.focus_surface.visit_children_mut(visitor);
         }
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_core::Size;
+
+    use super::{ContextMenu, Menu, Popover, Tooltip};
+    use crate::composites::toolbars::MenuItem;
+    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+
+    /// A trigger or content that paints nothing, as widgets the caller
+    /// supplies keep their own theme.
+    fn blank(width: f32, height: f32) -> SizedBox {
+        SizedBox::new().size(Size::new(width, height))
+    }
+
+    fn items() -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Cut").shortcut("Ctrl+X"),
+            MenuItem::new("Copy").shortcut("Ctrl+C"),
+            MenuItem::new("Paste").enabled(false),
+            MenuItem::new("Arrange")
+                .separator_before(true)
+                .submenu([MenuItem::new("Bring forward"), MenuItem::new("Send back")]),
+            MenuItem::new("Delete").destructive(true),
+        ]
+    }
+
+    #[test]
+    fn menus_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || Menu::new("Edit").items(items()).highlighted(1),
+            Menu::theme,
+        );
+        assert_follows_theme_scope(
+            || Menu::new("Edit").items(items()).enabled(false),
+            Menu::theme,
+        );
+    }
+
+    #[test]
+    fn tooltips_take_the_theme_of_their_scope() {
+        // Shown in flow, so the bubble paints without a hover.
+        assert_follows_theme_scope(
+            || Tooltip::new("Saves the document", blank(80.0, 24.0)).show_inline(),
+            Tooltip::theme,
+        );
+    }
+
+    #[test]
+    fn popovers_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || Popover::new("Options", blank(80.0, 24.0), blank(160.0, 90.0)).show_inline(),
+            Popover::theme,
+        );
+        // Open over the window, as a click on the trigger opens it.
+        assert_follows_theme_scope(
+            || Popover::new("Options", blank(80.0, 24.0), blank(160.0, 90.0)).open(true),
+            Popover::theme,
+        );
+    }
+
+    #[test]
+    fn context_menus_take_the_theme_of_their_scope() {
+        // Shown in flow with a submenu open, so both panels paint without a
+        // click.
+        assert_follows_theme_scope(
+            || {
+                ContextMenu::new("Actions", blank(120.0, 32.0))
+                    .items(items())
+                    .show_inline()
+                    .highlighted_path([3, 0])
+            },
+            ContextMenu::theme,
+        );
     }
 }
