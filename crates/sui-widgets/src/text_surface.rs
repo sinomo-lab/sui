@@ -20,7 +20,7 @@ use sui_text::{
 
 use crate::frame::{draw_control_shape, draw_focus_ring, physical_pixels};
 use crate::{
-    DefaultTheme, ThemeColorScheme,
+    DefaultTheme, ThemeColorScheme, WidgetTheme,
     editable_text::{EditableTextController, EditableTextLineMode, paste_command},
     editor::{
         EditorCommand, EditorCommandResult, EditorDocument, EditorTextEdit,
@@ -156,8 +156,7 @@ enum LineSource<'a> {
 }
 
 pub struct TextSurface {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     placeholder: String,
     read_only: bool,
@@ -204,8 +203,7 @@ pub struct TextSurface {
 impl TextSurface {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             placeholder: String::new(),
             read_only: false,
@@ -246,8 +244,7 @@ impl TextSurface {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -255,7 +252,7 @@ impl TextSurface {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -451,10 +448,7 @@ impl TextSurface {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     /// Publish where editing stands to the status signal, if any.
@@ -2161,6 +2155,7 @@ impl Widget for TextSurface {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let mut size = self.measure_surface(ctx, constraints);
         // Revealing the caret can scroll to lines not shaped yet, and shaping
         // wrapped lines can move the caret again; a few rounds settle it.
@@ -2180,6 +2175,7 @@ impl Widget for TextSurface {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let metrics = theme.metrics;
@@ -3866,4 +3862,31 @@ fn split_lines_with_offsets(text: &str) -> (Vec<String>, Vec<usize>, Vec<usize>)
     }
 
     (lines, offsets, lengths)
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::*;
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+
+    #[test]
+    fn text_surfaces_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || {
+                TextSurface::new("Editor").value(
+                    "Several words
+on two lines",
+                )
+            },
+            TextSurface::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                TextSurface::new("Editor")
+                    .value("Read only")
+                    .read_only(true)
+            },
+            TextSurface::theme,
+        );
+    }
 }

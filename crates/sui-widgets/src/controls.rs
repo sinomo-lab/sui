@@ -266,8 +266,7 @@ pub const BUILTIN_ICON_GLYPHS: &[IconGlyph] = &[
 
 #[doc(alias = "Divider")]
 pub struct Separator {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     axis: Axis,
     name: Option<String>,
     inset: f32,
@@ -278,8 +277,7 @@ pub struct Separator {
 impl Separator {
     pub fn new(axis: Axis) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             axis,
             name: None,
             inset: 0.0,
@@ -297,8 +295,7 @@ impl Separator {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -306,7 +303,7 @@ impl Separator {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -337,15 +334,13 @@ impl Separator {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 }
 
 impl Widget for Separator {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let thickness = self.resolved_thickness();
         let length = self.length.unwrap_or(64.0);
         let size = match self.axis {
@@ -368,6 +363,7 @@ impl Widget for Separator {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let thickness = physical_pixels(ctx, self.resolved_thickness());
         let line = match self.axis {
@@ -398,8 +394,7 @@ impl Widget for Separator {
 }
 
 pub struct Icon {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     glyph: IconGlyph,
     size: Option<f32>,
     color: Option<Color>,
@@ -410,8 +405,7 @@ pub struct Icon {
 impl Icon {
     pub fn new(glyph: IconGlyph) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             glyph,
             size: None,
             color: None,
@@ -421,18 +415,16 @@ impl Icon {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
-    /// Resolve the theme each time the icon lays out.
+    /// Resolve the theme each time the icon lays out or paints.
     pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme = Box::new(theme());
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -467,24 +459,24 @@ impl Icon {
             .as_ref()
             .map(|reader| reader())
             .or(self.color)
-            .unwrap_or(self.theme.palette.text)
+            .unwrap_or_else(|| self.theme.get().palette.text)
     }
 
     fn resolved_size(&self) -> f32 {
-        self.size.unwrap_or(self.theme.metrics.icon_size)
+        self.size
+            .unwrap_or_else(|| self.theme.get().metrics.icon_size)
     }
 }
 
 impl Widget for Icon {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        if let Some(theme) = &self.theme_reader {
-            *self.theme = theme();
-        }
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let side = self.resolved_size();
         constraints.clamp(Size::new(side, side))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         draw_icon_glyph(
             ctx,
             self.glyph,
@@ -1132,8 +1124,7 @@ enum ButtonIcon {
 }
 
 pub struct IconButton {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     icon: ButtonIcon,
     label: String,
     semantic_description: Option<String>,
@@ -1164,8 +1155,7 @@ impl IconButton {
 
     fn with_icon(icon: ButtonIcon, label: String) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             icon,
             label,
             semantic_description: None,
@@ -1215,8 +1205,7 @@ impl IconButton {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1239,7 +1228,7 @@ impl IconButton {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1324,10 +1313,7 @@ impl IconButton {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_size(&self) -> f32 {
@@ -1386,10 +1372,7 @@ impl Widget for IconButton {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let enabled = self.is_enabled();
         let theme = &self.theme;
-        let reader = &self.theme_reader;
-        let activate = self.interaction.event(ctx, event, enabled, || {
-            reader.as_ref().map(|read| read()).unwrap_or(**theme)
-        });
+        let activate = self.interaction.event(ctx, event, enabled, || theme.get());
         if activate {
             self.activate(ctx);
             ctx.request_paint();
@@ -1398,12 +1381,14 @@ impl Widget for IconButton {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let side = self.resolved_size();
         constraints.clamp(Size::new(side, side))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.observe_enabled(|source| ctx.observe(source));
         let theme = self.resolved_theme();
         let style = IconButtonPaint::new()
@@ -2175,8 +2160,7 @@ impl Widget for Button {
 }
 
 pub struct Checkbox {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     label: String,
     label_reader: Option<Box<dyn Fn() -> String>>,
     enabled: Binding<bool>,
@@ -2301,8 +2285,7 @@ fn paint_checkbox_indicator_visual(
 impl Checkbox {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             enabled: Binding::new(true),
@@ -2457,8 +2440,7 @@ impl Checkbox {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2466,7 +2448,7 @@ impl Checkbox {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2567,10 +2549,7 @@ impl Checkbox {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn hover_value(&self, clock: &impl FrameClock) -> f32 {
@@ -2726,6 +2705,7 @@ impl Widget for Checkbox {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_label_reader();
         let theme = self.resolved_theme();
         let text_style = self.resolved_text_style();
@@ -2748,6 +2728,7 @@ impl Widget for Checkbox {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.observe_checked(|source| ctx.observe(source));
         self.enabled.observe(|source| {
             ctx.observe(source);
@@ -2855,8 +2836,7 @@ impl Widget for Checkbox {
 }
 
 pub struct Switch {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     label: String,
     label_reader: Option<Box<dyn Fn() -> String>>,
     enabled: Binding<bool>,
@@ -2895,8 +2875,7 @@ struct SwitchVisuals {
 impl Switch {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             enabled: Binding::new(true),
@@ -3055,8 +3034,7 @@ impl Switch {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -3064,7 +3042,7 @@ impl Switch {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -3125,10 +3103,7 @@ impl Switch {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn toggle(&mut self, ctx: &mut EventCtx) {
@@ -3401,6 +3376,7 @@ impl Widget for Switch {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_label_reader();
         let theme = self.resolved_theme();
         let text_style = self.resolved_text_style();
@@ -3425,6 +3401,7 @@ impl Widget for Switch {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.observe_checked(|source| ctx.observe(source));
         self.enabled.observe(|source| {
             ctx.observe(source);
@@ -3589,8 +3566,7 @@ impl Widget for Switch {
 }
 
 pub struct RadioButton {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     label: String,
     label_reader: Option<Box<dyn Fn() -> String>>,
     semantic_name: Option<String>,
@@ -3618,8 +3594,7 @@ pub struct RadioButton {
 impl RadioButton {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             label: label.into(),
             label_reader: None,
             semantic_name: None,
@@ -3779,8 +3754,7 @@ impl RadioButton {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -3788,7 +3762,7 @@ impl RadioButton {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -3859,10 +3833,7 @@ impl RadioButton {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn activate(&mut self, ctx: &mut EventCtx) {
@@ -4035,6 +4006,7 @@ impl Widget for RadioButton {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_label_reader();
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
@@ -4058,6 +4030,7 @@ impl Widget for RadioButton {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.observe_checked(|source| ctx.observe(source));
         self.enabled.observe(|source| {
             ctx.observe(source);
@@ -4172,8 +4145,7 @@ impl Widget for RadioButton {
 }
 
 pub struct RadioGroup {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     options: Vec<String>,
@@ -4197,8 +4169,7 @@ pub struct RadioGroup {
 impl RadioGroup {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             options: Vec::new(),
@@ -4221,8 +4192,7 @@ impl RadioGroup {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -4230,7 +4200,7 @@ impl RadioGroup {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -4378,10 +4348,7 @@ impl RadioGroup {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn set_hovered(&mut self, hovered: Option<usize>, ctx: &mut EventCtx) {
@@ -4569,6 +4536,7 @@ impl Widget for RadioGroup {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let text_style = theme.body_text_style();
         let padding = theme.metrics.checkbox_padding;
@@ -4594,6 +4562,7 @@ impl Widget for RadioGroup {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -4704,8 +4673,7 @@ impl Widget for RadioGroup {
 }
 
 pub struct Slider {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     enabled: Binding<bool>,
     min: f64,
@@ -4726,8 +4694,7 @@ pub struct Slider {
 impl Slider {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             enabled: Binding::new(true),
             min: 0.0,
@@ -4747,8 +4714,7 @@ impl Slider {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -4756,7 +4722,7 @@ impl Slider {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -4885,10 +4851,7 @@ impl Slider {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn track_rect(&self, bounds: Rect) -> Rect {
@@ -5104,7 +5067,8 @@ impl Widget for Slider {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_external_value();
         let theme = self.resolved_theme();
 
@@ -5115,6 +5079,7 @@ impl Widget for Slider {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -5213,8 +5178,7 @@ enum NumberInputStepperPart {
 
 #[doc(alias = "SpinBox")]
 pub struct NumberInput {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     enabled: Binding<bool>,
     value: f64,
@@ -5241,8 +5205,7 @@ impl NumberInput {
     pub fn new(name: impl Into<String>) -> Self {
         let value = 0.0;
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             enabled: Binding::new(true),
             value,
@@ -5267,8 +5230,7 @@ impl NumberInput {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -5276,7 +5238,7 @@ impl NumberInput {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -5386,10 +5348,7 @@ impl NumberInput {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn text_style(&self) -> TextStyle {
@@ -5680,6 +5639,7 @@ impl Widget for NumberInput {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_external_value();
         let buffer = self.display_buffer();
         let text_style = self.text_style();
@@ -5700,6 +5660,7 @@ impl Widget for NumberInput {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -5897,8 +5858,7 @@ impl Widget for NumberInput {
 
 #[doc(alias = "MultilineTextInput")]
 pub struct TextArea {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     enabled: Binding<bool>,
     editor: EditableTextController,
@@ -5928,8 +5888,7 @@ pub struct TextArea {
 impl TextArea {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             enabled: Binding::new(true),
             editor: EditableTextController::new(),
@@ -5958,8 +5917,7 @@ impl TextArea {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -5967,7 +5925,7 @@ impl TextArea {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -6210,10 +6168,7 @@ impl TextArea {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn apply_editor_result(&mut self, ctx: &mut EventCtx, result: EditorCommandResult) {
@@ -6525,6 +6480,7 @@ impl Widget for TextArea {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.editor.observe_value(ctx);
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
@@ -6605,13 +6561,15 @@ impl Widget for TextArea {
         ))
     }
 
-    fn first_baseline(&self, _ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+    fn first_baseline(&self, ctx: &MeasureCtx, _size: Size) -> Option<f32> {
+        self.theme.follow(ctx);
         // The text starts at the top of the content area.
         let first = self.display_layout.as_ref()?.layout().lines().first()?;
         Some(self.resolved_padding().top + first.baseline)
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -7005,8 +6963,7 @@ impl Widget for SelectMenuSurface {
 
 #[doc(alias = "ComboBox")]
 pub struct Select {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     enabled: Binding<bool>,
     options: Vec<String>,
@@ -7035,8 +6992,7 @@ impl Select {
     pub fn new(name: impl Into<String>) -> Self {
         let menu_state = Rc::new(RefCell::new(SelectMenuPresentationState::new()));
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             enabled: Binding::new(true),
             options: Vec::new(),
@@ -7063,8 +7019,7 @@ impl Select {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -7072,7 +7027,7 @@ impl Select {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -7276,10 +7231,7 @@ impl Select {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn header_height(&self) -> f32 {
@@ -7738,6 +7690,7 @@ impl Widget for Select {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.open_binding.observe(|open| {
             ctx.observe::<bool, _>(open);
         });
@@ -7783,6 +7736,7 @@ impl Widget for Select {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.sync_menu_state(bounds, ctx.dpi().viewport);
         let state = self.menu_state.borrow();
         let surface_bounds = if state.is_presented() {
@@ -7795,6 +7749,7 @@ impl Widget for Select {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -7944,8 +7899,7 @@ const PASSWORD_MASK: &str = "•";
 /// A single-line text field. Text wider than the field scrolls sideways
 /// inside it, keeping the caret in view while the field has focus.
 pub struct TextInput {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     enabled: Binding<bool>,
     editor: EditableTextController,
@@ -7982,8 +7936,7 @@ pub struct TextInput {
 impl TextInput {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             enabled: Binding::new(true),
             editor: EditableTextController::new(),
@@ -8021,8 +7974,7 @@ impl TextInput {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -8030,7 +7982,7 @@ impl TextInput {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -8519,10 +8471,7 @@ impl TextInput {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn single_line_layout_rect(
@@ -8732,6 +8681,7 @@ impl Widget for TextInput {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.editor.observe_value(ctx);
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
@@ -8806,6 +8756,7 @@ impl Widget for TextInput {
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
+        self.theme.follow(ctx);
         // The text, or the placeholder, centered in the content area as
         // paint centers it.
         let measurement = self
@@ -8818,6 +8769,7 @@ impl Widget for TextInput {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         // Measuring reshaped the text, or the field changed size: keep the
         // caret of an edit or a focused field in view, and any text filling
         // the field.
@@ -8829,6 +8781,7 @@ impl Widget for TextInput {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -9925,3 +9878,105 @@ fn request_selection_change(ctx: &mut EventCtx, change: SelectionChange) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use sui_layout::Axis;
+
+    use super::*;
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+
+    #[test]
+    fn separators_and_icons_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(Separator::horizontal, Separator::theme);
+        assert_follows_theme_scope(|| Separator::new(Axis::Vertical), Separator::theme);
+        assert_follows_theme_scope(|| Icon::new(IconGlyph::Search), Icon::theme);
+        assert_follows_theme_scope(
+            || IconButton::new(IconGlyph::Search, "Search"),
+            IconButton::theme,
+        );
+        assert_follows_theme_scope(
+            || IconButton::new(IconGlyph::Close, "Close").selected(true),
+            IconButton::theme,
+        );
+    }
+
+    #[test]
+    fn choice_controls_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| Checkbox::new("Visible"), Checkbox::theme);
+        assert_follows_theme_scope(
+            || Checkbox::new("Visible").checked(true).framed(),
+            Checkbox::theme,
+        );
+        assert_follows_theme_scope(|| Checkbox::new("Visible").enabled(false), Checkbox::theme);
+        assert_follows_theme_scope(|| Switch::new("Enabled"), Switch::theme);
+        assert_follows_theme_scope(|| Switch::new("Enabled").checked(true), Switch::theme);
+        assert_follows_theme_scope(|| Switch::new("Enabled").enabled(false), Switch::theme);
+        assert_follows_theme_scope(|| RadioButton::new("Small"), RadioButton::theme);
+        assert_follows_theme_scope(
+            || RadioButton::new("Small").checked(true),
+            RadioButton::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                RadioGroup::new("Size")
+                    .options(["Small", "Medium", "Large"])
+                    .selected(1)
+            },
+            RadioGroup::theme,
+        );
+    }
+
+    #[test]
+    fn value_controls_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| Slider::new("Opacity").value(0.4), Slider::theme);
+        assert_follows_theme_scope(
+            || Slider::new("Opacity").value(0.4).enabled(false),
+            Slider::theme,
+        );
+        assert_follows_theme_scope(|| NumberInput::new("Count").value(12.0), NumberInput::theme);
+        assert_follows_theme_scope(
+            || {
+                Select::new("Size")
+                    .options(["Small", "Medium", "Large"])
+                    .selected(0)
+            },
+            Select::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Select::new("Size")
+                    .options(["Small", "Medium", "Large"])
+                    .selected(0)
+                    .show_inline()
+            },
+            Select::theme,
+        );
+    }
+
+    #[test]
+    fn text_fields_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(|| TextInput::new("Name").value("Ada"), TextInput::theme);
+        assert_follows_theme_scope(
+            || TextInput::new("Name").placeholder("Your name"),
+            TextInput::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                TextArea::new("Notes").value(
+                    "Several words
+on two lines",
+                )
+            },
+            TextArea::theme,
+        );
+        assert_follows_theme_scope(
+            || PasswordInput::new("Password").value("secret"),
+            PasswordInput::theme,
+        );
+        assert_follows_theme_scope(
+            || DateTimeInput::new("When").value("2024-01-02 03:04"),
+            DateTimeInput::theme,
+        );
+    }
+}

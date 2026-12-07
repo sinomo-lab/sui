@@ -32,7 +32,7 @@ use super::{
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
 use crate::frame::{draw_control_shape, snap_to_pixels, snap_width_to_pixels, stroke_border};
-use crate::{DefaultTheme, TextCommand};
+use crate::{DefaultTheme, TextCommand, WidgetTheme};
 
 const TEXT_INSET: f32 = 2.0;
 const QUOTE_INSET: f32 = 14.0;
@@ -420,8 +420,9 @@ pub struct RichDocumentView {
     model: RichDocumentModel,
     state: RichDocumentViewState,
     registry: RichDocumentRendererRegistry,
-    theme: DefaultTheme,
-    theme_reader: Option<Rc<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
+    /// The theme the blocks were built with.
+    block_theme: DefaultTheme,
     /// What makes the document's style from its theme, and the style made.
     style_source: Option<StyleSource>,
     style: Rc<RichDocumentStyle>,
@@ -448,8 +449,8 @@ impl RichDocumentView {
             model,
             state: RichDocumentViewState::new(),
             registry: RichDocumentRendererRegistry::new(),
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
+            block_theme: DefaultTheme::default(),
             style_source: None,
             style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
             highlighter: Rc::new(BasicSyntaxHighlighter),
@@ -479,8 +480,7 @@ impl RichDocumentView {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -488,7 +488,7 @@ impl RichDocumentView {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Rc::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -596,17 +596,14 @@ impl RichDocumentView {
     }
 
     fn sync_blocks(&mut self) {
-        let theme = self
-            .theme_reader
-            .as_ref()
-            .map_or(self.theme, |reader| reader());
+        let theme = self.theme.get();
         let style = match &self.style_source {
             Some(source) => source(theme),
             None => RichDocumentStyle::article(theme),
         };
-        if theme != self.theme || style != *self.style {
+        if theme != self.block_theme || style != *self.style {
             // Blocks are built for one theme and style: start them over.
-            self.theme = theme;
+            self.block_theme = theme;
             self.style = Rc::new(style);
             self.blocks.clear();
             self.measured_heights.clear();
@@ -642,7 +639,7 @@ impl RichDocumentView {
             let context = RichDocumentRenderContext {
                 block: signal.clone(),
                 state: self.state.clone(),
-                theme: self.theme,
+                theme: self.block_theme,
                 style: (*self.style).clone(),
             };
             let pod = self.registry.renderer(&key).map_or_else(
@@ -651,7 +648,7 @@ impl RichDocumentView {
                         signal.clone(),
                         self.state.clone(),
                         Rc::clone(&text),
-                        self.theme,
+                        self.block_theme,
                         Rc::clone(&self.style),
                         Rc::clone(&self.highlighter),
                         self.on_link.clone(),
@@ -1064,6 +1061,7 @@ impl Widget for RichDocumentView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let _ = ctx.observe(self.model.structure_observable());
         self.sync_blocks();
         let child_constraints =
@@ -4516,5 +4514,39 @@ mod tests {
         model.append_markdown(" tail");
         runtime.render(window_id).unwrap();
         assert_eq!(measures.get(), initial_measures);
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::*;
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+
+    const DOCUMENT: &str = "# Title
+
+Some *text* with a [link](https://example.com).
+
+```rust
+fn main() {}
+```
+
+> A quote
+";
+
+    #[test]
+    fn rich_documents_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || RichDocumentView::new(RichDocumentModel::from_markdown(DOCUMENT)),
+            RichDocumentView::theme,
+        );
+        // A style made from the theme is made from the theme the view
+        // inherits.
+        assert_follows_theme_scope(
+            || {
+                RichDocumentView::new(RichDocumentModel::from_markdown(DOCUMENT))
+                    .style(RichDocumentStyle::compact)
+            },
+            RichDocumentView::theme,
+        );
     }
 }
