@@ -515,3 +515,65 @@ def test_rich_document_style_rejects_invalid_values():
         sui.RichDocumentStyle(code=sui.RichTextStyle(font_size=0))
     with pytest.raises(TypeError):
         sui.RichTextStyle(16)
+
+
+def button_height(running, name):
+    return running.render().get_one(role="button", name=name).bounds.height
+
+
+def test_theme_scope_themes_the_widgets_under_it():
+    theme = sui.Theme("light", control_size="large")
+    running = start(
+        sui.column(
+            [
+                sui.theme_scope(sui.button("Scoped"), theme),
+                sui.button("Plain"),
+            ]
+        )
+    )
+    plain = button_height(running, "Plain")
+    assert button_height(running, "Scoped") > plain
+
+    # The widgets under the scope follow its theme; the others do not.
+    theme.set_control_size("small")
+    running.drain()
+    assert button_height(running, "Scoped") < plain
+    assert button_height(running, "Plain") == plain
+
+
+def test_nearest_theme_scope_wins_over_the_app_theme_and_outer_scopes():
+    app_theme = sui.Theme("light", control_size="large")
+    app = sui.App(theme=app_theme)
+    root = sui.column(
+        [
+            sui.button("App"),
+            sui.theme_scope(
+                sui.column(
+                    [
+                        sui.button("Outer"),
+                        sui.theme_scope(sui.button("Inner"), app_theme),
+                    ]
+                ),
+                sui.Theme("light", control_size="small"),
+            ),
+        ]
+    )
+    app.window(sui.Window("Scopes", size=sui.Size(640, 480)).root(root))
+    running = app.start()
+
+    large = button_height(running, "App")
+    assert button_height(running, "Outer") < large
+    # A scope given the app's theme follows the app inside another scope.
+    assert button_height(running, "Inner") == large
+
+    app_theme.set_control_size("medium")
+    running.drain()
+    medium = button_height(running, "App")
+    assert medium < large
+    assert button_height(running, "Inner") == medium
+    assert button_height(running, "Outer") < medium
+
+
+def test_theme_scope_takes_a_theme():
+    with pytest.raises(TypeError):
+        sui.theme_scope(sui.button("Save"), "dark")

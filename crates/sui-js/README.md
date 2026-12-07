@@ -303,6 +303,33 @@ primary actions, checked controls, links, focus rings, thin indicators,
 selection borders, and glows; surfaces, selection fills, fields, menus, and
 scroll chrome remain neutral.
 
+`themeScope(child, theme)` gives `child`, and every widget under it, a theme
+in place of the app's: a dark sidebar in a light app, or a panel of compact
+controls. Scopes nest, and a widget takes the theme of the nearest one:
+
+```javascript
+const sidebarTheme = sui.Theme.dark();
+const sidebar = sui.column([sui.button("Inbox"), sui.button("Sent")]);
+const root = sui.row([
+  sui.themeScope(sidebar, sidebarTheme),
+  sui.label("No message selected"),
+]);
+const app = new sui.App().setTheme(sui.Theme.light());
+app.window(new sui.Window("Mail").root(root));
+const running = app.start();
+
+sidebarTheme.setPreset("high-contrast");
+running.drain();
+```
+
+A scope follows its `Theme` handle as an app follows its own. A handle that
+is never changed is a fixed theme. A scope given the app's handle follows the
+app, which returns part of the interface inside another scope to the app's
+theme. Widgets take no theme of their own; to theme one widget, put a scope
+around it. A change to a scope's theme is posted to the UI queue like a
+change to the app's, and lays out and paints the whole window again, not only
+the widgets under the scope.
+
 When running directly from this checkout, import `./index.js` from
 `crates/sui-js` (or `./crates/sui-js/index.js` from the workspace root)
 instead of `sinomo-ui`.

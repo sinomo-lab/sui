@@ -378,6 +378,12 @@ impl BindingWidget {
             | BindingWidgetKind::Tooltip { child, .. } => {
                 child.bind_ui_handle(handle);
             }
+            BindingWidgetKind::ThemeScope { child, theme } => {
+                // A change to the scope's theme is then posted to the UI
+                // queue, which lays out and paints the window again.
+                theme.bind_ui_handle(handle.clone());
+                child.bind_ui_handle(handle);
+            }
             BindingWidgetKind::Presence { child, shown, .. } => {
                 shown.bind_ui_handle(handle);
                 child.bind_ui_handle(handle);

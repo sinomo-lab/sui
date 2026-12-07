@@ -108,7 +108,7 @@ rust-widget Tabs bound Tabs
 rust-widget TextArea bound TextArea
 rust-widget TextInput bound TextInput
 rust-widget TextSurface equivalent TextArea
-rust-widget ThemeScope rust-only
+rust-widget ThemeScope bound ThemeScope
 rust-widget ToolPalette bound ToolPalette
 rust-widget Toolbar bound Toolbar
 rust-widget Tooltip bound Tooltip
@@ -1215,6 +1215,15 @@ widget Background
   js function js_background
   api function Background(child: Widget, color: Color): Widget;
   docs Background
+end
+
+widget ThemeScope
+  core_kind ThemeScope
+  core_constructor theme_scope
+  python function py_theme_scope
+  js function js_theme_scope
+  api function ThemeScope(child: Widget, theme: Theme): Widget;
+  docs ThemeScope
 end
 
 widget SizedBox

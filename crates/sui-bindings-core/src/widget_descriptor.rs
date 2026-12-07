@@ -223,12 +223,22 @@ pub struct BindingWidget {
 #[derive(Clone)]
 pub(crate) struct BindingBuildContext {
     pub(crate) errors: ForeignErrorSink,
+    /// The theme the widgets being built read: that of the nearest
+    /// [`BindingWidgetKind::ThemeScope`] above them, or else the app's.
     pub(crate) theme: Option<BindingTheme>,
 }
 
 impl BindingBuildContext {
     pub(crate) fn new(errors: ForeignErrorSink, theme: Option<BindingTheme>) -> Self {
         Self { errors, theme }
+    }
+
+    /// The context for the widgets under a theme scope.
+    pub(crate) fn with_theme(&self, theme: BindingTheme) -> Self {
+        Self {
+            errors: self.errors.clone(),
+            theme: Some(theme),
+        }
     }
 }
 
@@ -647,6 +657,10 @@ impl fmt::Debug for BindingWidget {
                 .finish(),
             BindingWidgetKind::Background { child, .. } => f
                 .debug_struct("BindingWidget::Background")
+                .field("child", child)
+                .finish(),
+            BindingWidgetKind::ThemeScope { child, .. } => f
+                .debug_struct("BindingWidget::ThemeScope")
                 .field("child", child)
                 .finish(),
             BindingWidgetKind::SizedBox {
@@ -1400,6 +1414,10 @@ pub(crate) enum BindingWidgetKind {
     Background {
         child: BindingWidget,
         color: Color,
+    },
+    ThemeScope {
+        child: BindingWidget,
+        theme: BindingTheme,
     },
     SizedBox {
         child: Option<BindingWidget>,

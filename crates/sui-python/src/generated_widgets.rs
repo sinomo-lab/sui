@@ -4616,6 +4616,14 @@ pub fn py_background(child: PyRef<'_, PyWidget>, color: PyColor) -> PyResult<PyW
     )))
 }
 
+#[pyfunction(name = "theme_scope")]
+pub fn py_theme_scope(child: PyRef<'_, PyWidget>, theme: PyTheme) -> PyResult<PyWidget> {
+    Ok(PyWidget::from_binding(BindingWidget::theme_scope(
+        child.binding_widget()?,
+        theme.inner,
+    )))
+}
+
 #[pyfunction(name = "sized_box")]
 #[pyo3(signature = (child=None, width=None, height=None))]
 pub fn py_sized_box(
@@ -5189,6 +5197,7 @@ pub fn register_generated_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_padding, m)?)?;
     m.add_function(wrap_pyfunction!(py_align, m)?)?;
     m.add_function(wrap_pyfunction!(py_background, m)?)?;
+    m.add_function(wrap_pyfunction!(py_theme_scope, m)?)?;
     m.add_function(wrap_pyfunction!(py_sized_box, m)?)?;
     m.add_function(wrap_pyfunction!(py_stack, m)?)?;
     m.add_function(wrap_pyfunction!(py_semantic_region, m)?)?;

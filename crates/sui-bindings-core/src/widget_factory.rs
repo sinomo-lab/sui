@@ -26,6 +26,7 @@ use crate::layout::{
 use crate::scrolling::BindingFocusController;
 use crate::scrolling::BindingScrollController;
 use crate::state::BindingState;
+use crate::theme::BindingTheme;
 use crate::values::BindingListItem;
 use crate::values::{
     BindingBool, BindingColorPaletteSwatch, BindingLayerListItem, BindingMenuItem, BindingNumber,
@@ -1668,6 +1669,17 @@ impl BindingWidget {
 
     pub fn background(child: BindingWidget, color: Color) -> Self {
         Self::from_kind(BindingWidgetKind::Background { child, color })
+    }
+
+    /// Gives `child`, and every widget under it, `theme` in place of the
+    /// app's theme. The nearest scope wins, so a scope inside another gives
+    /// its part of the interface a theme of its own.
+    ///
+    /// The widgets follow the handle. A change to it is posted to the UI
+    /// queue once the app has started, and lays out and paints the whole
+    /// window again, as a change to the app's theme does.
+    pub fn theme_scope(child: BindingWidget, theme: BindingTheme) -> Self {
+        Self::from_kind(BindingWidgetKind::ThemeScope { child, theme })
     }
 
     pub fn sized_box(

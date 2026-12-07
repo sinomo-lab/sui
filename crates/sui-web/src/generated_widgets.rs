@@ -3769,6 +3769,14 @@ pub fn js_background(child: &JsWidget, color: &JsColor) -> Result<JsWidget> {
     )))
 }
 
+#[wasm_bindgen(js_name = ThemeScope)]
+pub fn js_theme_scope(child: &JsWidget, theme: &JsTheme) -> Result<JsWidget> {
+    Ok(JsWidget::from_binding(BindingWidget::theme_scope(
+        child.binding_widget()?,
+        theme.inner.clone(),
+    )))
+}
+
 #[wasm_bindgen(js_name = SizedBox)]
 pub fn js_sized_box(
     child: Option<ClassArg<JsWidget>>,

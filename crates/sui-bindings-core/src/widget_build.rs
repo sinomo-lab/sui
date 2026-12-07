@@ -135,6 +135,7 @@ use sui::Table;
 use sui::Tabs;
 use sui::TextArea;
 use sui::TextInput;
+use sui::ThemeScope;
 use sui::ToolPalette;
 use sui::Toolbar;
 use sui::Tooltip;
@@ -2781,6 +2782,13 @@ impl BindingWidget {
             BindingWidgetKind::Background { child, color } => BindingRuntimeWidget::new(
                 Background::new(*color, child.into_runtime_widget(errors.clone())),
             ),
+            BindingWidgetKind::ThemeScope { child, theme } => {
+                // The widgets under the scope are built with its theme, so
+                // the readers they are given read it, and the scope provides
+                // the same theme to whatever inherits one.
+                let child = child.into_runtime_widget(errors.with_theme(theme.clone()));
+                BindingRuntimeWidget::new(ThemeScope::new(theme.source(), child))
+            }
             BindingWidgetKind::SizedBox {
                 child,
                 width,

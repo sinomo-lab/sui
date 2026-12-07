@@ -2022,6 +2022,8 @@ export function align(child: Widget, options?: AlignOptions): Widget;
 
 export function background(child: Widget, color: Color): Widget;
 
+export function themeScope(child: Widget, theme: Theme): Widget;
+
 export interface SizedBoxOptions {
   child?: Widget;
   width?: number;

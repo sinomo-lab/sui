@@ -227,6 +227,9 @@ export function createFactories(native, { action, guard }) {
     background(child, color) {
       return native.Background(child, color);
     },
+    themeScope(child, theme) {
+      return native.ThemeScope(child, theme);
+    },
     sizedBox(options = {}) {
       return native.SizedBox(options.child, options.width, options.height);
     },
@@ -554,6 +557,7 @@ export const EXPORTS = [
   "tabs",
   "textArea",
   "textInput",
+  "themeScope",
   "toolPalette",
   "toolbar",
   "tooltip",

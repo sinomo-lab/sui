@@ -6,12 +6,16 @@ use std::sync::Mutex;
 use sui::Color;
 use sui::ControlSize;
 use sui::DefaultTheme;
+use sui::Signal;
 use sui::ThemeColors;
 
 /// Live, thread-safe handle to SUI's built-in theme tokens.
 ///
 /// Binding widgets capture this handle rather than a theme snapshot, so preset,
 /// accent, and control-size changes propagate without rebuilding the foreign tree.
+/// An app takes one for all of its windows, and
+/// [`BindingWidget::theme_scope`](crate::BindingWidget::theme_scope) takes one
+/// for the widgets under it.
 #[derive(Debug, Clone)]
 pub struct BindingTheme {
     pub(crate) inner: Arc<BindingThemeInner>,
@@ -19,7 +23,8 @@ pub struct BindingTheme {
 
 #[derive(Debug)]
 pub(crate) struct BindingThemeInner {
-    pub(crate) value: Mutex<DefaultTheme>,
+    /// A signal, so that a `sui::ThemeScope` can follow the handle.
+    pub(crate) value: Signal<DefaultTheme>,
     pub(crate) ui_handle: Mutex<Option<BindingUiHandle>>,
 }
 
@@ -27,14 +32,19 @@ impl BindingTheme {
     pub fn preset(name: &str) -> Result<Self, String> {
         Ok(Self {
             inner: Arc::new(BindingThemeInner {
-                value: Mutex::new(binding_theme_preset(name)?),
+                value: Signal::named("BindingTheme", binding_theme_preset(name)?),
                 ui_handle: Mutex::new(None),
             }),
         })
     }
 
     pub fn snapshot(&self) -> DefaultTheme {
-        *recover_lock(&self.inner.value)
+        self.inner.value.get()
+    }
+
+    /// The theme as a source a `sui::ThemeScope` follows.
+    pub(crate) fn source(&self) -> Signal<DefaultTheme> {
+        self.inner.value.clone()
     }
 
     pub fn set_preset(&self, name: &str) -> Result<(), String> {
@@ -147,7 +157,7 @@ impl BindingTheme {
     }
 
     pub(crate) fn publish_immediate(&self, value: DefaultTheme) {
-        *recover_lock(&self.inner.value) = value;
+        self.inner.value.set(value);
     }
 }
 

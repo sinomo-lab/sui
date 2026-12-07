@@ -2779,6 +2779,254 @@ fn binding_theme_updates_are_live_and_use_the_ui_queue() {
     assert_eq!(theme.number("radius-md").unwrap(), 9.0);
 }
 
+fn theme_preset(name: &str) -> BindingTheme {
+    BindingTheme::preset(name).unwrap()
+}
+
+/// A column of controls that take their colors and sizes from the theme,
+/// with a button named `button`.
+fn themed_controls(button: &str) -> BindingWidget {
+    BindingWidget::column(
+        [
+            BindingWidget::label("Account"),
+            BindingWidget::button(button, None),
+            BindingWidget::checkbox("Remember me", true, None),
+            BindingWidget::text_input("Name", "Ada", None, None),
+        ],
+        8.0,
+    )
+}
+
+/// Starts `root` in an app whose theme is `theme`, or in one with no theme.
+fn start_themed(theme: Option<&BindingTheme>, root: BindingWidget) -> BindingRuntime {
+    let window = BindingWindow::new("Themed", root).with_initial_size(Size::new(480.0, 640.0));
+    let mut app = BindingApp::new().with_window(window);
+    if let Some(theme) = theme {
+        app.set_theme(theme.clone());
+    }
+    app.start().unwrap()
+}
+
+/// What a window paints with, in paint order: the brush of each fill and
+/// stroke, and the color of each run of text.
+fn painted_colors(runtime: &mut BindingRuntime) -> Vec<String> {
+    runtime.drain_ui_tasks().unwrap();
+    let window_id = runtime.window_id_at(0).unwrap();
+    let output = runtime.runtime.render(window_id.into_sui()).unwrap();
+    let registry = &output.frame.text_layout_registry;
+    let mut colors = Vec::new();
+    output
+        .frame
+        .scene
+        .visit_commands(&mut |command| match command {
+            SceneCommand::FillRect { brush, .. }
+            | SceneCommand::StrokeRect { brush, .. }
+            | SceneCommand::FillPath { brush, .. }
+            | SceneCommand::StrokePath { brush, .. }
+            | SceneCommand::FillRoundedRect { brush, .. } => colors.push(format!("{brush:?}")),
+            SceneCommand::DrawShapedText(text) => {
+                if let Some(layout) = text.resolve(registry) {
+                    let color = text
+                        .color_override
+                        .unwrap_or(layout.document().primary_style().color);
+                    colors.push(format!("{color:?}"));
+                }
+            }
+            _ => {}
+        });
+    colors
+}
+
+/// What [`themed_controls`] paint with in an app whose theme is `preset`.
+fn themed_controls_painted_in(preset: &str) -> Vec<String> {
+    let mut runtime = start_themed(Some(&theme_preset(preset)), themed_controls("Save"));
+    let colors = painted_colors(&mut runtime);
+    assert!(!colors.is_empty());
+    colors
+}
+
+/// The height of the button named `name`.
+fn button_height(runtime: &mut BindingRuntime, name: &str) -> f32 {
+    runtime.drain_ui_tasks().unwrap();
+    let window_id = runtime.window_id_at(0).unwrap();
+    let snapshot = runtime.render_window(window_id).unwrap();
+    snapshot
+        .semantics_nodes
+        .iter()
+        .find(|node| node.role == "button" && node.name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no button named {name:?}"))
+        .height
+}
+
+#[test]
+fn binding_theme_scope_gives_its_theme_to_the_widgets_under_it() {
+    let light = themed_controls_painted_in("light");
+    let dark = themed_controls_painted_in("dark");
+    assert_ne!(light, dark);
+
+    // Under a scope the controls paint as they do in an app with that
+    // theme, whatever the app's theme is, and in an app with no theme.
+    let scoped = BindingWidget::theme_scope(themed_controls("Save"), theme_preset("dark"));
+    let mut runtime = start_themed(Some(&theme_preset("light")), scoped.clone());
+    assert_eq!(painted_colors(&mut runtime), dark);
+    let mut runtime = start_themed(None, scoped);
+    assert_eq!(painted_colors(&mut runtime), dark);
+
+    // The controls beside the scope keep the app's theme.
+    let root = BindingWidget::column(
+        [
+            BindingWidget::theme_scope(themed_controls("Save"), theme_preset("dark")),
+            themed_controls("Save"),
+        ],
+        8.0,
+    );
+    let mut runtime = start_themed(Some(&theme_preset("light")), root);
+    assert_eq!(painted_colors(&mut runtime), [dark, light].concat());
+}
+
+#[test]
+fn nearest_binding_theme_scope_wins() {
+    let light = themed_controls_painted_in("light");
+    let dark = themed_controls_painted_in("dark");
+    let high_contrast = themed_controls_painted_in("high-contrast");
+    assert_ne!(dark, high_contrast);
+
+    // A scope inside another gives its part of the interface its own theme,
+    // and a scope around one group of controls is how that group gets a
+    // theme of its own. A scope given the app's theme returns its part to
+    // the theme of the app, and follows it.
+    let app_theme = theme_preset("light");
+    let root = BindingWidget::theme_scope(
+        BindingWidget::column(
+            [
+                themed_controls("Save"),
+                BindingWidget::theme_scope(themed_controls("Save"), theme_preset("high-contrast")),
+                BindingWidget::theme_scope(themed_controls("Save"), app_theme.clone()),
+            ],
+            8.0,
+        ),
+        theme_preset("dark"),
+    );
+    let mut runtime = start_themed(Some(&app_theme), root);
+    assert_eq!(
+        painted_colors(&mut runtime),
+        [dark.clone(), high_contrast.clone(), light].concat()
+    );
+
+    app_theme.set_preset("dark").unwrap();
+    assert_eq!(
+        painted_colors(&mut runtime),
+        [dark.clone(), high_contrast, dark].concat()
+    );
+}
+
+#[test]
+fn binding_theme_scope_follows_a_theme_that_is_not_the_app_s() {
+    let light = themed_controls_painted_in("light");
+    let dark = themed_controls_painted_in("dark");
+    let high_contrast = themed_controls_painted_in("high-contrast");
+    assert_ne!(dark, high_contrast);
+
+    let app_theme = theme_preset("light");
+    let scope_theme = theme_preset("dark");
+    let root = BindingWidget::column(
+        [
+            BindingWidget::theme_scope(themed_controls("Scoped save"), scope_theme.clone()),
+            themed_controls("Save"),
+        ],
+        8.0,
+    );
+    let mut runtime = start_themed(Some(&app_theme), root);
+    let window_id = runtime.window_id_at(0).unwrap();
+    assert_eq!(painted_colors(&mut runtime), [dark, light.clone()].concat());
+
+    // A change to the scope's theme is posted to the UI queue, as a change
+    // to the app's theme is. Once it has run, the window is laid out and
+    // painted again and the controls under the scope paint with the new
+    // theme. The app's theme, and the controls that take it, stay as they
+    // were.
+    scope_theme.set_preset("high-contrast").unwrap();
+    assert_eq!(runtime.pending_ui_task_count(), 1);
+    assert_eq!(runtime.drain_ui_tasks().unwrap(), 1);
+    assert!(runtime.needs_render(window_id).unwrap());
+    assert_eq!(
+        painted_colors(&mut runtime),
+        [high_contrast, light].concat()
+    );
+    assert_eq!(app_theme.snapshot(), sui::DefaultTheme::light());
+
+    // A change that moves the layout is followed as well.
+    let scoped = button_height(&mut runtime, "Scoped save");
+    let beside = button_height(&mut runtime, "Save");
+    scope_theme.set_control_size("large").unwrap();
+    assert_eq!(runtime.pending_ui_task_count(), 1);
+    assert!(button_height(&mut runtime, "Scoped save") > scoped);
+    assert_eq!(button_height(&mut runtime, "Save"), beside);
+}
+
+#[test]
+fn binding_theme_scope_in_a_subtree_built_later_follows_its_theme() {
+    let dark = themed_controls_painted_in("dark");
+    let high_contrast = themed_controls_painted_in("high-contrast");
+
+    // The subtree is built on the UI thread when the window is first laid
+    // out, and again whenever `version` changes.
+    let scope_theme = theme_preset("dark");
+    let version = BindingState::new(0.0);
+    let root = BindingWidget::rebuild_on_change(
+        [version.clone()],
+        BindingWidgetBuilder::new({
+            let scope_theme = scope_theme.clone();
+            move || {
+                Ok(BindingWidget::theme_scope(
+                    themed_controls("Save"),
+                    scope_theme.clone(),
+                ))
+            }
+        }),
+    );
+    let mut runtime = start_themed(None, root);
+    assert_eq!(painted_colors(&mut runtime), dark);
+
+    scope_theme.set_preset("high-contrast").unwrap();
+    assert_eq!(runtime.pending_ui_task_count(), 1);
+    assert_eq!(painted_colors(&mut runtime), high_contrast);
+
+    version.set(1.0);
+    assert_eq!(painted_colors(&mut runtime), high_contrast);
+}
+
+#[test]
+fn binding_theme_scope_reaches_a_widget_that_inherits_its_theme() {
+    // A virtual scroll view is given no theme of its own. Its content is
+    // taller than the window, so it paints a scroll bar, in the theme it
+    // inherits.
+    let scrolling = || {
+        BindingWidget::virtual_scroll_view(
+            (0..40).map(|_| BindingWidget::sized_box(None, Some(120.0), Some(40.0))),
+            Some("Rows".to_string()),
+            None,
+            None,
+        )
+    };
+    let painted_in = |preset: &str| {
+        let root = BindingWidget::theme_scope(scrolling(), theme_preset(preset));
+        let colors = painted_colors(&mut start_themed(None, root));
+        assert!(!colors.is_empty());
+        colors
+    };
+    let light = painted_in("light");
+    let dark = painted_in("dark");
+    assert_ne!(light, dark);
+
+    let scope_theme = theme_preset("dark");
+    let root = BindingWidget::theme_scope(scrolling(), scope_theme.clone());
+    let mut runtime = start_themed(None, root);
+    assert_eq!(painted_colors(&mut runtime), dark);
+    scope_theme.set_preset("light").unwrap();
+    assert_eq!(painted_colors(&mut runtime), light);
+}
+
 #[test]
 fn binding_state_observers_are_distinct_and_unsubscribable() {
     let state = BindingState::new(1.0);

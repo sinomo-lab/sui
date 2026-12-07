@@ -101,7 +101,7 @@ here so documentation coverage remains auditable:
   `DragDropHost`, `Draggable`, `DropTarget`,
   `DockWorkspace`, `FloatingWorkspace`, `FloatingStack`, and
   `ReorderableList`.
-- Layout and forms: `Column`, `Row`, `FlexItem`, `Spacer`, `GridCell`, `FocusScope`, `Padding`, `Align`, `Background`,
+- Layout and forms: `Column`, `Row`, `FlexItem`, `Spacer`, `GridCell`, `FocusScope`, `Padding`, `Align`, `Background`, `ThemeScope`,
   `Grid`, `AspectRatio`, `SafeArea`, `LayoutTransition`, `Presence`, `AdaptiveView`,
   `ConstraintView`, `ResponsiveSidebar`, `MasterDetail`, `SizedBox`, `Stack`,
   `SemanticRegion`, `FormRow`, `FieldGroup`,

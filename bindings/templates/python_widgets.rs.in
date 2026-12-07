@@ -4611,6 +4611,14 @@ pub fn py_background(child: PyRef<'_, PyWidget>, color: PyColor) -> PyResult<PyW
     )))
 }
 
+#[pyfunction(name = "theme_scope")]
+pub fn py_theme_scope(child: PyRef<'_, PyWidget>, theme: PyTheme) -> PyResult<PyWidget> {
+    Ok(PyWidget::from_binding(BindingWidget::theme_scope(
+        child.binding_widget()?,
+        theme.inner,
+    )))
+}
+
 #[pyfunction(name = "sized_box")]
 #[pyo3(signature = (child=None, width=None, height=None))]
 pub fn py_sized_box(

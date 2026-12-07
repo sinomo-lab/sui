@@ -1963,6 +1963,8 @@ def align(child: Widget, horizontal: Literal["start", "center", "end", "stretch"
 
 def background(child: Widget, color: Color) -> Widget: ...
 
+def theme_scope(child: Widget, theme: Theme) -> Widget: ...
+
 def sized_box(child: Widget | None = ..., width: float | None = ..., height: float | None = ...) -> Widget: ...
 
 def stack(children: Sequence[Widget], axis: Axis = ..., gap: float = ..., alignment: Literal["start", "center", "end", "stretch"] = ...) -> Widget: ...
@@ -2278,6 +2280,7 @@ __all__ = [
     "tabs",
     "text_area",
     "text_input",
+    "theme_scope",
     "tool_palette",
     "toolbar",
     "tooltip",

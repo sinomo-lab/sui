@@ -230,6 +230,12 @@ A custom widget reads the same theme from any of its contexts with
 setters of its own. See
 [Providing Values to a Subtree](custom-widgets.md#providing-values-to-a-subtree).
 
+Python and JavaScript have the same container. `sui.theme_scope(child,
+theme)` and `sui.themeScope(child, theme)` take a `Theme` handle, which the
+widgets under the scope follow. See the
+[Python](../../crates/sui-python/README.md) and
+[JavaScript](../../crates/sui-js/README.md) binding guides.
+
 ## Live Theme Switching
 
 Give the scope a `Signal<DefaultTheme>` to change the theme while the

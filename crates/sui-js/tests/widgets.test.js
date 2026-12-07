@@ -523,3 +523,53 @@ test("rich document style rejects invalid values", () => {
     message: /font size/,
   });
 });
+
+test("theme scope themes the widgets under it", () => {
+  const theme = new sui.Theme("light");
+  theme.setControlSize("large");
+  const running = start(
+    sui.column([sui.themeScope(sui.button("Scoped"), theme), sui.button("Plain")]),
+  );
+  const height = (name) => bounds(running.render(), "button", name).height;
+  const plain = height("Plain");
+  assert.ok(height("Scoped") > plain);
+
+  // The widgets under the scope follow its theme; the others do not.
+  theme.setControlSize("small");
+  running.drain();
+  assert.ok(height("Scoped") < plain);
+  assert.equal(height("Plain"), plain);
+});
+
+test("nearest theme scope wins over the app theme and outer scopes", () => {
+  const appTheme = new sui.Theme("light");
+  appTheme.setControlSize("large");
+  const outerTheme = new sui.Theme("light");
+  outerTheme.setControlSize("small");
+  const root = sui.column([
+    sui.button("App"),
+    sui.themeScope(
+      sui.column([sui.button("Outer"), sui.themeScope(sui.button("Inner"), appTheme)]),
+      outerTheme,
+    ),
+  ]);
+  const window = new sui.Window("Scopes").setInitialSize(new sui.Size(640, 480)).root(root);
+  const running = new sui.App().setTheme(appTheme).window(window).start();
+  const height = (name) => bounds(running.render(), "button", name).height;
+
+  const large = height("App");
+  assert.ok(height("Outer") < large);
+  // A scope given the app's theme follows the app inside another scope.
+  assert.equal(height("Inner"), large);
+
+  appTheme.setControlSize("medium");
+  running.drain();
+  const medium = height("App");
+  assert.ok(medium < large);
+  assert.equal(height("Inner"), medium);
+  assert.ok(height("Outer") < medium);
+});
+
+test("theme scope takes a theme", () => {
+  assert.throws(() => sui.themeScope(sui.button("Save"), "dark"));
+});

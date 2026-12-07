@@ -17,6 +17,8 @@ pub(crate) const BINDING_LOCAL_IMAGE_SLOT_MASK: u64 = BINDING_LOCAL_IMAGE_HANDLE
 pub(crate) type UiTask = Box<dyn FnOnce() + Send + 'static>;
 pub(crate) type UiWake = Arc<dyn Fn() + Send + Sync + 'static>;
 
+/// Give a widget a reader for the theme of its build context: that of the
+/// nearest binding theme scope above it, or else the app's.
 macro_rules! themed_widget {
     ($widget:expr, $context:expr) => {{
         let widget = $widget;

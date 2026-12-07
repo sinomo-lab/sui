@@ -305,6 +305,7 @@ export const {
   tabs,
   textArea,
   textInput,
+  themeScope,
   toolPalette,
   toolbar,
   tooltip,

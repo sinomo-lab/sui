@@ -155,6 +155,12 @@ Baseline alignment adds to the layout types:
   context (`ThemeContext`). `WidgetTheme` gives it what the built-in widgets
   have: a theme or a reader set on the widget, and the inherited theme
   otherwise.
+- Python `theme_scope(child, theme)` and JavaScript `themeScope(child,
+  theme)` give a `Theme` to a widget and everything under it, in place of the
+  app's theme. Scopes nest and the nearest one wins. The widgets follow the
+  handle: a change to it is posted to the UI queue and lays out and paints
+  the whole window again, as a change to the app's theme does. A scope given
+  the app's handle follows the app.
 - A theme set on a `FloatingWorkspace` reaches the views added before it was
   set, their close buttons and scroll bars included.
 - A `VirtualList` measures its rows again when a new theme changes the row

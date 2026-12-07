@@ -1189,6 +1189,18 @@ ts_kind = "function"
 docs = ["Background"]
 
 [[item]]
+name = "ThemeScope"
+kind = "widget"
+core_kind = "ThemeScope"
+core_constructor = "theme_scope"
+python_kind = "function"
+python_rust = "py_theme_scope"
+js_kind = "function"
+js_rust = "js_theme_scope"
+ts_kind = "function"
+docs = ["ThemeScope"]
+
+[[item]]
 name = "SizedBox"
 kind = "widget"
 core_kind = "SizedBox"
@@ -2320,7 +2332,8 @@ bindings = ["TextArea"]
 
 [[rust_widget]]
 name = "ThemeScope"
-classification = "rust-only"
+classification = "bound"
+bindings = ["ThemeScope"]
 
 [[rust_widget]]
 name = "ToolPalette"

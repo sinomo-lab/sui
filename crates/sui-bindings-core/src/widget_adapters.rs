@@ -926,6 +926,12 @@ impl Widget for BindingRuntimeWidget {
         self.inner.focus_changed(ctx, focused);
     }
 
+    // What the built widget provides, such as the theme of a theme scope,
+    // reaches the widgets under it.
+    fn provides(&self) -> Option<sui::InheritedValues> {
+        self.inner.provides()
+    }
+
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
         self.inner.visit_children(visitor);
     }
@@ -1058,6 +1064,10 @@ impl Widget for BindingUiTaskRootWidget {
 
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.inner.focus_changed(ctx, focused);
+    }
+
+    fn provides(&self) -> Option<sui::InheritedValues> {
+        self.inner.provides()
     }
 
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
