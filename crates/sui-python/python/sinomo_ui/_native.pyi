@@ -929,6 +929,70 @@ class RichDocument:
 
 
 @final
+class RichTextStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        font_size: float | None = ...,
+        line_height: float | None = ...,
+        font: FontHandle | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichHeadingStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        font_size: float | None = ...,
+        line_height: float | None = ...,
+        font: FontHandle | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+        space_above: float | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichSpanStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichDocumentStyle:
+    def __new__(
+        cls,
+        preset: Literal["article", "compact"] = ...,
+        *,
+        body: RichTextStyle | None = ...,
+        headings: Sequence[RichHeadingStyle | None] | None = ...,
+        quote: RichTextStyle | None = ...,
+        code: RichTextStyle | None = ...,
+        list_marker: RichTextStyle | None = ...,
+        strong: RichSpanStyle | None = ...,
+        emphasis: RichSpanStyle | None = ...,
+        link: RichSpanStyle | None = ...,
+        inline_code: RichSpanStyle | None = ...,
+        table_header: RichSpanStyle | None = ...,
+        block_gap: float | None = ...,
+        table_column_gap: float | None = ...,
+        table_row_inset: float | None = ...,
+    ) -> Self: ...
+    @property
+    def preset(self) -> str: ...
+
+
+@final
 class DockNode:
     @staticmethod
     def empty() -> DockNode: ...
@@ -1670,7 +1734,7 @@ def text_area(name: State | BindingValue, value: State | BindingValue | None = .
 
 def rich_text(spans: Sequence[TextSpan], semantic_name: str | None = ..., min_width: float = ..., min_height: float = ...) -> Widget: ...
 
-def rich_document_view(document: RichDocument, on_link: Callable[[str], None] | None = ..., on_image: Callable[[str], None] | None = ..., on_attachment: Callable[[int], None] | None = ...) -> Widget: ...
+def rich_document_view(document: RichDocument, on_link: Callable[[str], None] | None = ..., on_image: Callable[[str], None] | None = ..., on_attachment: Callable[[int], None] | None = ..., style: RichDocumentStyle | Literal["article"] | Literal["compact"] | None = ...) -> Widget: ...
 
 def image(image: ImageHandle, semantic_name: str | None = ..., fit: ImageFit = ..., size: Size | None = ...) -> Widget: ...
 
@@ -2062,7 +2126,11 @@ __all__ = [
     "RendererInteropCapabilities",
     "ResponsiveSidebarState",
     "RichDocument",
+    "RichDocumentStyle",
     "RichDocumentUpdate",
+    "RichHeadingStyle",
+    "RichSpanStyle",
+    "RichTextStyle",
     "RunningApp",
     "ScrollController",
     "SegmentedControlItem",

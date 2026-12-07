@@ -3363,13 +3363,15 @@ pub fn py_rich_text(
 }
 
 #[pyfunction(name = "rich_document_view")]
-#[pyo3(signature = (document, on_link=None, on_image=None, on_attachment=None))]
+#[pyo3(signature = (document, on_link=None, on_image=None, on_attachment=None, style=None))]
 pub fn py_rich_document_view(
     document: PyRef<'_, PyRichDocument>,
     on_link: Option<Py<PyAny>>,
     on_image: Option<Py<PyAny>>,
     on_attachment: Option<Py<PyAny>>,
+    style: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PyWidget> {
+    let style = document_style::py_rich_document_style(style)?;
     let string_action = |callback: Py<PyAny>| {
         BindingStringAction::new(move |value| {
             Python::attach(|py| {
@@ -3390,11 +3392,12 @@ pub fn py_rich_document_view(
             })
         })
     });
-    Ok(PyWidget::from_binding(BindingWidget::rich_document(
+    Ok(PyWidget::from_binding(BindingWidget::rich_document_with_style(
         document.inner.clone(),
         on_link.map(string_action),
         on_image.map(string_action),
         attachment_action,
+        style,
     )))
 }
 

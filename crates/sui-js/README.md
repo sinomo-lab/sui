@@ -259,6 +259,24 @@ Streaming Markdown uses a thread-safe `RichDocument` model and a retained
 tail-reparse behavior; attachment and extension blocks take JavaScript options
 objects rather than positional Rust-style argument lists.
 
+The `style` option sets the document's typography and spacing: `"article"`
+(the default), `"compact"` for a chat message or a side-panel note, or a
+`RichDocumentStyle` object that names a preset and changes part of it. Colors
+are a `Color` or a theme color name, and what the style leaves out follows the
+theme:
+
+```javascript
+const view = sui.richDocumentView(document, {
+  style: {
+    preset: "compact",
+    blockGap: 10,
+    body: { fontSize: 15 },
+    headings: [{ fontSize: 20, spaceAbove: 8 }],
+    link: { color: "accent" },
+  },
+});
+```
+
 ```javascript
 const theme = sui.Theme.dark();
 const app = new sui.App();

@@ -470,7 +470,7 @@ widget RichDocumentView
   core_constructor rich_document
   python function py_rich_document_view
   js function js_rich_document_view
-  api function RichDocumentView(document: RichDocument, onLink?: (destination: string) => void, onImage?: (source: string) => void, onAttachment?: (blockId: id) => void): Widget;
+  api function RichDocumentView(document: RichDocument, onLink?: (destination: string) => void, onImage?: (source: string) => void, onAttachment?: (blockId: id) => void, style?: RichDocumentStyle | "article" | "compact"): Widget;
   docs RichDocumentView
   compat
 end

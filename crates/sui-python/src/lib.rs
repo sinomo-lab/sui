@@ -2022,6 +2022,7 @@ impl PyFontHandle {
 include!("generated_widgets.rs");
 
 mod callback_errors;
+mod document_style;
 
 #[pyclass(name = "ImageHandle", frozen, module = "sinomo_ui")]
 #[derive(Debug, Clone, Copy)]
@@ -4810,6 +4811,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySemanticNode>()?;
     m.add_class::<PyRenderSnapshot>()?;
     register_generated_python(m)?;
+    document_style::register(m)?;
     m.add_function(wrap_pyfunction!(render_widget, m)?)?;
     m.add_function(wrap_pyfunction!(callback_errors::set_exception_handler, m)?)?;
     m.add_function(wrap_pyfunction!(clipboard_text, m)?)?;
@@ -7651,6 +7653,74 @@ finally:
 ",
                 c"callback_errors.py",
                 c"callback_errors",
+            )?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn rich_document_view_takes_a_style() -> PyResult<()> {
+        Python::attach(|py| {
+            install_sui_module(py)?;
+            PyModule::from_code(
+                py,
+                c"
+import sinomo_ui as sui
+
+def document_bounds(style=None):
+    document = sui.RichDocument('# Report' + chr(10) + chr(10) + 'All checks passed')
+    app = sui.App()
+    app.window(sui.Window('Document', size=sui.Size(640, 480)).root(
+        sui.rich_document_view(document, style=style)))
+    snapshot = app.start().render()
+    heading = snapshot.get_one(role='heading', name='Report').bounds
+    body = snapshot.get_one(role='paragraph', name='All checks passed').bounds
+    return heading, body
+
+def raises(error, message, call):
+    try:
+        call()
+    except error as raised:
+        assert message in str(raised), raised
+    else:
+        raise AssertionError('expected ' + error.__name__)
+
+article = document_bounds()
+assert document_bounds('article') == article
+assert document_bounds(sui.RichDocumentStyle()) == article
+compact = document_bounds('compact')
+assert compact[0].height < article[0].height
+assert document_bounds(sui.RichDocumentStyle('compact')) == compact
+assert sui.RichDocumentStyle('compact').preset == 'compact'
+
+heading, body = document_bounds(sui.RichDocumentStyle(
+    'compact', headings=[sui.RichHeadingStyle(font_size=48, line_height=56)]))
+assert heading.height > article[0].height
+assert body.height == compact[1].height
+_, gapped = document_bounds(sui.RichDocumentStyle(block_gap=40))
+assert gapped.y > article[1].y + 20
+_, large = document_bounds(sui.RichDocumentStyle(
+    body=sui.RichTextStyle(font_size=24, line_height=32)))
+assert large.height > article[1].height
+assert document_bounds(sui.RichDocumentStyle(
+    code=sui.RichTextStyle(color=sui.Color.rgba(0.8, 0.2, 0.1, 1.0)),
+    link=sui.RichSpanStyle(color='accent', weight=400),
+    strong=sui.RichSpanStyle(style='italic'),
+)) == article
+
+raises(ValueError, 'preset', lambda: sui.RichDocumentStyle('dense'))
+raises(ValueError, 'preset',
+       lambda: sui.rich_document_view(sui.RichDocument(), style='dense'))
+raises(TypeError, 'style', lambda: sui.rich_document_view(sui.RichDocument(), style=12))
+raises(ValueError, 'theme color', lambda: sui.RichSpanStyle(color='not-a-color'))
+raises(ValueError, 'heading levels', lambda: sui.RichDocumentStyle(headings=[None] * 7))
+raises(ValueError, 'block gap', lambda: sui.RichDocumentStyle(block_gap=-1))
+raises(ValueError, 'font size',
+       lambda: sui.RichDocumentStyle(code=sui.RichTextStyle(font_size=0)))
+raises(TypeError, '', lambda: sui.RichTextStyle(16))
+",
+                c"rich_document_style.py",
+                c"rich_document_style",
             )?;
             Ok(())
         })

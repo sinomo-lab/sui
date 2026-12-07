@@ -2957,7 +2957,9 @@ pub fn js_rich_document_view(
     on_link: Option<Function<'_, FnArgs<(String,)>, ()>>,
     on_image: Option<Function<'_, FnArgs<(String,)>, ()>>,
     on_attachment: Option<Function<'_, FnArgs<(String,)>, ()>>,
+    style: Option<Either<String, Object<'_>>>,
 ) -> Result<JsWidget> {
+    let style = document_style::js_rich_document_style(style)?;
     let attachment_action = on_attachment
         .map(|callback| {
             let env = JsEnvHandle::from_env(env);
@@ -2973,11 +2975,12 @@ pub fn js_rich_document_view(
             }))
         })
         .transpose()?;
-    Ok(JsWidget::from_binding(BindingWidget::rich_document(
+    Ok(JsWidget::from_binding(BindingWidget::rich_document_with_style(
         document.inner.clone(),
         binding_string_action_from_js_callback(env, on_link)?,
         binding_string_action_from_js_callback(env, on_image)?,
         attachment_action,
+        style,
     )))
 }
 

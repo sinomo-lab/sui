@@ -202,6 +202,23 @@ Streaming Markdown uses a thread-safe `RichDocument` model and a retained
 incremental tail-reparse behavior; attachment and extension blocks use Python
 keyword arguments and metadata mappings.
 
+`style=` sets the document's typography and spacing: `"article"` (the
+default), `"compact"` for a chat message or a side-panel note, or a
+`RichDocumentStyle` that starts from a preset and changes part of it. Colors
+are a `Color` or a theme color name, and what the style leaves out follows the
+theme:
+
+```python
+style = sui.RichDocumentStyle(
+    "compact",
+    block_gap=10,
+    body=sui.RichTextStyle(font_size=15),
+    headings=[sui.RichHeadingStyle(font_size=20, space_above=8)],
+    link=sui.RichSpanStyle(color="accent"),
+)
+view = sui.rich_document_view(document, style=style)
+```
+
 Use a live `Theme` handle for application-wide styling. Changes are posted to
 the UI queue when needed and do not require rebuilding the foreign widget tree:
 

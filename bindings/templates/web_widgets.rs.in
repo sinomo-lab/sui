@@ -2786,14 +2786,19 @@ pub fn js_rich_document_view(
     on_link: Option<Function>,
     on_image: Option<Function>,
     on_attachment: Option<Function>,
+    style: JsValue,
 ) -> Result<JsWidget> {
+    let style = crate::document_style::js_rich_document_style(&style)?;
     let attachment_action = js_id_action(on_attachment);
-    Ok(JsWidget::from_binding(BindingWidget::rich_document(
-        document.inner.clone(),
-        js_string_action(on_link),
-        js_string_action(on_image),
-        attachment_action,
-    )))
+    Ok(JsWidget::from_binding(
+        BindingWidget::rich_document_with_style(
+            document.inner.clone(),
+            js_string_action(on_link),
+            js_string_action(on_image),
+            attachment_action,
+            style,
+        ),
+    ))
 }
 
 #[wasm_bindgen(js_name = Image)]

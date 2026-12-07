@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod compatibility_tests;
+mod document_style;
 
 use std::{
     cell::RefCell,

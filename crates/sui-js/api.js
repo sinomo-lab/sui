@@ -90,7 +90,7 @@ export function createFactories(native, { action, guard }) {
       return native.RichText(spans, options.semanticName, options.minWidth, options.minHeight);
     },
     richDocumentView(document, options = {}) {
-      return native.RichDocumentView(document, action(options.onLink), action(options.onImage), action(options.onAttachment));
+      return native.RichDocumentView(document, action(options.onLink), action(options.onImage), action(options.onAttachment), options.style);
     },
     image(image, options = {}) {
       return native.Image(image, options.semanticName, options.fit, options.size);

@@ -926,6 +926,70 @@ class RichDocument:
 
 
 @final
+class RichTextStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        font_size: float | None = ...,
+        line_height: float | None = ...,
+        font: FontHandle | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichHeadingStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        font_size: float | None = ...,
+        line_height: float | None = ...,
+        font: FontHandle | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+        space_above: float | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichSpanStyle:
+    def __new__(
+        cls,
+        *,
+        color: Color | str | None = ...,
+        weight: int | None = ...,
+        style: FontStyle | None = ...,
+    ) -> Self: ...
+
+
+@final
+class RichDocumentStyle:
+    def __new__(
+        cls,
+        preset: Literal["article", "compact"] = ...,
+        *,
+        body: RichTextStyle | None = ...,
+        headings: Sequence[RichHeadingStyle | None] | None = ...,
+        quote: RichTextStyle | None = ...,
+        code: RichTextStyle | None = ...,
+        list_marker: RichTextStyle | None = ...,
+        strong: RichSpanStyle | None = ...,
+        emphasis: RichSpanStyle | None = ...,
+        link: RichSpanStyle | None = ...,
+        inline_code: RichSpanStyle | None = ...,
+        table_header: RichSpanStyle | None = ...,
+        block_gap: float | None = ...,
+        table_column_gap: float | None = ...,
+        table_row_inset: float | None = ...,
+    ) -> Self: ...
+    @property
+    def preset(self) -> str: ...
+
+
+@final
 class DockNode:
     @staticmethod
     def empty() -> DockNode: ...

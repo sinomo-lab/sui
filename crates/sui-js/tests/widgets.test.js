@@ -453,3 +453,73 @@ test("focus controller moves focus into its scope", () => {
   running.drainReadyEvents();
   assert.equal(running.render().getOne({ role: "text_input", name: "Search" }).focused, true);
 });
+
+/** Where a document's heading and the paragraph under it are laid out. */
+function documentLayout(style) {
+  const document = new sui.RichDocument("# Report\n\nAll checks passed");
+  const snapshot = start(sui.richDocumentView(document, { style })).render();
+  const place = (role, name) => {
+    const { y, height } = bounds(snapshot, role, name);
+    return { y, height };
+  };
+  return { heading: place("heading", "Report"), body: place("paragraph", "All checks passed") };
+}
+
+test("rich document style presets", () => {
+  const article = documentLayout();
+  assert.deepEqual(documentLayout("article"), article);
+  assert.deepEqual(documentLayout({}), article);
+
+  const compact = documentLayout("compact");
+  assert.ok(compact.heading.height < article.heading.height);
+  assert.deepEqual(documentLayout({ preset: "compact" }), compact);
+});
+
+test("rich document style changes part of a preset", () => {
+  const article = documentLayout();
+  const compact = documentLayout("compact");
+
+  const large = documentLayout({
+    preset: "compact",
+    headings: [{ fontSize: 48, lineHeight: 56 }],
+  });
+  assert.ok(large.heading.height > article.heading.height);
+  approx(large.body.height, compact.body.height);
+
+  assert.ok(documentLayout({ blockGap: 40 }).body.y > article.body.y + 20);
+  assert.ok(
+    documentLayout({ body: { fontSize: 24, lineHeight: 32 } }).body.height > article.body.height,
+  );
+
+  // A null heading leaves its level alone.
+  assert.deepEqual(documentLayout({ headings: [null, { spaceAbove: 12 }] }), article);
+
+  // Colors are a Color or the name of a theme color.
+  assert.deepEqual(
+    documentLayout({
+      code: { color: sui.Color.rgba(0.8, 0.2, 0.1, 1) },
+      link: { color: "accent", weight: 400 },
+      strong: { style: "italic" },
+    }),
+    article,
+  );
+});
+
+test("rich document style rejects invalid values", () => {
+  const view = (style) => sui.richDocumentView(new sui.RichDocument(), { style });
+  assert.throws(() => view("dense"), { code: "InvalidArg", message: /preset/ });
+  assert.throws(() => view({ preset: "dense" }), { code: "InvalidArg", message: /preset/ });
+  assert.throws(() => view({ link: { color: "not-a-color" } }), {
+    code: "InvalidArg",
+    message: /theme color/,
+  });
+  assert.throws(() => view({ headings: new Array(7).fill(null) }), {
+    code: "InvalidArg",
+    message: /heading levels/,
+  });
+  assert.throws(() => view({ blockGap: -1 }), { code: "InvalidArg", message: /block gap/ });
+  assert.throws(() => view({ code: { fontSize: 0 } }), {
+    code: "InvalidArg",
+    message: /font size/,
+  });
+});

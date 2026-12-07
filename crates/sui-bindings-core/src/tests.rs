@@ -3578,6 +3578,161 @@ fn binding_rich_document_streams_across_threads_and_renders_structured_blocks() 
     assert!(updated.semantics_names.iter().any(|name| name == "Build"));
 }
 
+/// Where a document's text was laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LaidOut {
+    y: f32,
+    height: f32,
+}
+
+/// Where the heading `Report` and the paragraph under it were laid out in a
+/// document view set in `style`.
+fn styled_document_bounds(style: Option<BindingRichDocumentStyle>) -> (LaidOut, LaidOut) {
+    let document = BindingRichDocument::new("# Report\n\nAll checks passed");
+    let root = BindingWidget::rich_document_with_style(document, None, None, None, style);
+    let app = BindingApp::new().with_window(BindingWindow::new("Document", root));
+    let mut runtime = app.start().unwrap();
+    let window_id = runtime.window_id_at(0).unwrap();
+    let snapshot = runtime.render_window(window_id).unwrap();
+    let node = |name: &str| {
+        snapshot
+            .semantics_nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(name))
+            .map(|node| LaidOut {
+                y: node.y,
+                height: node.height,
+            })
+            .unwrap_or_else(|| panic!("no node named {name:?} in {:?}", snapshot.semantics_names))
+    };
+    (node("Report"), node("All checks passed"))
+}
+
+#[test]
+fn binding_rich_document_style_presets_and_changes_lay_the_document_out() {
+    let (article_heading, article_body) = styled_document_bounds(None);
+    assert_eq!(
+        styled_document_bounds(Some(BindingRichDocumentStyle::preset("article").unwrap())),
+        (article_heading, article_body),
+        "the article preset is the view's default"
+    );
+
+    // Compact headings stay near body size.
+    let (compact_heading, compact_body) =
+        styled_document_bounds(Some(BindingRichDocumentStyle::preset("compact").unwrap()));
+    assert!(
+        compact_heading.height < article_heading.height,
+        "{compact_heading:?} vs {article_heading:?}"
+    );
+    assert!(compact_body.y < article_body.y);
+
+    // A heading size changes the first level only from the preset.
+    let mut large = BindingRichDocumentStyle::preset("compact").unwrap();
+    large
+        .set_headings([Some(BindingRichHeadingStyle {
+            text: BindingRichTextStyle {
+                font_size: Some(48.0),
+                line_height: Some(56.0),
+                ..BindingRichTextStyle::default()
+            },
+            space_above: None,
+        })])
+        .unwrap();
+    let (large_heading, large_body) = styled_document_bounds(Some(large));
+    assert!(
+        large_heading.height > article_heading.height,
+        "{large_heading:?} vs {article_heading:?}"
+    );
+    assert_eq!(large_body.height, compact_body.height);
+
+    // The gap between blocks moves the paragraph down by the difference.
+    let gap = BindingRichDocumentStyle {
+        block_gap: Some(40.0),
+        ..BindingRichDocumentStyle::default()
+    };
+    let (gap_heading, gap_body) = styled_document_bounds(Some(gap));
+    assert_eq!(gap_heading, article_heading);
+    let article_gap = sui::RichDocumentStyle::article(sui::DefaultTheme::default()).block_gap;
+    assert!(
+        (gap_body.y - article_body.y - (40.0 - article_gap)).abs() < 0.5,
+        "{gap_body:?} vs {article_body:?}"
+    );
+
+    // A body size sets the paragraph larger.
+    let body = BindingRichDocumentStyle {
+        body: BindingRichTextStyle {
+            font_size: Some(24.0),
+            line_height: Some(32.0),
+            ..BindingRichTextStyle::default()
+        },
+        ..BindingRichDocumentStyle::default()
+    };
+    let (_, large_body) = styled_document_bounds(Some(body));
+    assert!(large_body.height > article_body.height);
+}
+
+#[test]
+fn binding_rich_document_style_follows_a_theme_that_changes() {
+    let light = sui::DefaultTheme::light();
+    let dark = sui::DefaultTheme::dark();
+    assert_ne!(
+        light.colors.neutrals.text_secondary,
+        dark.colors.neutrals.text_secondary
+    );
+
+    let theme = BindingTheme::preset("light").unwrap();
+    let mut style = BindingRichDocumentStyle::preset("compact").unwrap();
+    style.body.color = Some(BindingThemeColor::token("text-secondary").unwrap());
+    let document = BindingRichDocument::new("# Report\n\nAll checks passed");
+    let root = BindingWidget::rich_document_with_style(document, None, None, None, Some(style));
+    let mut app = BindingApp::new().with_window(BindingWindow::new("Document", root));
+    app.set_theme(theme.clone());
+    let mut runtime = app.start().unwrap();
+    let window_id = runtime.window_id_at(0).unwrap();
+
+    // The colors of the document's text as drawn.
+    let mut text_colors = || {
+        runtime.drain_ui_tasks().unwrap();
+        let output = runtime.runtime.render(window_id.into_sui()).unwrap();
+        let registry = &output.frame.text_layout_registry;
+        let mut colors = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(text) = command
+                && let Some(layout) = text.resolve(registry)
+            {
+                colors.push(
+                    text.color_override
+                        .unwrap_or(layout.document().primary_style().color),
+                );
+            }
+        });
+        colors
+    };
+
+    let colors = text_colors();
+    assert!(
+        colors.contains(&light.colors.neutrals.text_secondary),
+        "{colors:?}"
+    );
+    let heading = sui::RichDocumentStyle::compact(light).headings[0]
+        .text
+        .color;
+    assert!(colors.contains(&heading), "{colors:?}");
+
+    theme.set_preset("dark").unwrap();
+    let colors = text_colors();
+    assert!(
+        colors.contains(&dark.colors.neutrals.text_secondary),
+        "{colors:?}"
+    );
+    assert!(
+        !colors.contains(&light.colors.neutrals.text_secondary),
+        "{colors:?}"
+    );
+    let heading = sui::RichDocumentStyle::compact(dark).headings[0].text.color;
+    assert!(colors.contains(&heading), "{colors:?}");
+}
+
 #[test]
 fn portable_animation_values_timelines_documents_and_editor_round_trip() {
     let zero = BindingAnimationValue::scalar(0.0);

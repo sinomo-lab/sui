@@ -14,6 +14,7 @@ mod animation;
 mod app;
 mod callbacks;
 mod convert;
+mod document_style;
 mod events;
 mod generated_widgets;
 mod geometry;

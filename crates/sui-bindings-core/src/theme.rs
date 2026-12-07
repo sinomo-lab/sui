@@ -69,8 +69,7 @@ impl BindingTheme {
     }
 
     pub fn color(&self, name: &str) -> Result<Color, String> {
-        let mut colors = self.snapshot().colors;
-        theme_color_slot(&mut colors, name).map(|slot| *slot)
+        theme_color(&self.snapshot(), name)
     }
 
     pub fn set_color(&self, name: &str, color: Color) -> Result<(), String> {
@@ -150,6 +149,12 @@ impl BindingTheme {
     pub(crate) fn publish_immediate(&self, value: DefaultTheme) {
         *recover_lock(&self.inner.value) = value;
     }
+}
+
+/// The source color `name` of `theme`, as [`BindingTheme::color`] reads it.
+pub(crate) fn theme_color(theme: &DefaultTheme, name: &str) -> Result<Color, String> {
+    let mut colors = theme.colors;
+    theme_color_slot(&mut colors, name).map(|slot| *slot)
 }
 
 /// Resolve a source color token name (case- and separator-insensitive).

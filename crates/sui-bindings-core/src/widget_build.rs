@@ -1339,8 +1339,12 @@ impl BindingWidget {
                 on_link,
                 on_image,
                 on_attachment,
+                style,
             } => {
                 let mut view = RichDocumentView::new(document.inner.clone());
+                if let Some(style) = style.clone() {
+                    view = view.style(move |theme| style.resolve(theme));
+                }
                 if let Some(action) = on_link.clone() {
                     let errors = errors.clone();
                     view = view.on_link(move |destination| {

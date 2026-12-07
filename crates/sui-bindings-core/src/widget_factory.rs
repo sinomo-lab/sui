@@ -8,6 +8,7 @@ use crate::docking::{
     BindingDockCloseHandler, BindingDockPanel, BindingDockPanelBuilder, BindingDockState,
     BindingFloatingView, BindingFloatingWorkspaceState,
 };
+use crate::document_style::BindingRichDocumentStyle;
 use crate::documents::BindingRichDocument;
 use crate::drag::{BindingDragScope, binding_drop_effect};
 use crate::foreign_widget::ForeignWidgetCallbacks;
@@ -659,11 +660,25 @@ impl BindingWidget {
         on_image: Option<BindingStringAction>,
         on_attachment: Option<BindingIdAction>,
     ) -> Self {
+        Self::rich_document_with_style(document, on_link, on_image, on_attachment, None)
+    }
+
+    /// A rich document view set in `style`, made from the view's theme
+    /// whenever it lays the document out. Without a style, the view uses
+    /// the article preset.
+    pub fn rich_document_with_style(
+        document: BindingRichDocument,
+        on_link: Option<BindingStringAction>,
+        on_image: Option<BindingStringAction>,
+        on_attachment: Option<BindingIdAction>,
+        style: Option<BindingRichDocumentStyle>,
+    ) -> Self {
         Self::from_kind(BindingWidgetKind::RichDocument {
             document,
             on_link,
             on_image,
             on_attachment,
+            style: style.map(Box::new),
         })
     }
 

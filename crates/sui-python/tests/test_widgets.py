@@ -446,3 +446,72 @@ def test_focus_controller_moves_focus_into_its_scope():
     running.drain_ready_events()
     snapshot = running.render()
     assert snapshot.get_one(role="text_input", name="Search").focused
+
+
+def document_bounds(style=None):
+    document = sui.RichDocument("# Report\n\nAll checks passed")
+    snapshot = start(sui.rich_document_view(document, style=style)).render()
+    heading = snapshot.get_one(role="heading", name="Report").bounds
+    body = snapshot.get_one(role="paragraph", name="All checks passed").bounds
+    return heading, body
+
+
+def test_rich_document_style_presets():
+    article = document_bounds()
+    assert document_bounds("article") == article
+    assert document_bounds(sui.RichDocumentStyle()) == article
+
+    compact = document_bounds("compact")
+    assert compact[0].height < article[0].height
+    assert document_bounds(sui.RichDocumentStyle("compact")) == compact
+    assert sui.RichDocumentStyle("compact").preset == "compact"
+
+
+def test_rich_document_style_changes_part_of_a_preset():
+    article_heading, article_body = document_bounds()
+    compact_heading, compact_body = document_bounds("compact")
+
+    heading, body = document_bounds(
+        sui.RichDocumentStyle(
+            "compact",
+            headings=[sui.RichHeadingStyle(font_size=48, line_height=56)],
+        )
+    )
+    assert heading.height > article_heading.height
+    assert body.height == pytest.approx(compact_body.height)
+
+    _, gapped = document_bounds(sui.RichDocumentStyle(block_gap=40))
+    assert gapped.y > article_body.y + 20
+
+    _, large = document_bounds(
+        sui.RichDocumentStyle(body=sui.RichTextStyle(font_size=24, line_height=32))
+    )
+    assert large.height > article_body.height
+
+    # Colors are a Color or the name of a theme color.
+    assert document_bounds(
+        sui.RichDocumentStyle(
+            code=sui.RichTextStyle(color=sui.Color.rgba(0.8, 0.2, 0.1, 1.0)),
+            link=sui.RichSpanStyle(color="accent", weight=400),
+            strong=sui.RichSpanStyle(style="italic"),
+        )
+    ) == (article_heading, article_body)
+
+
+def test_rich_document_style_rejects_invalid_values():
+    with pytest.raises(ValueError, match="preset"):
+        sui.RichDocumentStyle("dense")
+    with pytest.raises(ValueError, match="preset"):
+        sui.rich_document_view(sui.RichDocument(), style="dense")
+    with pytest.raises(TypeError):
+        sui.rich_document_view(sui.RichDocument(), style=12)
+    with pytest.raises(ValueError, match="theme color"):
+        sui.RichSpanStyle(color="not-a-color")
+    with pytest.raises(ValueError, match="heading levels"):
+        sui.RichDocumentStyle(headings=[None] * 7)
+    with pytest.raises(ValueError, match="block gap"):
+        sui.RichDocumentStyle(block_gap=-1)
+    with pytest.raises(ValueError, match="font size"):
+        sui.RichDocumentStyle(code=sui.RichTextStyle(font_size=0))
+    with pytest.raises(TypeError):
+        sui.RichTextStyle(16)

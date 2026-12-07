@@ -160,6 +160,69 @@ The view takes those from its theme. A block renderer receives the document's
 style as `context.style`, so a custom block can set its text to match the
 blocks around it.
 
+### Python and JavaScript
+
+The bindings set a document's style with the `style` option of the view: the
+name of a preset, or a style that names a preset (`article` unless given) and
+the parts of it that differ. A part that is left out stays as the preset makes
+it from the view's theme, so it follows a theme that changes.
+
+```python
+message = sui.rich_document_view(document, style="compact")
+
+report = sui.rich_document_view(
+    document,
+    style=sui.RichDocumentStyle(
+        "article",
+        block_gap=12,
+        body=sui.RichTextStyle(font_size=15, line_height=22),
+        headings=[sui.RichHeadingStyle(font_size=26, space_above=16)],
+        code=sui.RichTextStyle(font=mono_font),
+        link=sui.RichSpanStyle(color="accent", weight=400),
+    ),
+)
+```
+
+```javascript
+const message = sui.richDocumentView(document, { style: "compact" });
+
+const report = sui.richDocumentView(document, {
+  style: {
+    preset: "article",
+    blockGap: 12,
+    body: { fontSize: 15, lineHeight: 22 },
+    headings: [{ fontSize: 26, spaceAbove: 16 }],
+    code: { font: monoFont },
+    link: { color: "accent", weight: 400 },
+  },
+});
+```
+
+The style has the fields of `RichDocumentStyle`, in snake case in Python and
+lower camel case in JavaScript:
+
+- `body`, `quote`, `code`, and `list_marker` take a `RichTextStyle`: `color`,
+  `font_size`, `line_height`, `font` (a registered `FontHandle`), `weight`
+  (100 to 900), and `style` (`normal`, `italic`, or `oblique`). A body font
+  is also the font of headings, quotes, and list markers, and a body size and
+  line height are those of quotes and list markers, as in the presets; their
+  own settings come first.
+- `headings` lists `RichHeadingStyle`s from the first level down: the text
+  settings and `space_above`. A `None` or `null` entry, and every level past
+  the list, keeps the preset's heading.
+- `strong`, `emphasis`, `link`, `inline_code`, and `table_header` take a
+  `RichSpanStyle`: `color`, `weight`, and `style`.
+- `block_gap`, `table_column_gap`, and `table_row_inset` are numbers.
+
+A color is a `Color`, or the name of a theme color as `Theme.color` takes it,
+such as `"accent"`, `"text-secondary"`, or `"success"`. A named color is looked
+up in the view's theme each time the document is laid out. Sizes must be
+positive and spaces not negative; an unknown preset, color name, or a seventh
+heading level is an error when the style is made. In Python, `RichTextStyle`,
+`RichHeadingStyle`, and `RichSpanStyle` take keyword arguments only. In
+JavaScript, a style is a plain object; `index.d.ts` declares its shape as
+`RichDocumentStyle`.
+
 ## Tables
 
 A Markdown table is one block, a `RichTable` of header cells, rows, and column

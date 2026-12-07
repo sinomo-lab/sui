@@ -219,6 +219,17 @@ Baseline alignment adds to the layout types:
   message or a note in a side panel. `RichDocumentRenderContext` has a new
   `style` field for block renderers, which code that builds the context by
   hand needs to set.
+- Python and JavaScript set a document's style with the `style` option of
+  `rich_document_view` / `richDocumentView`: `"article"`, `"compact"`, or a
+  style that names a preset and changes part of it. Python builds one with
+  `RichDocumentStyle`, `RichTextStyle`, `RichHeadingStyle`, and
+  `RichSpanStyle` and their keyword arguments; JavaScript passes a
+  `RichDocumentStyle` options object. A style sets the text of the body,
+  quotes, code, list markers, and each heading level, the space above
+  headings, what strong, emphasized, linked, inline-code, and table-header
+  text change, and the gaps between blocks and in tables. A color is a `Color`
+  or the name of a theme color, and what the style leaves out is made from the
+  view's theme, so the document follows a theme that changes.
 
 ### Testing
 

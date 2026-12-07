@@ -153,6 +153,54 @@ export interface RichExtensionOptions {
   metadata?: Record<string, string>;
 }
 
+/**
+ * Changes to one kind of text of a rich document. `color` is a `Color` or the
+ * name of a theme color, such as `"accent"` or `"textSecondary"`, which
+ * follows the theme. What is left out stays as the preset has it.
+ */
+export interface RichTextStyle {
+  color?: Color | string;
+  fontSize?: number;
+  lineHeight?: number;
+  font?: FontHandle;
+  weight?: number;
+  style?: FontStyle;
+}
+
+/** Changes to the headings of one level, and the space above them. */
+export interface RichHeadingStyle extends RichTextStyle {
+  spaceAbove?: number;
+}
+
+/** Changes to what an inline span changes of the text around it. */
+export interface RichSpanStyle {
+  color?: Color | string;
+  weight?: number;
+  style?: FontStyle;
+}
+
+/**
+ * The typography and spacing of a rich document view: a preset (`"article"`
+ * by default) and the parts of it that differ. `headings` lists the levels
+ * from the first; a `null` entry leaves its level as the preset has it.
+ */
+export interface RichDocumentStyle {
+  preset?: "article" | "compact";
+  body?: RichTextStyle;
+  headings?: (RichHeadingStyle | null | undefined)[];
+  quote?: RichTextStyle;
+  code?: RichTextStyle;
+  listMarker?: RichTextStyle;
+  strong?: RichSpanStyle;
+  emphasis?: RichSpanStyle;
+  link?: RichSpanStyle;
+  inlineCode?: RichSpanStyle;
+  tableHeader?: RichSpanStyle;
+  blockGap?: number;
+  tableColumnGap?: number;
+  tableRowInset?: number;
+}
+
 export interface NotificationOptions {
   duration?: number;
   persistent?: boolean;
@@ -1413,6 +1461,7 @@ export interface RichDocumentViewOptions {
   onLink?: (destination: string) => void | Promise<void>;
   onImage?: (source: string) => void | Promise<void>;
   onAttachment?: (blockId: string) => void | Promise<void>;
+  style?: RichDocumentStyle | "article" | "compact";
 }
 
 export function richDocumentView(document: RichDocument, options?: RichDocumentViewOptions): Widget;

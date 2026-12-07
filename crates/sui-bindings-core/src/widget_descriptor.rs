@@ -8,6 +8,7 @@ use crate::docking::{
     BindingDockCloseHandler, BindingDockPanel, BindingDockPanelBuilder, BindingDockState,
     BindingFloatingView, BindingFloatingWorkspaceState,
 };
+use crate::document_style::BindingRichDocumentStyle;
 use crate::documents::BindingRichDocument;
 use crate::drag::BindingDragScope;
 use crate::errors::ForeignCallbackResult;
@@ -343,9 +344,12 @@ impl fmt::Debug for BindingWidget {
             }
             BindingWidgetKind::TextArea { .. } => f.debug_tuple("BindingWidget::TextArea").finish(),
             BindingWidgetKind::RichText { .. } => f.debug_tuple("BindingWidget::RichText").finish(),
-            BindingWidgetKind::RichDocument { document, .. } => f
+            BindingWidgetKind::RichDocument {
+                document, style, ..
+            } => f
                 .debug_struct("BindingWidget::RichDocument")
                 .field("document", document)
+                .field("style", style)
                 .finish(),
             BindingWidgetKind::Image { .. } => f.debug_tuple("BindingWidget::Image").finish(),
             BindingWidgetKind::ColorSwatch { .. } => {
@@ -991,6 +995,7 @@ pub(crate) enum BindingWidgetKind {
         on_link: Option<BindingStringAction>,
         on_image: Option<BindingStringAction>,
         on_attachment: Option<BindingIdAction>,
+        style: Option<Box<BindingRichDocumentStyle>>,
     },
     Image {
         image: BindingImageHandle,
