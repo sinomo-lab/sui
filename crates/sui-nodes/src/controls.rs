@@ -6,7 +6,7 @@ use sui_layout::Constraints;
 use sui_runtime::{EventCtx, MeasureCtx, PaintCtx, SemanticsCtx, Widget};
 use sui_scene::StrokeStyle;
 use sui_text::{TextAlign, TextStyle};
-use sui_widgets::{DefaultTheme, paint_text_line};
+use sui_widgets::{DefaultTheme, WidgetTheme, paint_text_line};
 
 use crate::{FitViewOptions, NodeGraphState, Viewport};
 
@@ -79,8 +79,7 @@ impl ControlAction {
 pub struct NodeControls<N = (), E = ()> {
     name: String,
     state: NodeGraphState<N, E>,
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     appearance: NodeControlsAppearance,
     show_zoom: bool,
     show_fit_view: bool,
@@ -105,8 +104,7 @@ where
         Self {
             name: name.into(),
             state,
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             appearance: NodeControlsAppearance::default(),
             show_zoom: true,
             show_fit_view: true,
@@ -124,8 +122,7 @@ where
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -133,7 +130,7 @@ where
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -184,10 +181,7 @@ where
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     fn actions(&self) -> Vec<ControlAction> {
@@ -357,7 +351,8 @@ where
         let _ = snapshot;
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         constraints.clamp(Size::new(
             self.button_extent,
             self.button_extent * self.actions().len() as f32,
@@ -365,6 +360,7 @@ where
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let snapshot = ctx.observe(&self.state.signal);
         let theme = self.resolved_theme();
         let appearance = self.appearance.resolve(&theme);

@@ -270,13 +270,47 @@ macro_rules! impl_theme_context {
 
 impl_theme_context!(MeasureCtx, ArrangeCtx, PaintCtx, SemanticsCtx, EventCtx);
 
-/// Where a stock widget takes its theme from: the theme or the reader set on
-/// it, or else the theme it inherits from a [`ThemeScope`] or its window.
+/// Where a widget takes its theme from: the theme or the reader set on it,
+/// or else the theme it inherits from a [`ThemeScope`] or its window.
 ///
-/// The widget calls [`follow`](Self::follow) with its context first thing in
-/// measure, arrange, paint and semantics, and [`get`](Self::get) wherever it
-/// needs the theme.
-pub(crate) struct WidgetTheme {
+/// The stock widgets keep one each, and a custom widget that offers `theme`
+/// and `theme_when` setters of its own does the same. The widget calls
+/// [`follow`](Self::follow) with its context first thing in measure and in
+/// paint, and [`get`](Self::get) wherever it needs the theme. A widget with
+/// no such setters reads [`ThemeContext::theme`] instead.
+///
+/// ```ignore
+/// use sui::prelude::*;
+///
+/// pub struct Gauge {
+///     theme: WidgetTheme,
+///     value: f32,
+/// }
+///
+/// impl Gauge {
+///     /// Draws the gauge in `theme`, in place of the theme it inherits.
+///     pub fn theme(mut self, theme: DefaultTheme) -> Self {
+///         self.theme.set(theme);
+///         self
+///     }
+/// }
+///
+/// impl Widget for Gauge {
+///     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+///         self.theme.follow(ctx);
+///         let height = self.theme.get().metrics.min_height;
+///         constraints.clamp(Size::new(120.0, height))
+///     }
+///
+///     fn paint(&self, ctx: &mut PaintCtx) {
+///         self.theme.follow(ctx);
+///         let palette = self.theme.get().palette;
+///         ctx.fill_bounds(palette.control);
+///         // ...
+///     }
+/// }
+/// ```
+pub struct WidgetTheme {
     source: ThemeSource,
     /// The theme the widget inherited when it last followed its context.
     inherited: RefCell<Option<Box<DefaultTheme>>>,
@@ -322,26 +356,26 @@ impl Default for WidgetTheme {
 impl WidgetTheme {
     /// Sets the widget's own theme, as its `theme` setter does. It wins
     /// over the theme the widget inherits.
-    pub(crate) fn set(&mut self, theme: DefaultTheme) {
+    pub fn set(&mut self, theme: DefaultTheme) {
         self.source = ThemeSource::Fixed(Box::new(theme));
     }
 
     /// Reads the widget's own theme from `reader` each time it is needed,
     /// as its `theme_when` setter does.
-    pub(crate) fn set_reader(&mut self, reader: impl Fn() -> DefaultTheme + 'static) {
+    pub fn set_reader(&mut self, reader: impl Fn() -> DefaultTheme + 'static) {
         self.source = ThemeSource::Reader(Rc::new(reader));
     }
 
     /// Whether a reader supplies the theme. What such a widget paints can
     /// change with nothing telling the runtime, so its output is not reused.
-    pub(crate) fn has_reader(&self) -> bool {
+    pub fn has_reader(&self) -> bool {
         matches!(self.source, ThemeSource::Reader(_))
     }
 
     /// Takes the theme `ctx` inherits, where the widget has none of its
     /// own. Read through a measure, arrange, paint or semantics context,
     /// the theme is followed: that pass runs again when the theme changes.
-    pub(crate) fn follow(&self, ctx: &impl ThemeContext) {
+    pub fn follow(&self, ctx: &impl ThemeContext) {
         if !matches!(self.source, ThemeSource::Inherited) {
             return;
         }
@@ -356,7 +390,7 @@ impl WidgetTheme {
 
     /// The widget's theme: its own, or the one it inherited when it last
     /// followed a context, or the default theme.
-    pub(crate) fn get(&self) -> DefaultTheme {
+    pub fn get(&self) -> DefaultTheme {
         match &self.source {
             ThemeSource::Inherited => self
                 .inherited

@@ -5,7 +5,7 @@ use sui_core::{
 use sui_layout::Constraints;
 use sui_runtime::{EventCtx, MeasureCtx, PaintCtx, SemanticsCtx, Widget};
 use sui_scene::StrokeStyle;
-use sui_widgets::DefaultTheme;
+use sui_widgets::{DefaultTheme, WidgetTheme};
 
 use crate::{GraphSnapshot, NodeGraphState, Viewport};
 
@@ -98,8 +98,7 @@ impl MiniMapTransform {
 pub struct NodeMiniMap<N = (), E = ()> {
     name: String,
     state: NodeGraphState<N, E>,
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     appearance: NodeMiniMapAppearance,
     desired_size: Size,
     padding: f32,
@@ -120,8 +119,7 @@ where
         Self {
             name: name.into(),
             state,
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             appearance: NodeMiniMapAppearance::default(),
             desired_size: Size::new(200.0, 140.0),
             padding: 10.0,
@@ -135,8 +133,7 @@ where
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -144,7 +141,7 @@ where
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -180,10 +177,7 @@ where
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     fn visible_flow_rect(snapshot: &GraphSnapshot<N, E>) -> Option<Rect> {
@@ -295,11 +289,13 @@ where
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         constraints.clamp(self.desired_size)
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let snapshot = ctx.observe(&self.state.signal);
         let theme = self.resolved_theme();
         let appearance = self.appearance.resolve(&theme);

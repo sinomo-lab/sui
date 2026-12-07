@@ -228,7 +228,7 @@ pub use sui_widgets::{
     ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
 };
 pub use sui_widgets::{KeyedStack, Presence, PresenceTransition};
-pub use sui_widgets::{Provide, ThemeContext, ThemeScope};
+pub use sui_widgets::{Provide, ThemeContext, ThemeScope, WidgetTheme};
 
 /// Marker trait for type-indexed application theme extensions.
 pub trait ThemeExtension: Any + Send + Sync {}
@@ -863,8 +863,8 @@ pub mod prelude {
         VirtualScrollView, VirtualTable, VirtualTableColumn, VirtualTableRowActivationKind,
         VirtualTableRowContext, VirtualTableSortDirection, VirtualTableState,
         VirtualViewportSnapshot, WakeEvent, WeakObserver, Widget, WidgetChildren, WidgetPod,
-        WidgetShader, Window, WindowCursorState, WindowRenderOptions, paint_text, paint_text_line,
-        paint_text_line_elided, text_line_baseline,
+        WidgetShader, WidgetTheme, Window, WindowCursorState, WindowRenderOptions, paint_text,
+        paint_text_line, paint_text_line_elided, text_line_baseline,
     };
     pub use crate::{
         ElidedLine, Paragraph, TextAlign, TextOverflow, TextPlacement, TextShaper, VerticalAlign,

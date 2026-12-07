@@ -20,7 +20,7 @@ use sui_scene::{Border, Brush, Scene, SceneCommand, StrokeStyle};
 use sui_text::{TextAlign, TextStyle};
 use sui_widgets::{
     CanvasGridStyle, CanvasSurface, CanvasZoomBehavior, CanvasZoomContext, DefaultTheme,
-    paint_text_line,
+    WidgetTheme, paint_text_line,
 };
 
 use crate::node_widget::RetainedNodeWidgets;
@@ -606,8 +606,7 @@ pub struct NodeGraph<N = (), E = ()> {
     name: String,
     state: NodeGraphState<N, E>,
     last_measured_nodes_revision: u64,
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     appearance: NodeGraphAppearance,
     config: NodeGraphConfig,
     desired_size: Size,
@@ -662,8 +661,7 @@ where
             name,
             state,
             last_measured_nodes_revision: u64::MAX,
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             appearance: NodeGraphAppearance::default(),
             config: NodeGraphConfig::default(),
             desired_size: Size::new(720.0, 480.0),
@@ -707,8 +705,7 @@ where
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -716,7 +713,7 @@ where
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -856,10 +853,7 @@ where
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     fn emit(&mut self, event: NodeGraphEvent) {
@@ -2800,6 +2794,7 @@ where
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let snapshot = self.state.snapshot();
         self.edge_animation_layer
             .measure(ctx, Constraints::tight(Size::ZERO));
@@ -2987,6 +2982,7 @@ where
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let snapshot = ctx.observe(&self.state.signal);
         let theme = self.resolved_theme();
         let appearance = self.appearance.resolve(&theme);
@@ -8322,5 +8318,88 @@ mod tests {
 
         assert!((state.viewport().zoom - 1.2).abs() < 0.001);
         Ok(())
+    }
+
+    fn theme_window(root: impl Widget + 'static) -> (Runtime, sui_core::WindowId) {
+        let mut runtime = Application::new()
+            .window(WindowBuilder::new().title("Theme").root(root))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        runtime
+            .handle_event(
+                window_id,
+                Event::Window(sui_core::WindowEvent::Resized(Size::new(640.0, 480.0))),
+            )
+            .unwrap();
+        (runtime, window_id)
+    }
+
+    /// The shapes the window paints, which carry the theme's colors.
+    fn painted_shapes(runtime: &mut Runtime, window_id: sui_core::WindowId) -> Vec<String> {
+        let output = runtime.render(window_id).unwrap();
+        let mut shapes = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if matches!(
+                command,
+                SceneCommand::FillRect { .. }
+                    | SceneCommand::StrokeRect { .. }
+                    | SceneCommand::FillPath { .. }
+                    | SceneCommand::StrokePath { .. }
+                    | SceneCommand::FillRoundedRect { .. }
+            ) {
+                shapes.push(format!("{command:?}"));
+            }
+        });
+        shapes
+    }
+
+    /// Asserts that the widget `build` makes paints, under a scope, what it
+    /// paints with the scope's theme set on it, and follows the scope's
+    /// theme when it changes.
+    fn assert_follows_theme_scope<W>(
+        build: impl Fn() -> W,
+        set_theme: impl Fn(W, DefaultTheme) -> W,
+    ) where
+        W: Widget + 'static,
+    {
+        use sui_widgets::ThemeScope;
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let paint = |root: ThemeScope| {
+            let (mut runtime, window_id) = theme_window(root);
+            painted_shapes(&mut runtime, window_id)
+        };
+        let plain = paint(ThemeScope::fixed(light, build()));
+        let expected = paint(ThemeScope::fixed(light, set_theme(build(), dark)));
+        assert_ne!(plain, expected, "the theme shows in what the widget paints");
+        assert_eq!(paint(ThemeScope::fixed(dark, build())), expected);
+
+        let theme = sui_reactive::Signal::new(light);
+        let (mut runtime, window_id) = theme_window(ThemeScope::new(theme.clone(), build()));
+        assert_eq!(painted_shapes(&mut runtime, window_id), plain);
+        theme.set(dark);
+        assert_eq!(painted_shapes(&mut runtime, window_id), expected);
+    }
+
+    #[test]
+    fn graph_widgets_take_the_theme_of_their_scope() {
+        assert_follows_theme_scope(
+            || NodeGraph::new("Graph", typed_state()),
+            |graph, theme| graph.theme(theme),
+        );
+        assert_follows_theme_scope(
+            || NodeGraphSurface::new("Surface", typed_state()),
+            |surface, theme| surface.theme(theme),
+        );
+        assert_follows_theme_scope(
+            || crate::NodeControls::new("Controls", typed_state()),
+            |controls, theme| controls.theme(theme),
+        );
+        assert_follows_theme_scope(
+            || crate::NodeMiniMap::new("Map", typed_state()),
+            |map, theme| map.theme(theme),
+        );
     }
 }
