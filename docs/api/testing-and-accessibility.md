@@ -162,6 +162,61 @@ test that way. `TestApp::from_runtime` builds the headless harness from a
 runtime directly. `new_visible_no_vsync` is useful when a live test needs
 controlled presentation timing.
 
+## Test Background Work Posted Through `UiHandle`
+
+Application code that hands a `UiHandle` to a worker thread can run under
+`TestApp` unchanged. `TestApp::ui_handle()` returns a handle that posts to the
+app under test, as the one `App::run_with_handle` passes to a running app
+does. What a worker posts is delivered on the test's thread the next time the
+app processes queued work: `run_until_idle`, `pump_frames`, `advance_time`, a
+locator action, or a waiting expectation.
+
+```rust
+use std::thread;
+
+use sui::prelude::*;
+use sui_testing::prelude::*;
+
+static STATUS: CommandKey<String> = CommandKey::new("example.status");
+
+#[test]
+fn shows_the_worker_result() -> Result<()> {
+    let status = Signal::named("status", "Loading".to_string());
+    let app_status = status.clone();
+    let app = TestApp::new(move || {
+        let label_status = app_status.clone();
+        App::new()
+            .on_command(STATUS, move |_, message: &String| {
+                app_status.set(message.clone());
+            })
+            .main_window("Status", Label::new("Loading").text_from(label_status))
+            .build()
+    })?;
+
+    let ui = app.ui_handle()?;
+    thread::spawn(move || {
+        ui.send_application(STATUS, "Loaded".to_string());
+    })
+    .join()
+    .expect("worker");
+
+    app.run_until_idle()?;
+    assert_eq!(status.get(), "Loaded");
+    app.main_window()?
+        .get_by_text("Loaded")
+        .expect()
+        .to_be_visible()?;
+    Ok(())
+}
+```
+
+A headless app does not wait for worker threads, so join the worker, or wait
+until it has posted, before pumping. Commands posted from one thread arrive in
+the order they were posted. A handle stays safe to use after its app is
+dropped; posts are then discarded. Without `TestApp`, get a handle with
+`UiHandle::from_runtime(&runtime)` and deliver what was posted with
+`runtime.process_commands()` before rendering.
+
 ## Screenshots and Diagnostic Artifacts
 
 Semantics should be the default assertion surface. Capture pixels only for

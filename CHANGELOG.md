@@ -170,6 +170,19 @@ owns directly, rather than through a child pod, forwards `cursor_at` and
   `style` field for block renderers, which code that builds the context by
   hand needs to set.
 
+### Testing
+
+- Code that hands a `UiHandle` to a worker thread can be tested without a
+  window. `UiHandle::from_runtime` returns a handle for a runtime built with
+  `App::build`, posting to the same queue a platform host drains, and
+  `Runtime::process_commands` delivers what was posted.
+  `TestApp::ui_handle` returns one for the app under test, which receives
+  what was posted whenever it processes queued work, such as in
+  `run_until_idle`. Posts from one thread arrive in the order they were
+  made, and a handle that outlives its runtime discards what it posts.
+- `UiHandle` is available without the `desktop`, `web`, or `mobile` features,
+  and `sui::prelude` exports it with any feature set.
+
 ## [0.7.1] - 2026-11-30
 
 Dock tabs can now move between a workspace and other drag-and-drop widgets.

@@ -228,6 +228,21 @@ impl TestApp {
         self.harness.borrow_mut().run_until_idle()
     }
 
+    /// A [`UiHandle`](sui::UiHandle) that posts to the app under test, as the
+    /// one `App::run_with_handle` passes to a running app does.
+    ///
+    /// Move it, or a clone, to a worker thread. What the worker posts is
+    /// delivered on the test's thread the next time the app processes queued
+    /// work: [`Self::run_until_idle`], [`Self::pump_frames`],
+    /// [`Self::advance_time`], a locator action, or a waiting expectation.
+    /// A headless app does not wait for the worker, so let the worker finish
+    /// or post before pumping.
+    pub fn ui_handle(&self) -> Result<sui::UiHandle> {
+        self.harness
+            .borrow_mut()
+            .with_runtime(|runtime| sui::UiHandle::from_runtime(runtime))
+    }
+
     pub fn pump_frames(&self, frames: usize) -> Result<()> {
         self.harness.borrow_mut().pump_frames(frames)
     }

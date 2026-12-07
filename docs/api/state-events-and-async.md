@@ -521,6 +521,12 @@ Sending enqueues the payload and wakes the platform event loop. The application
 subscription runs on the UI thread, and the signal invalidates only widgets that
 observed it. No invisible widget or root custom event is involved.
 
+A `UiHandle` is `Send`, `Sync`, and cheap to clone. Posting never runs a
+handler on the posting thread. Commands posted from one thread are delivered in
+the order they were posted; commands from different threads are delivered in
+the order they reached the queue. A handle may outlive its app: once the
+runtime is gone, posts still return a sequence number but are never delivered.
+
 Widget callbacks use the same queue through `EventCtx::command_sender`:
 
 ```rust
@@ -543,6 +549,51 @@ Button::new("Refresh every window").on_press_with_ctx(|ctx| {
 The command is delivered after the current input dispatch yields back to the
 runtime. Clone the sender before moving it into worker-owned code; use
 `UiHandle` when starting work from `App::run_with_handle`.
+
+### Delivering Without a Window
+
+`UiHandle::from_runtime(&runtime)` returns a handle for a runtime built with
+`App::build`. It posts to the same queue that a platform host drains for the
+handle it passes to `run_with_handle`. A headless runtime has no event loop to
+wake, so delivery is an explicit step: `runtime.process_commands()` runs what
+was posted on the calling thread, and the next `render` shows the result.
+
+```rust,no_run
+use sui::prelude::*;
+use sui::UiHandle;
+
+const BACKGROUND_STATUS: CommandKey<String> =
+    CommandKey::new("example.background.status");
+
+fn main() -> Result<()> {
+    let status = Signal::named("background status", "Loading…".to_string());
+    let status_for_command = status.clone();
+    let mut runtime = App::new()
+        .on_command(BACKGROUND_STATUS, move |_, message| {
+            status_for_command.set(message.clone());
+        })
+        .main_window("Background work", Label::new("Loading…").text_from(status.clone()))
+        .build()?;
+    let window_id = runtime.window_ids()[0];
+
+    let ui = UiHandle::from_runtime(&runtime);
+    std::thread::spawn(move || {
+        ui.send_application(BACKGROUND_STATUS, "Loaded".to_string());
+    })
+    .join()
+    .expect("worker");
+
+    runtime.process_commands();
+    assert_eq!(status.get(), "Loaded");
+    let frame = runtime.render(window_id)?;
+    assert!(frame.semantics.iter().any(|node| node.name.as_deref() == Some("Loaded")));
+    Ok(())
+}
+```
+
+`sinomo-ui-testing` hands out the same handle with `TestApp::ui_handle` and
+delivers posts whenever it processes queued work; see
+[testing background work](testing-and-accessibility.md#test-background-work-posted-through-uihandle).
 
 ## Tutorial: Track Background Work with `Task`
 
@@ -654,10 +705,6 @@ invalidation, reactive, rebuild, and capture/target/bubble event-route history
 when `Runtime::set_inspector_tracing` is enabled. Capture the unified state with
 `Runtime::inspector_snapshot`; event payloads and typed text are never retained
 in route history.
-
-`UiHandle` is available only with a platform event-loop feature. Headless code
-can use `Runtime::command_sender` plus `process_commands`, or drive the runtime
-through `sinomo-ui-testing`.
 
 Run the complete interactive sample with:
 

@@ -32,9 +32,7 @@ pub mod containers;
 /// Primitive controls, labels, inputs, and icons.
 pub mod controls;
 
-#[cfg(any(feature = "desktop", feature = "web", feature = "mobile"))]
-pub use app::UiHandle;
-pub use app::{App, ResourceRegistry, Window};
+pub use app::{App, ResourceRegistry, UiHandle, Window};
 
 pub use composites::{
     ActionTileGeometry, ActionTilePaint, BottomSheet, BrowserTabBar, CalloutPaint, CodePanelPaint,
@@ -773,7 +771,6 @@ pub mod diagnostics {
 }
 
 pub mod prelude {
-    #[cfg(any(feature = "desktop", feature = "web"))]
     pub use crate::UiHandle;
     #[cfg(any(feature = "desktop", feature = "web", feature = "mobile"))]
     pub use crate::{

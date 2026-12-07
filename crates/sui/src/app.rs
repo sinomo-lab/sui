@@ -4,7 +4,6 @@ use crate::{
     WindowBuilder, WindowIcon, WindowRenderOptions,
 };
 
-#[cfg(any(feature = "desktop", feature = "web", feature = "mobile"))]
 use crate::{CommandSender, CommandTarget};
 
 #[cfg(all(target_os = "android", feature = "mobile"))]
@@ -418,26 +417,44 @@ impl ResourceRegistry<'_> {
 
 /// Cloneable, thread-safe UI command handle for background work.
 ///
-/// Each send returns the command's sequence number, as
-/// [`CommandSender`]'s do.
-#[cfg(any(feature = "desktop", feature = "web", feature = "mobile"))]
+/// A handle posts typed commands to its runtime's command queue from any
+/// thread. Posting never runs a handler; the UI thread runs them the next time
+/// it drains the queue. A platform host drains it when the post wakes its
+/// event loop. Headless code drains it with
+/// [`Runtime::process_commands`](crate::Runtime::process_commands), which
+/// `sinomo-ui-testing` calls whenever it processes queued work.
+///
+/// Commands posted from one thread are delivered in the order they were
+/// posted. Commands from different threads are delivered in the order they
+/// reached the queue. Each send returns the command's sequence number, as
+/// [`CommandSender`]'s do; numbers are unique and increase in the order one
+/// thread sends.
+///
+/// A handle may outlive its runtime. Once the runtime is gone, sends still
+/// return a sequence number and wakes still return, but nothing is delivered.
+///
+/// Running apps hand out a handle through `App::run_with_handle` and the
+/// other `*_with_handle` entry points. Headless code and tests get one from
+/// a built runtime with [`UiHandle::from_runtime`].
 #[derive(Clone)]
 pub struct UiHandle {
     commands: CommandSender,
 }
 
-#[cfg(any(feature = "desktop", feature = "web", feature = "mobile"))]
 impl UiHandle {
-    #[cfg_attr(
-        not(any(
-            feature = "desktop",
-            feature = "web",
-            all(target_os = "android", feature = "mobile")
-        )),
-        allow(dead_code)
-    )]
     fn new(commands: CommandSender) -> Self {
         Self { commands }
+    }
+
+    /// A handle that posts to `runtime`'s command queue, the same queue a
+    /// platform host drains for the handle it passes to `*_with_handle`
+    /// callbacks.
+    ///
+    /// Nothing wakes a headless runtime: call
+    /// [`Runtime::process_commands`](crate::Runtime::process_commands) on the
+    /// UI thread to deliver what was posted, then render as usual.
+    pub fn from_runtime(runtime: &Runtime) -> Self {
+        Self::new(runtime.command_sender())
     }
 
     /// Schedule controller wake hooks without synthesizing a widget event.
