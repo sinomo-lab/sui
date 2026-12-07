@@ -1907,6 +1907,10 @@ classification = "bound"
 bindings = ["CoverageDots"]
 
 [[rust_widget]]
+name = "CursorRegion"
+classification = "rust-only"
+
+[[rust_widget]]
 name = "DateTimeInput"
 classification = "manual-wrapper"
 bindings = ["DateTimeInput"]

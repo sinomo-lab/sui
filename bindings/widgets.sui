@@ -25,6 +25,7 @@ rust-widget CommandGroup bound CommandGroup
 rust-widget ConstraintView manual-wrapper ConstraintView
 rust-widget ContextMenu bound ContextMenu
 rust-widget CoverageDots bound CoverageDots
+rust-widget CursorRegion rust-only
 rust-widget DateTimeInput manual-wrapper DateTimeInput
 rust-widget DetailRow bound DetailRow
 rust-widget Dialog bound Dialog
