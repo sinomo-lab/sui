@@ -18,7 +18,7 @@ use sui::{
 
 use self::board::{Asset, AssetKind, Board, Card, Column, Nudge};
 use self::widgets::{CardFrame, CardHint, CardSlot, ZoneFrame};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, dev_theme_color};
+use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
 #[cfg(test)]
 use crate::demo_support::default_theme_reader;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
@@ -199,9 +199,7 @@ pub(crate) fn build_drag_drop_demo_with_theme(theme_reader: DevThemeReader) -> i
         .with_child(zones(&page));
     let scroll = Background::new(
         theme_reader().palette.surface,
-        ScrollView::vertical(Padding::all(24.0, content))
-            .name(DRAG_DROP_DEMO_SCROLL_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader)),
+        ScrollView::vertical(Padding::all(24.0, content)).name(DRAG_DROP_DEMO_SCROLL_NAME),
     )
     .brush_when(dev_theme_color(theme_reader, |theme| theme.palette.surface));
     host(&page, scroll)
@@ -229,7 +227,6 @@ where
     let drop = page.clone();
     let cancel = page.clone();
     DragDropHost::new(page.scope.clone(), child)
-        .theme_when(clone_dev_theme_reader(&page.theme_reader))
         .preview(move |dragged| drag_preview(&preview, dragged))
         .on_external_file_hover(move |_, paths| {
             hover
@@ -287,7 +284,6 @@ fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
                                 DemoTextColor::Muted,
                             )),
                     )
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .elevation(SurfaceElevation::Medium)
                     .padding(Insets::all(12.0))
                     .fill_width(true),
@@ -304,7 +300,6 @@ fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
                         asset.name,
                         "Attach",
                     ))
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .elevation(SurfaceElevation::Medium)
                     .padding(Insets::all(10.0))
                     .fill_width(true),
@@ -370,7 +365,6 @@ fn event_log(page: &Page) -> impl Widget + use<> {
                 ),
         ),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(12.0))
     .fill_width(true)
 }
@@ -382,15 +376,10 @@ fn chip_row(
     name: &str,
     badge: &str,
 ) -> impl Widget + use<> {
-    let text = Rc::clone(theme_reader);
     Flex::horizontal()
         .gap(8.0)
         .align_items(Alignment::Center)
-        .with_child(
-            Icon::new(icon)
-                .size(16.0)
-                .color_when(move || text().palette.text),
-        )
+        .with_child(Icon::new(icon).size(16.0))
         .with_item(
             demo_label(theme_reader, name, DemoTextRole::Body, DemoTextColor::Text),
             FlexItem::flex(1.0),
@@ -421,7 +410,6 @@ fn shelf_chip(theme_reader: &DevThemeReader, icon: IconGlyph, name: &str, badge:
             ),
     )
     .name(format!("Shelf item {name}"))
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(8.0))
     .fill_width(true)
 }
@@ -484,7 +472,6 @@ fn shelf(page: &Page) -> impl Widget + use<> {
     }
     Surface::panel(items)
         .name(SHELF_NAME)
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .padding(Insets::all(14.0))
         .fill_width(true)
 }
@@ -550,7 +537,6 @@ fn column_view(page: &Page, column: Column) -> impl Widget + use<> {
             .with_child(column_tail(page, column)),
     )
     .name(format!("{} column", column.name()))
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(12.0))
     .fill_width(true)
 }
@@ -590,7 +576,6 @@ fn card_accepts(board: &Board, id: u32, drag: &DragEvent) -> (DropEffect, CardHi
 }
 
 fn card_view(page: &Page, column: Column, card: Signal<Card>) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let id = card.get().id;
     let title = card.get().title;
     let hint = Signal::new(CardHint::None);
@@ -605,7 +590,6 @@ fn card_view(page: &Page, column: Column, card: Signal<Card>) -> impl Widget + u
         Rc::new(move |_: &mut EventCtx, id: u32| delete_card(&page, id))
     };
     let frame = CardFrame::new(
-        theme_reader,
         &card,
         column,
         &hint,
@@ -628,7 +612,7 @@ fn card_view(page: &Page, column: Column, card: Signal<Card>) -> impl Widget + u
     let accept_pending = Rc::clone(&pending);
     let hover_page = page.clone();
     let drop_page = page.clone();
-    DropTarget::new(CardSlot::new(theme_reader, &hint, source))
+    DropTarget::new(CardSlot::new(&hint, source))
         .scope(page.scope.clone())
         .accept(move |drag| {
             let (effect, kind) = card_accepts(&accept_board.get(), id, drag);
@@ -789,7 +773,6 @@ fn attachment_chips(theme_reader: &DevThemeReader, attachments: &[Asset]) -> Fle
                         DemoTextColor::Text,
                     )),
             )
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .padding(Insets {
                 left: 6.0,
                 top: 2.0,
@@ -803,7 +786,6 @@ fn attachment_chips(theme_reader: &DevThemeReader, attachments: &[Asset]) -> Fle
 
 /// The "Move to…" menu on each card.
 fn card_menu(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let id = card.get().id;
     let title = card.get().title;
     let board = page.board.clone();
@@ -811,11 +793,9 @@ fn card_menu(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
     ContextMenu::new(
         format!("Move “{title}”"),
         IconButton::new(IconGlyph::MoreHorizontal, format!("Move “{title}” to…"))
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .size(24.0)
             .icon_size(14.0),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .activation_button(PointerButton::Primary)
     .items_when(move || {
         let current = board.get().find(id).map(|(column, _)| column);
@@ -865,7 +845,6 @@ fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
     let drop_page = page.clone();
     DropTarget::new(
         ZoneFrame::new(
-            theme_reader,
             format!("End of {}", column.name()),
             &hover,
             Align::center(Padding::all(
@@ -934,15 +913,10 @@ fn zone_heading(
     icon: IconGlyph,
     title: &str,
 ) -> impl Widget + use<> {
-    let color = Rc::clone(theme_reader);
     Stack::horizontal()
         .gap(8.0)
         .alignment(Alignment::Center)
-        .with_child(
-            Icon::new(icon)
-                .size(16.0)
-                .color_when(move || color().palette.text),
-        )
+        .with_child(Icon::new(icon).size(16.0))
         .with_child(demo_label(
             theme_reader,
             title,
@@ -965,7 +939,6 @@ fn trash(page: &Page) -> impl Widget + use<> {
     let drop_page = page.clone();
     DropTarget::new(
         ZoneFrame::new(
-            theme_reader,
             TRASH_NAME,
             &hover,
             Padding::all(
@@ -985,7 +958,6 @@ fn trash(page: &Page) -> impl Widget + use<> {
                     )
                     .with_child(
                         Button::new(UNDO_LABEL)
-                            .theme_when(clone_dev_theme_reader(theme_reader))
                             .enabled_when(move || can_undo.get().deleted().is_some())
                             .on_press(move || {
                                 let mut restored = None;
@@ -1045,7 +1017,6 @@ fn text_field(page: &Page) -> impl Widget + use<> {
     let drop_page = page.clone();
     DropTarget::new(
         ZoneFrame::new(
-            theme_reader,
             TEXT_FIELD_NAME,
             &hover,
             Padding::all(
@@ -1136,7 +1107,6 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
                 )),
         )
         .name(LOCKED_SWATCH_NAME)
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .padding(Insets::all(8.0)),
     )
     .scope(scope.clone())
@@ -1147,7 +1117,6 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
     .on_drag_end(move |_, drag| end.ended(drag));
     let well = DropTarget::new(
         ZoneFrame::new(
-            theme_reader,
             LOCKED_WELL_NAME,
             &hover,
             Align::center(Padding::all(
@@ -1200,11 +1169,9 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
                 .with_child(swatch)
                 .with_child(well),
         )
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .padding(Insets::all(14.0))
         .fill_width(true),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
 }
 
 fn swatch_dot(theme_reader: &DevThemeReader, hue: DecorativeHue) -> impl Widget + use<> {
@@ -1225,7 +1192,6 @@ fn desktop_files(page: &Page) -> impl Widget + use<> {
         "Drop files from your desktop anywhere on this page; each becomes a card in To do."
     };
     ZoneFrame::new(
-        theme_reader,
         FILES_NAME,
         &page.files_hover,
         Padding::all(

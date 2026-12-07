@@ -3,7 +3,7 @@
 //! widget book stories with their states laid out side by side.
 
 use sui::prelude::*;
-use sui::{Border, Signal, WidgetPodMutVisitor, WidgetPodVisitor};
+use sui::{Border, WidgetPodMutVisitor, WidgetPodVisitor};
 
 use super::THEME_EDITOR_PREVIEW_SCROLL_NAME;
 use super::contrast::{ContrastCheck, contrast_checks};
@@ -95,7 +95,7 @@ impl PreviewItem {
                     theme,
                     "Motion",
                     "Loops continuously so the speed setting is visible.",
-                    MotionSample::new(theme),
+                    MotionSample::new(),
                 ),
             )),
             Self::Story(id) => WidgetPod::new(Padding::new(insets, story_preview(id, theme))),
@@ -105,7 +105,6 @@ impl PreviewItem {
 
 pub(super) fn build_preview(state: ThemeEditorState) -> impl Widget {
     let theme = state.theme_signal();
-    let scroll_theme = theme.clone();
     let items: Vec<PreviewItem> = PreviewItem::all().collect();
     let last = items.len() - 1;
     let page = items.into_iter().enumerate().fold(
@@ -117,8 +116,7 @@ pub(super) fn build_preview(state: ThemeEditorState) -> impl Widget {
                 right: PAGE_PADDING,
                 bottom: 0.0,
             })
-            .gap(SECTION_GAP)
-            .theme_when(move || scroll_theme.get()),
+            .gap(SECTION_GAP),
         |page, (index, item)| {
             // Edge gaps live in the first and last items; scroll view padding
             // would clip content short of the viewport's edges.
@@ -133,7 +131,9 @@ pub(super) fn build_preview(state: ThemeEditorState) -> impl Widget {
             }))
         },
     );
-    ThemeBackdrop::new(theme, page)
+    // The preview shows the theme being edited, not the application's: a
+    // scope of its own gives it to every widget in the preview.
+    ThemeScope::new(theme, ThemeBackdrop::new(page))
 }
 
 fn header(theme: DefaultTheme) -> impl Widget {
@@ -499,20 +499,18 @@ impl Widget for Tile {
     }
 }
 
-/// Paints the edited theme's window color behind the preview, following the
-/// theme as it changes.
+/// Paints the window color of the theme it inherits behind the preview,
+/// following the theme as it changes.
 struct ThemeBackdrop {
-    theme: Signal<DefaultTheme>,
     child: SingleChild,
 }
 
 impl ThemeBackdrop {
-    fn new<W>(theme: Signal<DefaultTheme>, child: W) -> Self
+    fn new<W>(child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme,
             child: SingleChild::new(child),
         }
     }
@@ -528,8 +526,7 @@ impl Widget for ThemeBackdrop {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = ctx.observe(&self.theme);
-        ctx.fill_rect(ctx.bounds(), theme.palette.surface);
+        ctx.fill_rect(ctx.bounds(), ctx.theme().palette.surface);
         self.child.paint(ctx);
     }
 

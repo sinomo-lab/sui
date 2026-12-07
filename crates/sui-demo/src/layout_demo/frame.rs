@@ -1,15 +1,13 @@
 //! The frame the examples are shown in, and the size readouts drawn over
 //! them.
 
-use std::rc::Rc;
-
 use sui::{
     EventPhase, PointerButton, PointerEventKind, Rect, SemanticsNode, SemanticsRole,
     SemanticsValue, Signal, TextStyle, WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line,
     prelude::*,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 pub(super) const MIN_FRAME_WIDTH: f32 = 280.0;
 pub(super) const MAX_FRAME_WIDTH: f32 = 1280.0;
@@ -50,7 +48,6 @@ impl FrameWidth {
 /// Shows `child` at the chosen width, as far as the page has room, with a
 /// handle on its right edge that drags the width.
 pub(super) struct DeviceFrame {
-    theme_reader: DevThemeReader,
     width: Signal<FrameWidth>,
     drag: Option<HandleDrag>,
     handle_hovered: bool,
@@ -65,16 +62,11 @@ struct HandleDrag {
 }
 
 impl DeviceFrame {
-    pub(super) fn new<W>(
-        theme_reader: &DevThemeReader,
-        width: &Signal<FrameWidth>,
-        child: W,
-    ) -> Self
+    pub(super) fn new<W>(width: &Signal<FrameWidth>, child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             width: width.clone(),
             drag: None,
             handle_hovered: false,
@@ -184,7 +176,7 @@ impl Widget for DeviceFrame {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         self.child.paint(ctx);
         ctx.stroke(
@@ -242,24 +234,17 @@ pub(super) enum ShowSize {
 /// Labels `child` with its width, as "Sidebar · 212 px", in a tag over its
 /// top-left corner.
 pub(super) struct SizeTag {
-    theme_reader: DevThemeReader,
     label: String,
     show: ShowSize,
     child: SingleChild,
 }
 
 impl SizeTag {
-    pub(super) fn new<W>(
-        theme_reader: &DevThemeReader,
-        label: impl Into<String>,
-        show: ShowSize,
-        child: W,
-    ) -> Self
+    pub(super) fn new<W>(label: impl Into<String>, show: ShowSize, child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             label: label.into(),
             show,
             child: SingleChild::new(child),
@@ -292,7 +277,7 @@ impl Widget for SizeTag {
         };
         if show {
             let bounds = ctx.bounds();
-            paint_tag(ctx, &self.theme_reader, bounds, &self.text(bounds.width()));
+            paint_tag(ctx, bounds, &self.text(bounds.width()));
         }
     }
 
@@ -322,13 +307,8 @@ fn tag_style(theme: DefaultTheme) -> TextStyle {
 }
 
 /// A small tag reading `text` in the top-left corner of `bounds`.
-pub(super) fn paint_tag(
-    ctx: &mut PaintCtx,
-    theme_reader: &DevThemeReader,
-    bounds: Rect,
-    text: &str,
-) {
-    let theme = theme_reader();
+pub(super) fn paint_tag(ctx: &mut PaintCtx, bounds: Rect, text: &str) {
+    let theme = ctx.theme();
     let style = tag_style(theme);
     let text_width = ctx.measure_text(text, style.clone()).map_or(
         text.chars().count() as f32 * style.font_size * 0.55,
@@ -419,19 +399,13 @@ impl Widget for WidthProbe {
 /// Marks the widths the responsive examples change at, under a width slider
 /// of the same width.
 pub(super) struct BreakpointTicks {
-    theme_reader: DevThemeReader,
     width: Signal<FrameWidth>,
     marks: &'static [(f32, &'static str)],
 }
 
 impl BreakpointTicks {
-    pub(super) fn new(
-        theme_reader: &DevThemeReader,
-        width: &Signal<FrameWidth>,
-        marks: &'static [(f32, &'static str)],
-    ) -> Self {
+    pub(super) fn new(width: &Signal<FrameWidth>, marks: &'static [(f32, &'static str)]) -> Self {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             width: width.clone(),
             marks,
         }
@@ -439,8 +413,8 @@ impl BreakpointTicks {
 }
 
 impl Widget for BreakpointTicks {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = (self.theme_reader)();
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let theme = ctx.theme();
         let width = if constraints.max.width.is_finite() {
             constraints.max.width
         } else {
@@ -450,7 +424,7 @@ impl Widget for BreakpointTicks {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let requested = ctx.observe(&self.width).requested;
         let bounds = ctx.bounds();
         // The slider's track, which its padding insets from its edges.

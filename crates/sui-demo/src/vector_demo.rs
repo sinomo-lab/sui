@@ -8,7 +8,7 @@ use sui::{
 
 #[cfg(test)]
 use crate::app::default_dev_theme_reader;
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
 
 pub(crate) const VECTOR_EDITOR_TAB_LABEL: &str = "Vector editor";
 const VECTOR_DOCUMENT_NAME: &str = "Wave mark.svg";
@@ -746,7 +746,7 @@ pub(crate) fn build_vector_editor_demo_with_theme(theme_reader: DevThemeReader) 
             .min_first(520.0)
             .min_second(292.0)
             .divider_thickness(4.0),
-            build_vector_status_bar(state, viewport_state, Rc::clone(&theme_reader)),
+            build_vector_status_bar(state, viewport_state),
         ),
     )
     .brush_when(move || theme_reader().palette.surface)
@@ -760,9 +760,8 @@ fn vector_canvas_viewport() -> CanvasViewport {
     CanvasViewport::new().zoom(VECTOR_CANVAS_ZOOM)
 }
 
-fn vector_command_group(name: &'static str, theme_reader: &DevThemeReader) -> CommandGroup {
+fn vector_command_group(name: &'static str) -> CommandGroup {
     CommandGroup::horizontal(name)
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .padding(Insets::all(2.0))
         .gap(2.0)
         .corner_radius(6.0)
@@ -771,7 +770,6 @@ fn vector_command_group(name: &'static str, theme_reader: &DevThemeReader) -> Co
 fn build_vector_status_bar(
     state: VectorDemoState,
     viewport_state: VectorCanvasViewportState,
-    theme_reader: DevThemeReader,
 ) -> impl Widget {
     let object_state = state.clone();
     let zoom_state = viewport_state;
@@ -780,7 +778,6 @@ fn build_vector_status_bar(
     let fill_state = state;
     StatusBar::new()
         .name(VECTOR_STATUS_NAME)
-        .theme_when(clone_dev_theme_reader(&theme_reader))
         .height(28.0)
         .segment(StatusBarSegment::new("Select / edit").min_width(120.0))
         .segment(
@@ -846,7 +843,6 @@ fn build_vector_canvas_stage(
                                     VECTOR_HORIZONTAL_RULER_NAME,
                                     vector_document_size(),
                                 )
-                                .theme_when(clone_dev_theme_reader(&theme_reader))
                                 .extent(VECTOR_RULER_EXTENT)
                                 .viewport_when(move || horizontal_ruler_state.viewport_snapshot()),
                             ),
@@ -859,15 +855,10 @@ fn build_vector_canvas_stage(
                                     VECTOR_VERTICAL_RULER_NAME,
                                     vector_document_size(),
                                 )
-                                .theme_when(clone_dev_theme_reader(&theme_reader))
                                 .extent(VECTOR_RULER_EXTENT)
                                 .viewport_when(move || vertical_ruler_state.viewport_snapshot()),
                             )
-                            .with_child(VectorEditorCanvas::new(
-                                state,
-                                viewport_state,
-                                Rc::clone(&theme_reader),
-                            )),
+                            .with_child(VectorEditorCanvas::new(state, viewport_state)),
                     ),
             )),
     )
@@ -885,7 +876,6 @@ fn build_vector_document_bar(
     let zoom_in_state = viewport_state;
     Toolbar::horizontal()
         .name(VECTOR_DOCUMENT_BAR_NAME)
-        .theme_when(clone_dev_theme_reader(&theme_reader))
         .extent(34.0)
         .padding(Insets::all(6.0))
         .gap(8.0)
@@ -896,11 +886,7 @@ fn build_vector_document_bar(
                 |theme| theme.palette.text,
             )),
         )
-        .with_child(
-            Separator::vertical()
-                .length(18.0)
-                .theme_when(clone_dev_theme_reader(&theme_reader)),
-        )
+        .with_child(Separator::vertical().length(18.0))
         .with_child(
             Label::new(format!(
                 "{:.0} x {:.0} px",
@@ -919,11 +905,7 @@ fn build_vector_document_bar(
                 |theme| theme.palette.text_muted,
             )),
         )
-        .with_child(
-            Separator::vertical()
-                .length(18.0)
-                .theme_when(clone_dev_theme_reader(&theme_reader)),
-        )
+        .with_child(Separator::vertical().length(18.0))
         .with_child(
             Label::new("1 artboard / 3 objects").text_style_when(demo_text_style_when(
                 &theme_reader,
@@ -931,16 +913,11 @@ fn build_vector_document_bar(
                 |theme| theme.palette.text_muted,
             )),
         )
+        .with_child(Separator::vertical().length(18.0))
         .with_child(
-            Separator::vertical()
-                .length(18.0)
-                .theme_when(clone_dev_theme_reader(&theme_reader)),
-        )
-        .with_child(
-            vector_command_group("Vector view commands", &theme_reader)
+            vector_command_group("Vector view commands")
                 .with_child(
                     IconButton::new(IconGlyph::FitView, VECTOR_FIT_VIEW_NAME)
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(24.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -950,7 +927,6 @@ fn build_vector_document_bar(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::ActualSize, VECTOR_ACTUAL_SIZE_NAME)
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(24.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -960,10 +936,9 @@ fn build_vector_document_bar(
                 ),
         )
         .with_child(
-            vector_command_group("Vector zoom controls", &theme_reader)
+            vector_command_group("Vector zoom controls")
                 .with_child(
                     IconButton::new(IconGlyph::Remove, VECTOR_ZOOM_OUT_NAME)
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(24.0)
                         .icon_size(12.0)
                         .on_press_with_ctx(move |ctx| {
@@ -985,7 +960,6 @@ fn build_vector_document_bar(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::Add, VECTOR_ZOOM_IN_NAME)
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(24.0)
                         .icon_size(12.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1017,43 +991,30 @@ fn build_vector_properties_panel(
             Stack::vertical()
                 .gap(8.0)
                 .alignment(Alignment::Stretch)
-                .with_child(
-                    PanelSection::new(
-                        VECTOR_OBJECTS_NAME,
-                        build_vector_objects_panel(state.clone(), Rc::clone(&theme_reader)),
-                    )
-                    .theme_when(clone_dev_theme_reader(&theme_reader)),
-                )
-                .with_child(
-                    PanelSection::new(
-                        VECTOR_TRANSFORM_NAME,
-                        build_vector_transform_panel(state.clone(), Rc::clone(&theme_reader)),
-                    )
-                    .theme_when(clone_dev_theme_reader(&theme_reader)),
-                )
-                .with_child(
-                    PanelSection::new(
-                        VECTOR_APPEARANCE_NAME,
-                        build_vector_appearance_panel(state.clone(), Rc::clone(&theme_reader)),
-                    )
-                    .theme_when(clone_dev_theme_reader(&theme_reader)),
-                )
-                .with_child(
-                    PanelSection::new(
-                        VECTOR_ALIGNMENT_NAME,
-                        build_vector_alignment_panel(state.clone(), Rc::clone(&theme_reader)),
-                    )
-                    .theme_when(clone_dev_theme_reader(&theme_reader)),
-                ),
+                .with_child(PanelSection::new(
+                    VECTOR_OBJECTS_NAME,
+                    build_vector_objects_panel(state.clone()),
+                ))
+                .with_child(PanelSection::new(
+                    VECTOR_TRANSFORM_NAME,
+                    build_vector_transform_panel(state.clone(), Rc::clone(&theme_reader)),
+                ))
+                .with_child(PanelSection::new(
+                    VECTOR_APPEARANCE_NAME,
+                    build_vector_appearance_panel(state.clone(), Rc::clone(&theme_reader)),
+                ))
+                .with_child(PanelSection::new(
+                    VECTOR_ALIGNMENT_NAME,
+                    build_vector_alignment_panel(state.clone()),
+                )),
         ))
         .name("Vector controls"),
     )
     .name(VECTOR_PROPERTIES_NAME)
-    .theme_when(clone_dev_theme_reader(&theme_reader))
     .padding(Insets::ZERO)
 }
 
-fn build_vector_objects_panel(state: VectorDemoState, theme_reader: DevThemeReader) -> impl Widget {
+fn build_vector_objects_panel(state: VectorDemoState) -> impl Widget {
     let selected_state = state.clone();
     let visibility_state = state.clone();
     let lock_state = state.clone();
@@ -1066,7 +1027,6 @@ fn build_vector_objects_panel(state: VectorDemoState, theme_reader: DevThemeRead
 
     SizedBox::new().width(284.0).height(204.0).child(
         LayerList::new(VECTOR_OBJECTS_NAME)
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .layers(layers)
             .selected(state.selected_object_visual_index())
             .selected_when(move || Some(selected_state.selected_object_visual_index()))
@@ -1131,7 +1091,6 @@ fn build_vector_transform_panel(
             &theme_reader,
             VECTOR_CENTER_X_NAME,
             Slider::new(VECTOR_CENTER_X_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(-360.0, 360.0)
                 .step(1.0)
                 .value(x_reader_state.selected_center_x() as f64)
@@ -1146,7 +1105,6 @@ fn build_vector_transform_panel(
             &theme_reader,
             VECTOR_CENTER_Y_NAME,
             Slider::new(VECTOR_CENTER_Y_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(-240.0, 240.0)
                 .step(1.0)
                 .value(y_reader_state.selected_center_y() as f64)
@@ -1161,7 +1119,6 @@ fn build_vector_transform_panel(
             &theme_reader,
             VECTOR_WIDTH_NAME,
             Slider::new(VECTOR_WIDTH_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(
                     f64::from(VECTOR_MIN_OBJECT_SIZE),
                     f64::from(VECTOR_DOCUMENT_WIDTH),
@@ -1179,7 +1136,6 @@ fn build_vector_transform_panel(
             &theme_reader,
             VECTOR_HEIGHT_NAME,
             Slider::new(VECTOR_HEIGHT_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(
                     f64::from(VECTOR_MIN_OBJECT_SIZE),
                     f64::from(VECTOR_DOCUMENT_HEIGHT),
@@ -1197,7 +1153,6 @@ fn build_vector_transform_panel(
             &theme_reader,
             VECTOR_ROTATION_NAME,
             Slider::new(VECTOR_ROTATION_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(-180.0, 180.0)
                 .step(1.0)
                 .value(rotation_reader_state.selected_rotation() as f64)
@@ -1209,9 +1164,8 @@ fn build_vector_transform_panel(
             move || format!("{:.0} deg", rotation_label_state.selected_rotation()),
         ))
         .with_child(
-            vector_command_group("Transform commands", &theme_reader).with_child(
+            vector_command_group("Transform commands").with_child(
                 IconButton::new(IconGlyph::Restore, "Reset transform")
-                    .theme_when(clone_dev_theme_reader(&theme_reader))
                     .size(28.0)
                     .icon_size(14.0)
                     .on_press_with_ctx(move |ctx| {
@@ -1243,11 +1197,9 @@ fn build_vector_appearance_panel(
         .gap(6.0)
         .alignment(Alignment::Stretch)
         .with_child(vector_property_row_with_width(
-            &theme_reader,
             "Object color",
             104.0,
             ColorSwatch::new("Selected object color", color_state.selected_object_color())
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .size(Size::new(104.0, 32.0))
                 .color_when(move || color_state.selected_object_color())
                 .read_only(true),
@@ -1256,7 +1208,6 @@ fn build_vector_appearance_panel(
             &theme_reader,
             VECTOR_STROKE_WIDTH_NAME,
             Slider::new(VECTOR_STROKE_WIDTH_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(0.5, 24.0)
                 .step(0.5)
                 .value(stroke_reader_state.stroke_width() as f64)
@@ -1271,7 +1222,6 @@ fn build_vector_appearance_panel(
             &theme_reader,
             VECTOR_OPACITY_NAME,
             Slider::new(VECTOR_OPACITY_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(0.0, 1.0)
                 .step(0.01)
                 .value(opacity_reader_state.opacity() as f64)
@@ -1286,7 +1236,6 @@ fn build_vector_appearance_panel(
             &theme_reader,
             VECTOR_CORNER_RADIUS_NAME,
             Slider::new(VECTOR_CORNER_RADIUS_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .range(0.0, 96.0)
                 .step(1.0)
                 .value(corner_reader_state.corner_radius() as f64)
@@ -1298,10 +1247,8 @@ fn build_vector_appearance_panel(
             move || format!("{:.0}", corner_label_state.corner_radius()),
         ))
         .with_child(vector_property_row(
-            &theme_reader,
             VECTOR_FILL_RULE_NAME,
             Select::new(VECTOR_FILL_RULE_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .options(VECTOR_FILL_RULE_OPTIONS)
                 .selected(fill_reader_state.fill_rule())
                 .selected_when(move || Some(fill_reader_state.fill_rule()))
@@ -1312,10 +1259,7 @@ fn build_vector_appearance_panel(
         ))
 }
 
-fn build_vector_alignment_panel(
-    state: VectorDemoState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_vector_alignment_panel(state: VectorDemoState) -> impl Widget {
     let left_state = state.clone();
     let center_state = state.clone();
     let right_state = state.clone();
@@ -1327,10 +1271,9 @@ fn build_vector_alignment_panel(
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(
-            vector_command_group("Horizontal align", &theme_reader)
+            vector_command_group("Horizontal align")
                 .with_child(
                     IconButton::new(IconGlyph::ChevronLeft, "Align left")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1340,7 +1283,6 @@ fn build_vector_alignment_panel(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::Maximize, "Align center")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1350,7 +1292,6 @@ fn build_vector_alignment_panel(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::ChevronRight, "Align right")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1360,10 +1301,9 @@ fn build_vector_alignment_panel(
                 ),
         )
         .with_child(
-            vector_command_group("Vertical align", &theme_reader)
+            vector_command_group("Vertical align")
                 .with_child(
                     IconButton::new(IconGlyph::ChevronUp, "Align top")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1373,7 +1313,6 @@ fn build_vector_alignment_panel(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::Restore, "Align middle")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1383,7 +1322,6 @@ fn build_vector_alignment_panel(
                 )
                 .with_child(
                     IconButton::new(IconGlyph::ChevronDown, "Align bottom")
-                        .theme_when(clone_dev_theme_reader(&theme_reader))
                         .size(28.0)
                         .icon_size(14.0)
                         .on_press_with_ctx(move |ctx| {
@@ -1394,30 +1332,18 @@ fn build_vector_alignment_panel(
         )
 }
 
-fn vector_property_row<W>(
-    theme_reader: &DevThemeReader,
-    label: &'static str,
-    control: W,
-) -> PropertyRow
+fn vector_property_row<W>(label: &'static str, control: W) -> PropertyRow
 where
     W: Widget + 'static,
 {
-    PropertyRow::new(label, control)
-        .theme_when(clone_dev_theme_reader(theme_reader))
-        .inline()
-        .label_width(104.0)
+    PropertyRow::new(label, control).inline().label_width(104.0)
 }
 
-fn vector_property_row_with_width<W>(
-    theme_reader: &DevThemeReader,
-    label: &'static str,
-    width: f32,
-    control: W,
-) -> PropertyRow
+fn vector_property_row_with_width<W>(label: &'static str, width: f32, control: W) -> PropertyRow
 where
     W: Widget + 'static,
 {
-    vector_property_row(theme_reader, label, control).control_width(width)
+    vector_property_row(label, control).control_width(width)
 }
 
 fn vector_property_slider_row<W, F>(
@@ -1448,7 +1374,6 @@ where
                 ),
             ),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .inline()
     .label_width(82.0)
 }
@@ -1487,7 +1412,9 @@ struct VectorEditorCanvas {
     state: VectorDemoState,
     viewport_state: VectorCanvasViewportState,
     viewport: CanvasViewport,
-    theme_reader: DevThemeReader,
+    /// The theme the canvas inherits, kept for the view commands that run
+    /// outside a paint or layout pass.
+    theme: WidgetTheme,
     drag: Option<VectorCanvasDrag>,
     pan_drag: Option<VectorCanvasPanDrag>,
     hovered_object: Option<usize>,
@@ -1495,17 +1422,13 @@ struct VectorEditorCanvas {
 }
 
 impl VectorEditorCanvas {
-    fn new(
-        state: VectorDemoState,
-        viewport_state: VectorCanvasViewportState,
-        theme_reader: DevThemeReader,
-    ) -> Self {
+    fn new(state: VectorDemoState, viewport_state: VectorCanvasViewportState) -> Self {
         let viewport = viewport_state.viewport();
         Self {
             state,
             viewport_state,
             viewport,
-            theme_reader,
+            theme: WidgetTheme::default(),
             drag: None,
             pan_drag: None,
             hovered_object: None,
@@ -1514,7 +1437,7 @@ impl VectorEditorCanvas {
     }
 
     fn theme(&self) -> DefaultTheme {
-        (self.theme_reader)()
+        self.theme.get()
     }
 
     fn screen_center(bounds: Rect) -> Point {
@@ -1942,6 +1865,7 @@ impl VectorEditorCanvas {
 
 impl Widget for VectorEditorCanvas {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        self.theme.follow(ctx);
         if self.apply_pending_viewport_commands(ctx.bounds()) {
             self.publish_viewport_state(ctx.bounds());
             Self::request_edit_update(ctx);
@@ -2159,6 +2083,7 @@ impl Widget for VectorEditorCanvas {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let viewport_changed = self.apply_pending_viewport_commands(bounds);
         let state_changed = self.publish_viewport_state(bounds);
         if viewport_changed || state_changed {
@@ -2168,6 +2093,7 @@ impl Widget for VectorEditorCanvas {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let bounds = ctx.bounds();
         let theme = self.theme();
         ctx.fill_rect(bounds, theme.palette.surface);
@@ -2792,9 +2718,11 @@ mod tests {
 
     fn build_vector_canvas_test_application_with_state(state: VectorDemoState) -> Application {
         let viewport_state = VectorCanvasViewportState::new();
-        Application::new().window(WindowBuilder::new().title(VECTOR_EDITOR_TAB_LABEL).root(
-            VectorEditorCanvas::new(state, viewport_state, default_dev_theme_reader()),
-        ))
+        Application::new().window(
+            WindowBuilder::new()
+                .title(VECTOR_EDITOR_TAB_LABEL)
+                .root(VectorEditorCanvas::new(state, viewport_state)),
+        )
     }
 
     fn solid_stroke_colors(output: &RenderOutput) -> Vec<Color> {

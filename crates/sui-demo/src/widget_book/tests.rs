@@ -1,9 +1,9 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Instant};
+use std::{collections::HashSet, time::Instant};
 
 use sui::{
     App, DefaultTheme, Event, Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind,
-    Rect, RenderOutput, Result, Runtime, SemanticsNode, SemanticsRole, SemanticsValue, Size,
-    SizedBox, Vector, Window, WindowEvent, WindowId,
+    Rect, RenderOutput, Result, Runtime, SemanticsNode, SemanticsRole, SemanticsValue, Signal,
+    Size, SizedBox, Vector, Window, WindowEvent, WindowId,
 };
 use sui_testing::prelude::*;
 
@@ -535,10 +535,10 @@ fn theme_switch_rebuilds_stories_with_the_selected_theme() -> Result<()> {
 
 #[test]
 fn embedded_book_follows_the_application_theme_by_default() -> Result<()> {
-    let theme = Rc::new(RefCell::new(DefaultTheme::dark()));
+    let theme = Signal::new(DefaultTheme::dark());
     let (mut runtime, window_id) = build_runtime(
         Size::new(1280.0, 800.0),
-        build_widget_book_gallery_with_theme(mutable_theme_reader(Rc::clone(&theme))),
+        build_widget_book_gallery_with_theme(theme.clone()),
     )?;
     let output = runtime.render(window_id)?;
     let switch = node(
@@ -558,12 +558,8 @@ fn embedded_book_follows_the_application_theme_by_default() -> Result<()> {
     assert_eq!(switch.value, Some(SemanticsValue::Text("App".to_string())));
     assert!(solid_fill_colors(&output).contains(&DefaultTheme::dark().colors.neutrals.window));
 
-    // Hosts invalidate the window when their theme changes.
-    *theme.borrow_mut() = DefaultTheme::neutral();
-    runtime.handle_event(
-        window_id,
-        Event::Window(WindowEvent::Resized(Size::new(1280.0, 800.0))),
-    )?;
+    // The book's scope follows the host's theme, with no request from it.
+    theme.set(DefaultTheme::neutral());
     let output = runtime.render(window_id)?;
     assert!(
         solid_fill_colors(&output).contains(&DefaultTheme::neutral().colors.neutrals.window),
@@ -573,12 +569,22 @@ fn embedded_book_follows_the_application_theme_by_default() -> Result<()> {
 }
 
 #[test]
-fn embedded_book_repaints_when_the_theme_reader_changes() -> Result<()> {
-    assert_widget_repaints_after_theme_change(
-        WINDOW_TITLE,
+fn embedded_book_repaints_when_the_application_theme_changes() -> Result<()> {
+    let theme = Signal::new(DefaultTheme::default());
+    let (mut runtime, window_id) = build_runtime(
         Size::new(1280.0, 760.0),
-        build_widget_book_gallery_with_theme,
-    )
+        build_widget_book_gallery_with_theme(theme.clone()),
+    )?;
+    let light = runtime.render(window_id)?;
+
+    theme.set(DefaultTheme::dark());
+    let dark = runtime.render(window_id)?;
+
+    assert_ne!(
+        light.frame.scene, dark.frame.scene,
+        "the embedded book should repaint when the application theme changes"
+    );
+    Ok(())
 }
 
 #[test]
@@ -739,7 +745,7 @@ fn widget_book_gallery_scroll_bar_uses_themed_metrics() {
     let output = render_widget_with_size(
         WINDOW_TITLE,
         Size::new(1280.0, 420.0),
-        build_widget_book_gallery_with_theme(theme_reader(theme)),
+        build_widget_book_gallery_with_theme(Signal::new(theme)),
     );
     let scroll_bar = node(
         &output.semantics,

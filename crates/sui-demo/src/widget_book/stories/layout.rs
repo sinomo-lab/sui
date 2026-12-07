@@ -148,7 +148,7 @@ fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
     let live = Signal::new(DefaultTheme::light());
     let switch = {
         let live = live.clone();
-        Button::new("Switch theme").theme(theme).on_press(move || {
+        Button::new("Switch theme").on_press(move || {
             let next = if live.get().colors.scheme == ThemeColorScheme::Light {
                 DefaultTheme::dark()
             } else {
@@ -231,7 +231,7 @@ fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
                     rows(&|alignment| {
                         row(alignment)
                             .with_child(ctx.text("Draft").font_size(20.0))
-                            .with_child(Button::new("Publish").theme(theme))
+                            .with_child(Button::new("Publish"))
                     }),
                 ),
                 (
@@ -248,7 +248,7 @@ fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
                                 },
                                 ctx.muted("82% used").font_size(12.0),
                             ))
-                            .with_child(IconButton::new(IconGlyph::Search, "Search").theme(theme))
+                            .with_child(IconButton::new(IconGlyph::Search, "Search"))
                     }),
                 ),
             ],
@@ -268,7 +268,7 @@ fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
                     FlexItem::new().align_self(Alignment::Baseline),
                 )
                 .with_item(
-                    IconButton::new(IconGlyph::Search, "Search").theme(theme),
+                    IconButton::new(IconGlyph::Search, "Search"),
                     FlexItem::new().align_self(Alignment::Baseline),
                 ),
         ),
@@ -282,9 +282,7 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
             name,
             boxed(CursorRegion::new(
                 icon,
-                Surface::panel(ctx.text("Point here"))
-                    .theme(theme)
-                    .padding(Insets::all(12.0)),
+                Surface::panel(ctx.text("Point here")).padding(Insets::all(12.0)),
             )),
         )
     };
@@ -309,14 +307,12 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
                     "Text field",
                     boxed(sized(
                         180.0,
-                        TextInput::new("Cursor story field")
-                            .placeholder("Text cursor")
-                            .theme(theme),
+                        TextInput::new("Cursor story field").placeholder("Text cursor"),
                     )),
                 ),
                 (
                     "Link",
-                    boxed(Link::new("Pointing hand", "https://example.com").theme(theme)),
+                    boxed(Link::new("Pointing hand", "https://example.com")),
                 ),
                 (
                     "Selectable text",
@@ -328,11 +324,8 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
                         CursorIcon::Pointer,
                         Surface::panel(sized(
                             140.0,
-                            TextInput::new("Cursor story nested field")
-                                .placeholder("Still text")
-                                .theme(theme),
+                            TextInput::new("Cursor story nested field").placeholder("Still text"),
                         ))
-                        .theme(theme)
                         .padding(Insets::all(12.0)),
                     )),
                 ),
@@ -393,8 +386,7 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                         boxed(
                             Surface::panel(card(label))
                                 .corner_radius(10.0)
-                                .shadow(token)
-                                .theme(theme),
+                                .shadow(token),
                         ),
                     )
                 })
@@ -411,8 +403,7 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                         boxed(
                             Surface::field(card(label))
                                 .corner_radius(10.0)
-                                .shadow(token)
-                                .theme(theme),
+                                .shadow(token),
                         ),
                     )
                 })
@@ -427,8 +418,7 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                     boxed(
                         Surface::panel(card("Live"))
                             .corner_radius(10.0)
-                            .glow(GlowTone::Accent)
-                            .theme(theme),
+                            .glow(GlowTone::Accent),
                     ),
                 ),
                 (
@@ -436,18 +426,11 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                     boxed(
                         Surface::panel(card("Voice"))
                             .corner_radius(32.0)
-                            .glow(GlowTone::Secondary)
-                            .theme(theme),
+                            .glow(GlowTone::Secondary),
                     ),
                 ),
-                (
-                    "Primary action",
-                    boxed(Button::primary("Publish").theme(theme)),
-                ),
-                (
-                    "Busy",
-                    boxed(Spinner::new("Syncing").label("Syncing").theme(theme)),
-                ),
+                ("Primary action", boxed(Button::primary("Publish"))),
+                ("Busy", boxed(Spinner::new("Syncing").label("Syncing"))),
                 (
                     "Shadow box",
                     boxed(
@@ -456,8 +439,7 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                         ))
                         .corner_radius(12.0)
                         .shadow(|theme| theme.shadows.box_shadow.md)
-                        .glow(GlowTone::Secondary)
-                        .theme(theme),
+                        .glow(GlowTone::Secondary),
                     ),
                 ),
             ],
@@ -466,14 +448,8 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
             theme,
             "Under a translucent fill",
             vec![
-                (
-                    "Behind",
-                    boxed(Translucent::new(theme, ShadowPlacement::Behind)),
-                ),
-                (
-                    "Outside",
-                    boxed(Translucent::new(theme, ShadowPlacement::Outside)),
-                ),
+                ("Behind", boxed(Translucent::new(ShadowPlacement::Behind))),
+                ("Outside", boxed(Translucent::new(ShadowPlacement::Outside))),
             ],
         ),
     ]
@@ -496,13 +472,12 @@ impl Widget for ColorSwatch {
 /// the fill, outside leaves the box clear. The shadow takes the accent color
 /// so it shows on dark backgrounds too, where a black one would not.
 struct Translucent {
-    theme: DefaultTheme,
     placement: ShadowPlacement,
 }
 
 impl Translucent {
-    fn new(theme: DefaultTheme, placement: ShadowPlacement) -> Self {
-        Self { theme, placement }
+    fn new(placement: ShadowPlacement) -> Self {
+        Self { placement }
     }
 }
 
@@ -513,7 +488,7 @@ impl Widget for Translucent {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let palette = self.theme.palette;
+        let palette = ctx.theme().palette;
         let shadow = ShadowParams::new(0.0, 8.0, 18.0, 0.0, palette.accent.with_alpha(0.6))
             .with_placement(self.placement);
         ctx.draw_shadow(bounds, [10.0; 4], shadow);
@@ -579,8 +554,7 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                         boxed(
                             Surface::new(role, tile(label, muted))
                                 .border(SurfaceBorder::All)
-                                .corner_radius(8.0)
-                                .theme(theme),
+                                .corner_radius(8.0),
                         ),
                     )
                 })
@@ -597,8 +571,7 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                         boxed(
                             Surface::panel(tile(label, muted))
                                 .elevation(elevation)
-                                .corner_radius(8.0)
-                                .theme(theme),
+                                .corner_radius(8.0),
                         ),
                     )
                 })
@@ -623,8 +596,7 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                             ))
                             .appearance(appearance)
                             .tone(tone)
-                            .corner_radius(8.0)
-                            .theme(theme),
+                            .corner_radius(8.0),
                         ),
                     )
                 })
@@ -640,24 +612,14 @@ fn separator(ctx: &StoryCtx) -> Vec<Section> {
             theme,
             "Separators",
             vec![
-                (
-                    "Horizontal",
-                    boxed(sized(200.0, Separator::horizontal().theme(theme))),
-                ),
+                ("Horizontal", boxed(sized(200.0, Separator::horizontal()))),
                 (
                     "Inset",
-                    boxed(sized(
-                        200.0,
-                        Separator::horizontal().inset(24.0).theme(theme),
-                    )),
+                    boxed(sized(200.0, Separator::horizontal().inset(24.0))),
                 ),
                 (
                     "Vertical",
-                    boxed(
-                        SizedBox::new()
-                            .height(48.0)
-                            .child(Separator::vertical().theme(theme)),
-                    ),
+                    boxed(SizedBox::new().height(48.0).child(Separator::vertical())),
                 ),
             ],
         ),
@@ -665,25 +627,17 @@ fn separator(ctx: &StoryCtx) -> Vec<Section> {
             theme,
             "Section label",
             vec![
-                (
-                    "Default",
-                    boxed(SectionLabel::new("Inspector").theme(theme)),
-                ),
+                ("Default", boxed(SectionLabel::new("Inspector"))),
                 (
                     "Accent",
-                    boxed(
-                        SectionLabel::new("Recent")
-                            .color(theme.palette.accent)
-                            .theme(theme),
-                    ),
+                    boxed(SectionLabel::new("Recent").color(theme.palette.accent)),
                 ),
             ],
         ),
     ]
 }
 
-fn form_section(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn form_section(_ctx: &StoryCtx) -> Vec<Section> {
     vec![example(
         "",
         sized(
@@ -693,42 +647,30 @@ fn form_section(ctx: &StoryCtx) -> Vec<Section> {
                 FieldGroup::new()
                     .fill_width(true)
                     .gap(10.0)
-                    .with_child(
-                        FormRow::new(
-                            "Target",
-                            TextInput::new("Publish target")
-                                .value("staging")
-                                .theme(theme),
-                        )
-                        .theme(theme),
-                    )
-                    .with_child(
-                        FormRow::new(
-                            "Channel",
-                            Select::new("Publish channel")
-                                .options(["Stable", "Beta", "Nightly"])
-                                .selected(1)
-                                .theme(theme),
-                        )
-                        .theme(theme),
-                    )
+                    .with_child(FormRow::new(
+                        "Target",
+                        TextInput::new("Publish target").value("staging"),
+                    ))
+                    .with_child(FormRow::new(
+                        "Channel",
+                        Select::new("Publish channel")
+                            .options(["Stable", "Beta", "Nightly"])
+                            .selected(1),
+                    ))
                     .with_child(
                         PropertyRow::new(
                             "Opacity",
                             Slider::new("Opacity property value")
                                 .range(0.0, 100.0)
-                                .value(72.0)
-                                .theme(theme),
+                                .value(72.0),
                         )
-                        .inline()
-                        .theme(theme),
+                        .inline(),
                     )
-                    .with_child(DetailRow::new("Last publish", "2 min ago").theme(theme))
-                    .with_child(DetailRow::new("Build", "sui-042 (release)").theme(theme)),
+                    .with_child(DetailRow::new("Last publish", "2 min ago"))
+                    .with_child(DetailRow::new("Build", "sui-042 (release)")),
             )
             .description("Applies to every environment in this cluster.")
-            .header_action(Button::new("Reset").theme(theme))
-            .theme(theme),
+            .header_action(Button::new("Reset")),
         ),
     )]
 }
@@ -760,18 +702,15 @@ fn panel_section(ctx: &StoryCtx) -> Vec<Section> {
                                     "Layer",
                                     details("Blend: Screen", "Mask feather: 8 px"),
                                 )
-                                .collapsible(true)
-                                .theme(theme),
+                                .collapsible(true),
                             )
                             .with_child(
                                 PanelSection::new("Effects", details("Glow", "Drop shadow"))
                                     .collapsible(true)
-                                    .expanded(false)
-                                    .theme(theme),
+                                    .expanded(false),
                             ),
                     )
-                    .name("Inspector dock panel")
-                    .theme(theme),
+                    .name("Inspector dock panel"),
                 )),
             ),
             (
@@ -779,11 +718,10 @@ fn panel_section(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(sized(
                     260.0,
                     PanelSection::new("Transform", details("X 120  Y 48", "Rotation 0°"))
-                        .header_action(
-                            IconButton::new(IconGlyph::MoreHorizontal, "Transform options")
-                                .theme(theme),
-                        )
-                        .theme(theme),
+                        .header_action(IconButton::new(
+                            IconGlyph::MoreHorizontal,
+                            "Transform options",
+                        )),
                 )),
             ),
         ],
@@ -791,7 +729,6 @@ fn panel_section(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn split_view(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let pane = |title: &str, detail: &str, role: SurfaceRole| {
         Surface::new(
             role,
@@ -803,7 +740,6 @@ fn split_view(ctx: &StoryCtx) -> Vec<Section> {
         )
         .padding(Insets::all(14.0))
         .fill()
-        .theme(theme)
     };
     vec![
         example(
@@ -823,8 +759,7 @@ fn split_view(ctx: &StoryCtx) -> Vec<Section> {
                 )
                 .name(SPLIT_VIEW_NAME)
                 .ratio(0.62)
-                .min_second(160.0)
-                .theme(theme),
+                .min_second(160.0),
             ),
         ),
         example(
@@ -835,8 +770,7 @@ fn split_view(ctx: &StoryCtx) -> Vec<Section> {
                     pane("Console", "Build output", SurfaceRole::Panel),
                 )
                 .name("Console split")
-                .ratio(0.6)
-                .theme(theme),
+                .ratio(0.6),
             ),
         ),
     ]
@@ -879,7 +813,6 @@ fn dock_workspace(ctx: &StoryCtx) -> Vec<Section> {
     .expect("the story layout is valid");
     let workspace = DockWorkspace::new(state)
         .name("Story dock workspace")
-        .theme(theme)
         .with_panel(
             FILES,
             DockPanelOptions::new("Files")
@@ -945,7 +878,6 @@ fn dock_body(theme: DefaultTheme, title: &str, detail: &str) -> Surface {
     )
     .padding(Insets::all(14.0))
     .fill()
-    .theme(theme)
 }
 
 /// A workspace whose document tabs are created by its panel builder and
@@ -969,7 +901,6 @@ fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
     .expect("the story layout is valid");
     let workspace = DockWorkspace::new(state.clone())
         .name("Story runtime dock workspace")
-        .theme(theme)
         .with_panel(
             first,
             document_options(1),
@@ -1001,7 +932,6 @@ fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
         let mut next = FIRST_DOCUMENT + 1;
         Button::new("New document")
             .icon(IconGlyph::Add)
-            .theme(theme)
             .on_press(move || {
                 // The center of the root joins the first tab group, which is
                 // the document group while any document is open.
@@ -1017,7 +947,6 @@ fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
     };
     let show_console = Button::new("Show console")
         .appearance(ButtonAppearance::Outline)
-        .theme(theme)
         .on_press(move || {
             let _ = state.show(CONSOLE);
         });
@@ -1035,14 +964,11 @@ fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
 }
 
 /// Outlines a layout sample so panes that share the stage color stay visible.
-fn framed<W>(theme: DefaultTheme, child: W) -> Surface
+fn framed<W>(child: W) -> Surface
 where
     W: Widget + 'static,
 {
-    Surface::window(child)
-        .border(SurfaceBorder::All)
-        .fill()
-        .theme(theme)
+    Surface::window(child).border(SurfaceBorder::All).fill()
 }
 
 fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
@@ -1051,7 +977,6 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
         Surface::new(role, ctx.muted(label))
             .padding(Insets::all(10.0))
             .fill()
-            .theme(theme)
     };
     vec![strip(
         theme,
@@ -1061,10 +986,9 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
                 "Fixed pane split",
                 boxed(
                     SizedBox::new().width(280.0).height(130.0).child(framed(
-                        theme,
                         FixedPaneSplit::horizontal(
                             fill(SurfaceRole::Sidebar, "Fixed 96 px"),
-                            Separator::vertical().theme(theme),
+                            Separator::vertical(),
                             fill(SurfaceRole::Window, "Flexible"),
                         )
                         .fixed_first(96.0)
@@ -1076,7 +1000,6 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
                 "Dock",
                 boxed(
                     SizedBox::new().width(280.0).height(130.0).child(framed(
-                        theme,
                         Dock::new(fill(SurfaceRole::Window, "Body fills the rest"))
                             .top(32.0, fill(SurfaceRole::Titlebar, "Top slot"))
                             .bottom(32.0, fill(SurfaceRole::Titlebar, "Bottom slot")),
@@ -1085,17 +1008,12 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
             ),
             (
                 "Measured bottom dock",
-                boxed(
-                    SizedBox::new().width(280.0).height(130.0).child(framed(
-                        theme,
-                        MeasuredBottomDock::new(
-                            fill(SurfaceRole::Window, "Body"),
-                            StatusBar::new()
-                                .text_segment("Measured footer")
-                                .theme(theme),
-                        ),
-                    )),
-                ),
+                boxed(SizedBox::new().width(280.0).height(130.0).child(framed(
+                    MeasuredBottomDock::new(
+                        fill(SurfaceRole::Window, "Body"),
+                        StatusBar::new().text_segment("Measured footer"),
+                    ),
+                ))),
             ),
             (
                 "Trailing slot row",
@@ -1103,9 +1021,7 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
                     SizedBox::new().width(280.0).height(34.0).child(
                         TrailingSlotRow::new(
                             ctx.text("Replication"),
-                            StatusBadge::new("Active")
-                                .tone(SemanticTone::Success)
-                                .theme(theme),
+                            StatusBadge::new("Active").tone(SemanticTone::Success),
                         )
                         .trailing_width(96.0)
                         .trailing_height(28.0)
@@ -1129,8 +1045,7 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
         VirtualScrollView::new()
             .name("Virtual scroll sample")
             .padding(Insets::all(10.0))
-            .gap(8.0)
-            .theme(theme),
+            .gap(8.0),
         |view, index| view.with_child(ctx.text(format!("Virtual row {index}"))),
     );
     vec![strip(
@@ -1143,11 +1058,9 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
                     SizedBox::new().width(240.0).height(140.0).child(
                         Surface::field(
                             ScrollView::vertical(Padding::all(10.0, rows("Scroll item")))
-                                .name("Inner scroll view")
-                                .theme(theme),
+                                .name("Inner scroll view"),
                         )
-                        .fill()
-                        .theme(theme),
+                        .fill(),
                     ),
                 ),
             ),
@@ -1157,7 +1070,7 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
                     SizedBox::new()
                         .width(240.0)
                         .height(140.0)
-                        .child(Surface::field(virtual_rows).fill().theme(theme)),
+                        .child(Surface::field(virtual_rows).fill()),
                 ),
             ),
         ],

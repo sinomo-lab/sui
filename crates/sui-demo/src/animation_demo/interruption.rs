@@ -11,7 +11,7 @@ use sui::{
 };
 
 use super::{MotionDemoState, draw_text, hairline, paint_card, stroke_polyline};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
 
 pub(crate) const INTERRUPTION_COMPARISON_NAME: &str = "Interruption comparison";
 pub(crate) const FLING_PAD_NAME: &str = "Fling pad";
@@ -42,7 +42,7 @@ pub(super) fn section(state: MotionDemoState, theme_reader: DevThemeReader) -> i
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Start)
         .with_item(
-            InterruptionComparison::new(Rc::clone(&theme_reader)),
+            InterruptionComparison::new(),
             FlexItem::new()
                 .basis_gap_aware_fraction(0.62)
                 .min_width(460.0),
@@ -69,11 +69,10 @@ pub(super) fn section(state: MotionDemoState, theme_reader: DevThemeReader) -> i
                             SegmentedControl::new(FLING_SPRING_NAME)
                                 .segments(FLING_SPRINGS.map(|(label, _)| label))
                                 .selected_when(move || Some(selected.get()))
-                                .theme_when(clone_dev_theme_reader(&theme_reader))
                                 .on_change(move |index, _| change.set(index)),
                         ),
                 )
-                .with_child(FlingPad::new(state, spring_choice, theme_reader)),
+                .with_child(FlingPad::new(state, spring_choice)),
             FlexItem::new()
                 .basis_gap_aware_fraction(0.38)
                 .min_width(300.0),
@@ -165,14 +164,12 @@ impl RetargetPair {
 }
 
 struct InterruptionComparison {
-    theme_reader: DevThemeReader,
     pair: RetargetPair,
 }
 
 impl InterruptionComparison {
-    fn new(theme_reader: DevThemeReader) -> Self {
+    fn new() -> Self {
         Self {
-            theme_reader,
             pair: RetargetPair::new(),
         }
     }
@@ -281,7 +278,7 @@ impl Widget for InterruptionComparison {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         paint_card(ctx, bounds, theme);
         let inner = bounds.inflate(-16.0, -16.0);
@@ -415,22 +412,16 @@ impl FlingPuck {
 struct FlingPad {
     state: MotionDemoState,
     spring_choice: Rc<Cell<usize>>,
-    theme_reader: DevThemeReader,
     puck: FlingPuck,
     dragging: Option<(u64, Vector)>,
     trail: VecDeque<Vector>,
 }
 
 impl FlingPad {
-    fn new(
-        state: MotionDemoState,
-        spring_choice: Rc<Cell<usize>>,
-        theme_reader: DevThemeReader,
-    ) -> Self {
+    fn new(state: MotionDemoState, spring_choice: Rc<Cell<usize>>) -> Self {
         Self {
             state,
             spring_choice,
-            theme_reader,
             puck: FlingPuck::new(),
             dragging: None,
             trail: VecDeque::with_capacity(FLING_TRAIL),
@@ -532,7 +523,7 @@ impl Widget for FlingPad {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         paint_card(ctx, bounds, theme);

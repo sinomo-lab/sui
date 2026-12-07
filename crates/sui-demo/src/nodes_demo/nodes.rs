@@ -2,13 +2,11 @@
 //! node's frame and its ports' names; these draw its title, its result, and
 //! its controls, which edit the node's data in the graph's state.
 
-use std::rc::Rc;
-
 use sui::{Observable, Rect, Selector, Signal, prelude::*};
 use sui_nodes::{GraphSnapshot, NodeId, NodeSignal};
 
 use super::lab::{Evaluation, HEADER, LabNode, LabState, Op, ROW, Value, contrast_grade, hex, mix};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 type EvaluationSource =
@@ -106,7 +104,6 @@ where
         .gap(8.0)
         .align_items(Alignment::Center)
         .with_child(Swatch::new(
-            &lab.theme_reader,
             Selector::new("Result color", value, as_color),
             Some(Size::new(22.0, 22.0)),
         ))
@@ -143,7 +140,6 @@ pub(super) fn color_node(
     let write = lab.state.clone();
     let edit = id.clone();
     let hue = Slider::new(format!("{} hue", node.get().label))
-        .theme_when(clone_dev_theme_reader(&lab.theme_reader))
         .range(0.0, 360.0)
         .step(1.0)
         .value_when(move || match read.get().data.op {
@@ -180,7 +176,6 @@ pub(super) fn number_node(
     let write = lab.state.clone();
     let edit = id.clone();
     let value = Slider::new(format!("{} value", node.get().label))
-        .theme_when(clone_dev_theme_reader(&lab.theme_reader))
         .range(0.0, 1.0)
         .step(0.01)
         .value_when(move || match read.get().data.op {
@@ -290,7 +285,6 @@ pub(super) fn preview_node(
             .alignment(Alignment::Stretch)
             .with_child(SizedBox::new().height(ROW))
             .with_child(Swatch::new(
-                &lab.theme_reader,
                 Selector::new("Preview color", color, as_color),
                 Some(Size::new(156.0, 50.0)),
             ))
@@ -324,7 +318,7 @@ pub(super) fn gradient_node(
         Stack::vertical()
             .alignment(Alignment::Stretch)
             .with_child(SizedBox::new().height(2.0 * ROW + 4.0))
-            .with_child(GradientBar::new(&lab.theme_reader, ends)),
+            .with_child(GradientBar::new(ends)),
     )
 }
 
@@ -334,18 +328,16 @@ pub(super) fn group_node(node: NodeSignal<LabNode>, lab: &LabContext) -> impl Wi
 
 /// A rounded patch of a color, or an empty outline while there is none.
 struct Swatch {
-    theme_reader: DevThemeReader,
     color: Box<dyn Observable<Option<Color>>>,
     size: Option<Size>,
 }
 
 impl Swatch {
-    fn new<O>(theme_reader: &DevThemeReader, color: O, size: Option<Size>) -> Self
+    fn new<O>(color: O, size: Option<Size>) -> Self
     where
         O: Observable<Option<Color>> + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             color: Box::new(color),
             size,
         }
@@ -358,7 +350,7 @@ impl Widget for Swatch {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let shape = Path::rounded_rect(bounds, 6.0);
         match ctx.observe(self.color.as_ref()) {
@@ -373,17 +365,15 @@ impl Widget for Swatch {
 
 /// The colors between two ends, blended in OKLab.
 struct GradientBar {
-    theme_reader: DevThemeReader,
     ends: Box<dyn Observable<Option<(Color, Color)>>>,
 }
 
 impl GradientBar {
-    fn new<O>(theme_reader: &DevThemeReader, ends: O) -> Self
+    fn new<O>(ends: O) -> Self
     where
         O: Observable<Option<(Color, Color)>> + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             ends: Box::new(ends),
         }
     }
@@ -396,7 +386,7 @@ impl Widget for GradientBar {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         const STEPS: usize = 24;
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let shape = Path::rounded_rect(bounds, 6.0);
         let Some((from, to)) = ctx.observe(self.ends.as_ref()) else {

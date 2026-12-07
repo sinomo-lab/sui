@@ -84,9 +84,7 @@ fn menu(ctx: &StoryCtx) -> Vec<Section> {
                 "Resting",
                 boxed(sized(
                     240.0,
-                    Menu::new("Command menu")
-                        .items(command_items())
-                        .theme(theme),
+                    Menu::new("Command menu").items(command_items()),
                 )),
             ),
             (
@@ -95,8 +93,7 @@ fn menu(ctx: &StoryCtx) -> Vec<Section> {
                     240.0,
                     Menu::new("Command menu, highlighted")
                         .items(command_items())
-                        .highlighted(1)
-                        .theme(theme),
+                        .highlighted(1),
                 )),
             ),
         ],
@@ -105,11 +102,7 @@ fn menu(ctx: &StoryCtx) -> Vec<Section> {
 
 fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
-    let target = |label: &str| {
-        Surface::field(ctx.muted(label))
-            .padding(Insets::all(12.0))
-            .theme(theme)
-    };
+    let target = |label: &str| Surface::field(ctx.muted(label)).padding(Insets::all(12.0));
     let items = || {
         [
             MenuItem::new("Rename"),
@@ -135,7 +128,6 @@ fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     ContextMenu::new("Layer context menu", target("Layer 08"))
                         .items(items())
-                        .theme(theme)
                         .show_inline()
                         .highlighted_path([1]),
                 ),
@@ -145,7 +137,6 @@ fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     ContextMenu::new("Nested layer context menu", target("Layer 12"))
                         .items(items())
-                        .theme(theme)
                         .show_inline()
                         .highlighted_path([2, 1]),
                 ),
@@ -156,25 +147,20 @@ fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
 
 fn tooltip(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
-    let trigger = |label: &str| Button::new(label).theme(theme);
+    let trigger = |label: &str| Button::new(label);
     vec![strip(
         theme,
         "",
         vec![
             (
                 "Above",
-                boxed(
-                    Tooltip::new("Copy link to clipboard", trigger("Share"))
-                        .theme(theme)
-                        .show_inline(),
-                ),
+                boxed(Tooltip::new("Copy link to clipboard", trigger("Share")).show_inline()),
             ),
             (
                 "Below",
                 boxed(
                     Tooltip::new("Undo the last edit", trigger("Undo"))
                         .placement(TooltipPlacement::Below)
-                        .theme(theme)
                         .show_inline(),
                 ),
             ),
@@ -184,7 +170,6 @@ fn tooltip(ctx: &StoryCtx) -> Vec<Section> {
                     Tooltip::new("Enter sends, Shift+Enter adds a line", trigger("Send"))
                         .alignment(TooltipAlignment::Start)
                         .placement(TooltipPlacement::Below)
-                        .theme(theme)
                         .show_inline(),
                 ),
             ),
@@ -210,10 +195,9 @@ fn popover(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     Popover::new(
                         "Layer details",
-                        Button::new("Details").theme(theme),
+                        Button::new("Details"),
                         content("Blend: Screen at 72%", "Mask feather: 8 px"),
                     )
-                    .theme(theme)
                     .show_inline(),
                 ),
             ),
@@ -222,11 +206,10 @@ fn popover(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     Popover::new(
                         "Share options",
-                        Button::primary("Share").theme(theme),
+                        Button::primary("Share"),
                         content("Anyone with the link", "Can view and comment"),
                     )
                     .alignment(PopoverAlignment::End)
-                    .theme(theme)
                     .show_inline(),
                 ),
             ),
@@ -253,7 +236,6 @@ fn dialog(ctx: &StoryCtx) -> Vec<Section> {
                         .description("Applies to every document in this project.")
                         .secondary_action("Cancel", || {})
                         .primary_action("Apply", || {})
-                        .theme(theme)
                         .show_inline(),
                 )),
             ),
@@ -267,12 +249,10 @@ fn dialog(ctx: &StoryCtx) -> Vec<Section> {
                     )
                     .header_action(
                         IconButton::new(IconGlyph::Close, "Close dialog")
-                            .appearance(ButtonAppearance::Ghost)
-                            .theme(theme),
+                            .appearance(ButtonAppearance::Ghost),
                     )
                     .secondary_action("Keep layers", || {})
-                    .action(Button::danger("Delete").theme(theme))
-                    .theme(theme)
+                    .action(Button::danger("Delete"))
                     .show_inline(),
                 )),
             ),
@@ -287,10 +267,7 @@ fn notification(ctx: &StoryCtx) -> Vec<Section> {
         for notification in notifications {
             center.push(notification);
         }
-        NotificationHost::new(center)
-            .theme(theme)
-            .width(280.0)
-            .show_inline()
+        NotificationHost::new(center).width(280.0).show_inline()
     };
     let tones = [
         (SemanticTone::Accent, "New comment", IconGlyph::Chat),

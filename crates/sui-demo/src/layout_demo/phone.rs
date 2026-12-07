@@ -1,14 +1,12 @@
 //! A phone drawn around content, with the system bars and keyboard a safe
 //! area keeps the content clear of.
 
-use std::rc::Rc;
-
 use sui::{
     Rect, SafeAreaInsets, SemanticsNode, SemanticsRole, SemanticsValue, Signal,
     WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line, prelude::*,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 /// The status bar and the notch in it.
 const STATUS_BAR: f32 = 44.0;
@@ -38,18 +36,16 @@ pub(super) fn insets_text(insets: SafeAreaInsets) -> String {
 
 /// Draws a phone around `child`, which fills its screen.
 pub(super) struct PhoneMock {
-    theme_reader: DevThemeReader,
     keyboard: Signal<bool>,
     child: SingleChild,
 }
 
 impl PhoneMock {
-    pub(super) fn new<W>(theme_reader: &DevThemeReader, keyboard: &Signal<bool>, child: W) -> Self
+    pub(super) fn new<W>(keyboard: &Signal<bool>, child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             keyboard: keyboard.clone(),
             child: SingleChild::new(child),
         }
@@ -81,7 +77,7 @@ impl Widget for PhoneMock {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let keyboard = ctx.observe(&self.keyboard);
         let body = theme.palette.text;
         let screen = screen_rect(ctx.bounds());

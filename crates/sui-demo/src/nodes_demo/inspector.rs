@@ -7,7 +7,7 @@ use sui_nodes::{EdgeId, GraphSnapshot, NodeId};
 use super::lab::{LabNode, Op, evaluate};
 use super::nodes::describe_value;
 use super::{EDGE_STYLES, Page, count_of, style_index};
-use crate::app::{DemoTextRole, clone_dev_theme_reader};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 pub(super) const NODE_NAME: &str = "Node name";
@@ -79,7 +79,6 @@ fn node_inspector(page: &Page, id: &NodeId) -> impl Widget + use<> {
     let rename = page.state.clone();
     let rename_id = id.clone();
     let name = TextInput::new(NODE_NAME)
-        .theme_when(clone_dev_theme_reader(&page.theme_reader))
         .value(node.label.clone())
         .on_change(move |text| {
             // Typing a name is one undo step, however many keys it takes.
@@ -194,7 +193,6 @@ fn edge_inspector(page: &Page, id: &EdgeId) -> impl Widget + use<> {
         let read_id = id.clone();
         let page = page.clone();
         Select::new(SELECTED_EDGE_STYLE)
-            .theme_when(clone_dev_theme_reader(&page.theme_reader))
             .options(EDGE_STYLES.map(|(label, _)| label))
             .selected_when(move || read.edge(&read_id).map(|edge| style_index(edge.kind)))
             .on_change(move |index, _| page.set_edge_style(EDGE_STYLES[index].1))
@@ -205,7 +203,6 @@ fn edge_inspector(page: &Page, id: &EdgeId) -> impl Widget + use<> {
         let write = page.state.clone();
         let write_id = id.clone();
         Switch::new(ANIMATED_LABEL)
-            .theme_when(clone_dev_theme_reader(&page.theme_reader))
             .checked_when(move || read.edge(&read_id).is_some_and(|edge| edge.animated))
             .on_change(move |on| {
                 let _ = write.update_edge(&write_id, |edge| edge.animated = on);

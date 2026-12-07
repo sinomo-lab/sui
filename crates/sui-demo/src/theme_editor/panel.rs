@@ -15,7 +15,7 @@ use super::state::{
 use super::token_row::TokenRow;
 use super::tokens::{Token, TokenGroup};
 use super::*;
-use crate::app::{DemoTextRole, DevAppTheme, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevAppTheme, DevThemeReader};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(super) fn build_panel(
@@ -36,10 +36,8 @@ pub(super) fn build_panel(
                 ))
             },
         ))
-        .name(THEME_EDITOR_CONTROLS_SCROLL_NAME)
-        .theme_when(clone_dev_theme_reader(&shell)),
+        .name(THEME_EDITOR_CONTROLS_SCROLL_NAME),
     )
-    .theme_when(clone_dev_theme_reader(&shell))
     .fill()
 }
 
@@ -83,13 +81,11 @@ fn header(
         .with_child(
             Button::new(THEME_RESET_ALL_NAME)
                 .icon(IconGlyph::Restore)
-                .theme_when(clone_dev_theme_reader(&shell))
                 .on_press(move || reset_state.reset_all()),
         )
         .with_child(
             Button::new(THEME_COPY_RUST_NAME)
                 .icon(IconGlyph::FileText)
-                .theme_when(clone_dev_theme_reader(&shell))
                 .on_press_with_ctx(move |ctx| {
                     ctx.set_clipboard_text(rust_source(&export_state.recipe()));
                     export_state.set_status("copied Rust source");
@@ -100,7 +96,6 @@ fn header(
         actions = actions.with_child(
             Button::primary(THEME_USE_AS_APP_THEME_NAME)
                 .icon(IconGlyph::PaintBucket)
-                .theme_when(clone_dev_theme_reader(&shell))
                 .on_press_with_ctx(move |ctx| {
                     app_theme.apply(ctx, apply_state.theme());
                     apply_state.set_status("applied to the app");
@@ -159,12 +154,10 @@ fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
                     Select::new(THEME_PRESET_NAME)
                         .options(Preset::ALL.map(Preset::label))
                         .selected(state.preset().index())
-                        .theme_when(clone_dev_theme_reader(&shell))
                         .on_change_with_ctx(move |_, index, _| {
                             preset_state.set_preset(Preset::from_index(index));
                         }),
                 )
-                .theme_when(clone_dev_theme_reader(&shell))
                 .stacked(),
             )
             .with_child(
@@ -173,7 +166,6 @@ fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
                     SegmentedControl::new(THEME_CONTROL_SIZE_NAME)
                         .segments(["Small", "Medium", "Large"])
                         .selected(size_index)
-                        .theme_when(clone_dev_theme_reader(&shell))
                         .on_change_with_ctx(move |_, index, _| {
                             size_state.set_control_size(match index {
                                 0 => ControlSize::Small,
@@ -182,7 +174,6 @@ fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
                             });
                         }),
                 )
-                .theme_when(clone_dev_theme_reader(&shell))
                 .stacked(),
             ),
     )
@@ -229,7 +220,7 @@ fn token_with_editor(token: Token, state: ThemeEditorState, shell: DevThemeReade
         .gap(0.0)
         .alignment(Alignment::Stretch)
         .with_child(TokenRow::new(token, state.clone(), Rc::clone(&shell)))
-        .with_child(editor_slot(vec![token], state, shell))
+        .with_child(editor_slot(vec![token], state))
 }
 
 fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
@@ -253,7 +244,7 @@ fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widg
             .gap(8.0)
             .alignment(Alignment::Stretch)
             .with_child(chips)
-            .with_child(editor_slot(tokens, state, Rc::clone(&shell))),
+            .with_child(editor_slot(tokens, state)),
     )
 }
 
@@ -277,7 +268,6 @@ fn role_overrides(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget
                 Select::new(THEME_OVERRIDE_ROLE_NAME)
                     .placeholder("Override a role")
                     .options(available.iter().map(|role| role.label()))
-                    .theme_when(clone_dev_theme_reader(&shell))
                     .on_change_with_ctx(move |_, index, _| {
                         if let Some(role) = add_roles.get(index) {
                             add_state.add_override(*role);
@@ -288,23 +278,20 @@ fn role_overrides(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget
 }
 
 /// Holds `tokens`' editor while one of them is selected.
-fn editor_slot(tokens: Vec<Token>, state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn editor_slot(tokens: Vec<Token>, state: ThemeEditorState) -> impl Widget {
     let editor_state = state.clone();
     RebuildOnChange::key_from(state.selected_signal(), move |selected| match selected {
-        Some(token) if tokens.contains(token) => WidgetPod::new(color_editor(
-            *token,
-            editor_state.clone(),
-            Rc::clone(&shell),
-        )),
+        Some(token) if tokens.contains(token) => {
+            WidgetPod::new(color_editor(*token, editor_state.clone()))
+        }
         _ => WidgetPod::new(SizedBox::new()),
     })
 }
 
-fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn color_editor(token: Token, state: ThemeEditorState) -> impl Widget {
     let mode_state = state.clone();
     let reset_state = state.clone();
     let picker_state = state.clone();
-    let picker_shell = Rc::clone(&shell);
     let mode = state.picker_signal().get().mode;
     let reset_label = match token {
         Token::Source(_) => "Reset to preset",
@@ -319,7 +306,6 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
             SegmentedControl::new(THEME_COLOR_MODEL_NAME)
                 .segments(PickerMode::ALL.map(PickerMode::label))
                 .selected(mode.index())
-                .theme_when(clone_dev_theme_reader(&shell))
                 .on_change_with_ctx(move |_, index, _| {
                     mode_state.set_picker_mode(PickerMode::ALL[index.min(2)]);
                 }),
@@ -329,7 +315,6 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
             Button::new(reset_label)
                 .appearance(ButtonAppearance::Ghost)
                 .icon(IconGlyph::Restore)
-                .theme_when(clone_dev_theme_reader(&shell))
                 .on_press(move || reset_state.reset(token)),
         );
     let picker = RebuildOnChange::key_from(state.picker_signal(), move |key| {
@@ -340,13 +325,11 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
                 .mode(key.mode.picker_mode())
                 .show_alpha(true)
                 .color_when(move || color_state.color(token))
-                .theme_when(clone_dev_theme_reader(&picker_shell))
                 .on_change(move |color| change_state.set_color(token, color, EditOrigin::Picker)),
         )
     });
     let hex_field = TextInput::new(THEME_HEX_NAME)
         .bind_value(state.hex_draft())
-        .theme_when(clone_dev_theme_reader(&shell))
         .on_change(move |value| {
             if let Some(color) = parse_hex(&value) {
                 state.set_color(token, color, EditOrigin::Hex);
@@ -367,12 +350,10 @@ fn color_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) ->
                 .with_child(picker)
                 .with_child(
                     PropertyRow::new("Hex", hex_field)
-                        .theme_when(clone_dev_theme_reader(&shell))
                         .inline()
                         .label_width(44.0),
                 ),
         )
-        .theme_when(clone_dev_theme_reader(&shell))
         .padding(Insets::all(12.0))
         .fill_width(true),
     )
@@ -466,7 +447,6 @@ impl ScaleRow {
             .range(self.range.0, self.range.1)
             .step(self.step)
             .value_when(move || read(&read_state))
-            .theme_when(clone_dev_theme_reader(&shell))
             .on_change(move |value| write(&write_state, value));
         Stack::vertical()
             .gap(4.0)

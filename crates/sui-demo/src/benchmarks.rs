@@ -8,7 +8,7 @@ use sui::{PointerEventKind, Rect, SemanticsNode, SemanticsRole, SemanticsValue, 
 use sui_runtime::{LayerOptions, PaintBoundaryMode};
 use sui_scene::{LayerCompositionMode, LayerProperties};
 
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
 use crate::demo_support::*;
 
 pub const RETAINED_TEXT_BENCHMARK_TITLE: &str = "SUI Retained Text Scroll Benchmark";
@@ -750,9 +750,7 @@ pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) ->
         .state(scroll_state.clone())
         .overlay_scroll_bars(false)
         .name(RETAINED_TEXT_BENCHMARK_SCROLL_NAME),
-        ScrollBar::vertical(scroll_state)
-            .name(RETAINED_TEXT_BENCHMARK_SCROLL_BAR_NAME)
-            .theme_when(clone_dev_theme_reader(&theme_reader)),
+        ScrollBar::vertical(scroll_state).name(RETAINED_TEXT_BENCHMARK_SCROLL_BAR_NAME),
     )
 }
 

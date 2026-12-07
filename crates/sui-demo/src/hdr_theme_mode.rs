@@ -131,19 +131,17 @@ fn emissive_indicator_color(theme: &DefaultTheme) -> Color {
     )
 }
 
-/// A swatch of the accent an emissive indicator shows in `theme`, as far as
-/// the window's output lets the theme's HDR mode go.
+/// A swatch of the accent an emissive indicator shows in the theme it
+/// inherits, as far as the window's output lets the theme's HDR mode go.
 pub(crate) struct EmissiveIndicator {
     name: String,
-    theme: DefaultTheme,
     size: Size,
 }
 
 impl EmissiveIndicator {
-    pub(crate) fn new(name: impl Into<String>, theme: DefaultTheme) -> Self {
+    pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            theme,
             size: Size::new(64.0, 28.0),
         }
     }
@@ -155,7 +153,7 @@ impl Widget for EmissiveIndicator {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let mut theme = self.theme;
+        let mut theme = ctx.theme();
         theme.hdr = theme.hdr.limited_to(ctx.output_color_range());
         let bounds = ctx.bounds();
         let radius = theme.metrics.corner_radius;
@@ -173,20 +171,18 @@ impl Widget for EmissiveIndicator {
     }
 }
 
-/// A padded card drawn in `theme`, whatever the demo's own theme is.
+/// A padded card drawn in the theme it inherits.
 pub(crate) struct ThemedCardFrame {
-    theme: DefaultTheme,
     padding: Insets,
     child: SingleChild,
 }
 
 impl ThemedCardFrame {
-    pub(crate) fn new<W>(theme: DefaultTheme, child: W) -> Self
+    pub(crate) fn new<W>(child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme,
             padding: Insets::all(16.0),
             child: SingleChild::new(child),
         }
@@ -229,8 +225,9 @@ impl Widget for ThemedCardFrame {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let border = self.theme.palette.border.with_alpha(0.92);
-        let background = self.theme.palette.surface_raised;
+        let palette = ctx.theme().palette;
+        let border = palette.border.with_alpha(0.92);
+        let background = palette.surface_raised;
         ctx.fill(Path::rounded_rect(bounds, 10.0), background);
         ctx.stroke(
             Path::rounded_rect(bounds, 10.0),
@@ -261,13 +258,17 @@ mod tests {
 
     /// The brightest channel an emissive indicator paints in `mode`.
     fn indicator_peak(mode: HdrThemeMode) -> f32 {
-        let mut runtime =
-            Application::new()
-                .window(WindowBuilder::new().title("Emissive indicator").root(
-                    EmissiveIndicator::new("Indicator", hdr_mode_preview_theme(mode)),
-                ))
-                .build()
-                .expect("the runtime should build");
+        let mut runtime = Application::new()
+            .window(
+                WindowBuilder::new()
+                    .title("Emissive indicator")
+                    .root(ThemeScope::fixed(
+                        hdr_mode_preview_theme(mode),
+                        EmissiveIndicator::new("Indicator"),
+                    )),
+            )
+            .build()
+            .expect("the runtime should build");
         let window = runtime.window_ids()[0];
         let output = runtime.render(window).expect("the indicator should render");
         let mut peak = 0.0_f32;

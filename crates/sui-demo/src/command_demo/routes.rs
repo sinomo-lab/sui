@@ -13,7 +13,7 @@ use sui::{
 
 use super::export::{EXPORT_FINISHED, ExportState};
 use super::{CommandDemoState, WAKE_NAME, code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 use crate::settings::controls::labeled_control;
 
@@ -637,7 +637,7 @@ pub(super) fn section(
         Stack::vertical()
             .gap(14.0)
             .alignment(Alignment::Stretch)
-            .with_child(controls(theme_reader, routes))
+            .with_child(controls(routes))
             .with_child(
                 demo_label(
                     theme_reader,
@@ -661,12 +661,11 @@ pub(super) fn section(
     )
 }
 
-fn controls(theme_reader: &DevThemeReader, routes: &RouteState) -> impl Widget + use<> {
+fn controls(routes: &RouteState) -> impl Widget + use<> {
     let route = {
         let read = routes.choice.clone();
         let write = routes.choice.clone();
         Select::new(ROUTE_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(ROUTES.map(Route::label))
             .selected_when(move || {
                 let route = read.get().route;
@@ -680,7 +679,6 @@ fn controls(theme_reader: &DevThemeReader, routes: &RouteState) -> impl Widget +
         let read = routes.choice.clone();
         let write = routes.choice.clone();
         SegmentedControl::new(SENDER_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .segments([Origin::Ui.label(), Origin::Worker.label()])
             .selected_when(move || Some(usize::from(read.get().origin == Origin::Worker)))
             .on_change(move |index, _| {
@@ -698,7 +696,6 @@ fn controls(theme_reader: &DevThemeReader, routes: &RouteState) -> impl Widget +
         // Clicking Send leaves focus where it is, so a ping to the focused
         // widget reaches the one you clicked before. Tab still reaches it.
         Button::primary(SEND_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .focus_on_press(false)
             .on_press_with_ctx(move |ctx| routes.send(ctx))
     };
@@ -707,8 +704,8 @@ fn controls(theme_reader: &DevThemeReader, routes: &RouteState) -> impl Widget +
         .gap(20.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::End)
-        .with_child(labeled_control(theme_reader, ROUTE_NAME, 220.0, route))
-        .with_child(labeled_control(theme_reader, SENDER_NAME, 240.0, origin))
+        .with_child(labeled_control(ROUTE_NAME, 220.0, route))
+        .with_child(labeled_control(SENDER_NAME, 240.0, origin))
         .with_child(send)
 }
 
@@ -793,7 +790,6 @@ fn verdict(samples: &[CommandDispatchSample]) -> String {
 /// a flash when it runs. The target card is one too: it takes focus, and
 /// handles pings in its own `command()`. The notes field sits in one.
 struct LaneChip {
-    theme_reader: DevThemeReader,
     lane: Lane,
     routes: RouteState,
     view: sui::Selector<Signal<RouteMap>, RouteMap, LaneView>,
@@ -823,7 +819,6 @@ impl LaneChip {
             title = title.with_child(
                 Switch::new("Handles it")
                     .semantic_name(lane.switch_name())
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .checked_when(move || read.get()[switch])
                     .on_change(move |on| {
                         write.update(|handles| handles[switch] = on);
@@ -844,7 +839,6 @@ impl LaneChip {
             let focus = routes.clone();
             content = content.with_child(
                 TextInput::new(NOTES_NAME)
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .placeholder("Focus me, then send")
                     .on_focus_change(move |focused| focus.set_focus(Lane::Notes, focused)),
             );
@@ -857,7 +851,6 @@ impl LaneChip {
         );
         let seen = view.get();
         Self {
-            theme_reader: Rc::clone(theme_reader),
             lane,
             routes: routes.clone(),
             view,
@@ -928,7 +921,7 @@ impl Widget for LaneChip {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         let (fill, border) = match self.seen {

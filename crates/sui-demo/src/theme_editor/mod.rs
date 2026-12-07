@@ -23,7 +23,7 @@ use sui::prelude::*;
 use self::panel::build_panel;
 use self::preview::build_preview;
 use self::state::ThemeEditorState;
-use crate::app::{DevAppTheme, DevThemeReader, clone_dev_theme_reader, dev_theme_color};
+use crate::app::{DevAppTheme, DevThemeReader, dev_theme_color};
 
 pub(crate) const THEME_EDITOR_TAB_LABEL: &str = "Theme editor";
 pub(crate) const THEME_EDITOR_CONTROLS_SCROLL_NAME: &str = "Theme editor tokens";
@@ -63,7 +63,6 @@ fn build_theme_editor(
             build_preview(state),
         )
         .name("Theme editor workspace")
-        .theme_when(clone_dev_theme_reader(&shell))
         .ratio(0.36)
         .min_first(400.0)
         .min_second(520.0),

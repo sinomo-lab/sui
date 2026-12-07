@@ -10,7 +10,7 @@ use sui::{
 };
 
 use super::{MotionDemoState, draw_text, hairline, millis, paint_card, stroke_polyline};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 
 const CARD_WIDTH: f32 = 240.0;
 const CARD_HEIGHT: f32 = 238.0;
@@ -141,7 +141,7 @@ pub(super) fn easing_label(easing: Easing) -> String {
     }
 }
 
-pub(super) fn gallery(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn gallery(state: MotionDemoState) -> impl Widget {
     CURVES.into_iter().fold(
         Flex::horizontal()
             .align_content(FlexAlignContent::Start)
@@ -150,7 +150,7 @@ pub(super) fn gallery(state: MotionDemoState, theme_reader: DevThemeReader) -> i
             .align_items(Alignment::Start),
         |row, curve| {
             row.with_item(
-                CurveCard::new(curve, state.clone(), theme_reader.clone()),
+                CurveCard::new(curve, state.clone()),
                 FlexItem::new()
                     .basis_gap_aware_fraction(0.25)
                     .min_width(CARD_WIDTH),
@@ -221,17 +221,15 @@ impl Shuttle {
 struct CurveCard {
     curve: Curve,
     state: MotionDemoState,
-    theme_reader: DevThemeReader,
     shuttle: Shuttle,
     trail: VecDeque<f32>,
 }
 
 impl CurveCard {
-    fn new(curve: Curve, state: MotionDemoState, theme_reader: DevThemeReader) -> Self {
+    fn new(curve: Curve, state: MotionDemoState) -> Self {
         Self {
             curve,
             state,
-            theme_reader,
             shuttle: Shuttle::new(),
             trail: VecDeque::with_capacity(TRAIL_LENGTH),
         }
@@ -239,9 +237,9 @@ impl CurveCard {
 
     /// The next leg's motion under the app's motion policy. The puck moves,
     /// so reduced motion makes it jump.
-    fn policy_spec(&self) -> AnimationSpec {
+    fn policy_spec(&self, theme: DefaultTheme) -> AnimationSpec {
         self.curve
-            .spec(&(self.theme_reader)().motion)
+            .spec(&theme.motion)
             .with_movement_policy(motion_policy())
     }
 
@@ -279,14 +277,16 @@ impl Widget for CurveCard {
                 if pointer.kind == PointerEventKind::Down
                     && ctx.bounds().contains(pointer.position) =>
             {
-                self.shuttle.turn(ctx.current_time(), self.policy_spec());
+                self.shuttle
+                    .turn(ctx.current_time(), self.policy_spec(ctx.theme()));
                 ctx.request_paint();
                 ctx.request_animation_frame();
                 ctx.set_handled();
             }
             Event::Wake(WakeEvent::AnimationFrame { time, .. }) => {
                 let hold = HOLD_SECONDS / f64::from(motion_policy().time_scale());
-                self.shuttle.advance(*time, self.policy_spec(), hold);
+                self.shuttle
+                    .advance(*time, self.policy_spec(ctx.theme()), hold);
                 if self.trail.len() == TRAIL_LENGTH {
                     self.trail.pop_front();
                 }
@@ -306,7 +306,7 @@ impl Widget for CurveCard {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         let layout = Self::layout(bounds);
@@ -376,7 +376,7 @@ impl Widget for CurveCard {
         } else {
             1.0 - value
         };
-        let live_duration = self.policy_spec().duration().max(f64::EPSILON);
+        let live_duration = self.policy_spec(ctx.theme()).duration().max(f64::EPSILON);
         let x = (self.shuttle.leg_elapsed() / live_duration).min(1.0) as f32;
         ctx.fill(
             Path::circle(plot_point(plot, x, covered), 4.5),

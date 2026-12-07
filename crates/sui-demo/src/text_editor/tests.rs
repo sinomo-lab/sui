@@ -288,10 +288,10 @@ fn highlighting_colors_rust() {
 }
 
 #[test]
-fn text_editor_repaints_when_the_theme_reader_changes() -> Result<()> {
-    assert_widget_repaints_after_theme_change(
+fn text_editor_follows_the_theme_of_its_scope() -> Result<()> {
+    assert_widget_follows_its_theme_scope(
         TEXT_EDITOR_VIEW_TITLE,
         Size::new(900.0, 700.0),
-        build_text_editor_surface_with_theme,
+        build_text_editor_surface(),
     )
 }

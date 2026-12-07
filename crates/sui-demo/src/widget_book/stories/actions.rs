@@ -83,9 +83,9 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
         .map(|(label, make)| {
             let mut row: Vec<BoxedWidget> = PREVIEW_STATES
                 .iter()
-                .map(|preview| boxed(make().interaction_preview(*preview).theme(theme)))
+                .map(|preview| boxed(make().interaction_preview(*preview)))
                 .collect();
-            row.push(boxed(make().enabled(false).theme(theme)));
+            row.push(boxed(make().enabled(false)));
             (*label, row)
         })
         .collect();
@@ -107,8 +107,7 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
                     boxed(
                         Button::new(tone_label(*tone))
                             .appearance(*appearance)
-                            .tone(*tone)
-                            .theme(theme),
+                            .tone(*tone),
                     )
                 })
                 .collect();
@@ -142,19 +141,12 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
             theme,
             "Content",
             vec![
-                ("Label", boxed(Button::new("Share").theme(theme))),
+                ("Label", boxed(Button::new("Share"))),
                 (
                     "Icon and label",
-                    boxed(
-                        Button::new("Download")
-                            .icon(IconGlyph::Download)
-                            .theme(theme),
-                    ),
+                    boxed(Button::new("Download").icon(IconGlyph::Download)),
                 ),
-                (
-                    "Minimum width",
-                    boxed(Button::new("OK").min_width(120.0).theme(theme)),
-                ),
+                ("Minimum width", boxed(Button::new("OK").min_width(120.0))),
             ],
         ),
     ]
@@ -175,7 +167,6 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
                 IconButton::new(IconGlyph::Search, "Search")
                     .appearance(*appearance)
                     .tone(*tone)
-                    .theme(theme)
             };
             let mut row: Vec<BoxedWidget> = PREVIEW_STATES
                 .iter()
@@ -230,9 +221,7 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
             "Glyphs",
             glyphs.iter().fold(
                 Stack::horizontal().gap(8.0).alignment(Alignment::Center),
-                |row, glyph| {
-                    row.with_child(IconButton::new(*glyph, format!("{glyph:?}")).theme(theme))
-                },
+                |row, glyph| row.with_child(IconButton::new(*glyph, format!("{glyph:?}"))),
             ),
         ),
     ]
@@ -240,11 +229,8 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
 
 fn action_card(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
-    let card = |title: &str, description: &str| {
-        ActionCard::new(title, description)
-            .min_width(240.0)
-            .theme(theme)
-    };
+    let card =
+        |title: &str, description: &str| ActionCard::new(title, description).min_width(240.0);
     vec![
         strip(
             theme,
@@ -307,23 +293,21 @@ fn action_card(ctx: &StoryCtx) -> Vec<Section> {
 
 fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
-    let icon = |glyph: IconGlyph, label: &str| IconButton::new(glyph, label).theme(theme);
+    let icon = |glyph: IconGlyph, label: &str| IconButton::new(glyph, label);
     let document_toolbar = Toolbar::horizontal()
         .name("Document toolbar")
-        .theme(theme)
         .with_child(icon(IconGlyph::Undo, "Undo"))
         .with_child(icon(IconGlyph::Redo, "Redo"))
-        .with_child(Separator::vertical().theme(theme))
+        .with_child(Separator::vertical())
         .with_child(
             CommandGroup::horizontal("Zoom commands")
-                .theme(theme)
                 .with_child(icon(IconGlyph::Remove, "Zoom out"))
                 .with_child(icon(IconGlyph::FitView, "Fit canvas"))
                 .with_child(icon(IconGlyph::Add, "Zoom in")),
         )
-        .with_child(Separator::vertical().theme(theme))
-        .with_child(Button::new("Share").theme(theme))
-        .with_child(Button::primary("Publish").theme(theme));
+        .with_child(Separator::vertical())
+        .with_child(Button::new("Share"))
+        .with_child(Button::primary("Publish"));
     vec![
         example(
             "Horizontal toolbar",
@@ -337,7 +321,6 @@ fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
                     "Horizontal",
                     boxed(
                         CommandGroup::horizontal("Alignment commands")
-                            .theme(theme)
                             .with_child(icon(IconGlyph::ChevronLeft, "Align left"))
                             .with_child(icon(IconGlyph::ActualSize, "Align center"))
                             .with_child(icon(IconGlyph::ChevronRight, "Align right")),
@@ -347,7 +330,6 @@ fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
                     "Vertical",
                     boxed(
                         CommandGroup::vertical("Layer commands")
-                            .theme(theme)
                             .with_child(icon(IconGlyph::ArrowUp, "Raise layer"))
                             .with_child(icon(IconGlyph::ChevronDown, "Lower layer"))
                             .with_child(icon(IconGlyph::Trash, "Delete layer")),
@@ -359,7 +341,6 @@ fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
                         SizedBox::new().height(150.0).child(
                             Toolbar::vertical()
                                 .name("Side toolbar")
-                                .theme(theme)
                                 .with_child(icon(IconGlyph::Hand, "Pan"))
                                 .with_child(icon(IconGlyph::Search, "Zoom"))
                                 .with_child(icon(IconGlyph::MoreVertical, "More tools")),
@@ -390,8 +371,7 @@ fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     ToolPalette::horizontal("Paint tools")
                         .items(tools())
-                        .selected(1)
-                        .theme(theme),
+                        .selected(1),
                 ),
             ),
             (
@@ -399,8 +379,7 @@ fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     ToolPalette::vertical("Vertical paint tools")
                         .items(tools())
-                        .selected(0)
-                        .theme(theme),
+                        .selected(0),
                 ),
             ),
             (
@@ -412,8 +391,7 @@ fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
                             ToolPaletteItem::new(IconGlyph::Brush, "Brush"),
                             ToolPaletteItem::new(IconGlyph::Eraser, "Eraser").enabled(false),
                         ])
-                        .selected(0)
-                        .theme(theme),
+                        .selected(0),
                 ),
             ),
         ],
@@ -431,8 +409,7 @@ fn preset_strip(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     PresetStrip::new("Export presets")
                         .presets(["Draft", "Review", "Final"])
-                        .selected(0)
-                        .theme(theme),
+                        .selected(0),
                 ),
             ),
             (
@@ -440,8 +417,7 @@ fn preset_strip(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     PresetStrip::new("Brush size presets")
                         .presets(["4 px", "8 px", "16 px", "32 px"])
-                        .selected(2)
-                        .theme(theme),
+                        .selected(2),
                 ),
             ),
             (

@@ -9,7 +9,6 @@ use sui::{
 };
 
 use super::options::RenderOptions;
-use crate::app::{DevThemeReader, clone_dev_theme_reader};
 use crate::hdr_theme_mode::{hdr_theme_mode, set_hdr_theme_mode};
 
 pub(crate) const COLOR_MANAGEMENT_MODE_NAME: &str = "Color management";
@@ -83,24 +82,16 @@ pub(crate) fn hdr_theme_mode_label(mode: HdrThemeMode) -> &'static str {
 
 /// `control` under its `label`, `width` wide, for pages that lay controls
 /// out in columns.
-pub(crate) fn labeled_control<W>(
-    theme_reader: &DevThemeReader,
-    label: &'static str,
-    width: f32,
-    control: W,
-) -> PropertyRow
+pub(crate) fn labeled_control<W>(label: &'static str, width: f32, control: W) -> PropertyRow
 where
     W: Widget + 'static,
 {
-    PropertyRow::new(label, control)
-        .theme_when(clone_dev_theme_reader(theme_reader))
-        .control_width(width)
+    PropertyRow::new(label, control).control_width(width)
 }
 
 /// A select showing which of `labels` the options hold, and writing the
 /// choice back with `update`.
 fn option_select(
-    theme_reader: &DevThemeReader,
     options: &RenderOptions,
     place: Place,
     name: &'static str,
@@ -111,7 +102,6 @@ fn option_select(
     let read = options.clone();
     let write = options.clone();
     Select::new(place.name(name))
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .options(labels.iter().copied())
         .selected_when(move || Some(index(&read.get())))
         .on_change(move |selected, _| write.update(|options| update(options, selected)))
@@ -120,7 +110,6 @@ fn option_select(
 /// A switch showing `on` for the options, and writing a toggle back with
 /// `set`.
 fn option_switch(
-    theme_reader: &DevThemeReader,
     options: &RenderOptions,
     place: Place,
     label: &'static str,
@@ -131,7 +120,6 @@ fn option_switch(
     let write = options.clone();
     Switch::new(label)
         .semantic_name(place.name(label))
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .checked_when(move || on(&read.get()))
         .on_change(move |value| write.update(|options| set(options, value)))
 }
@@ -140,7 +128,6 @@ fn option_switch(
 /// writing a change back with `set`.
 #[allow(clippy::too_many_arguments)]
 fn option_number(
-    theme_reader: &DevThemeReader,
     options: &RenderOptions,
     place: Place,
     name: &'static str,
@@ -153,7 +140,6 @@ fn option_number(
     let read = options.clone();
     let write = options.clone();
     NumberInput::new(place.name(name))
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .range(min, max)
         .step(step)
         .precision(precision)
@@ -164,13 +150,8 @@ fn option_number(
         })
 }
 
-pub(crate) fn color_management_select(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Select {
+pub(crate) fn color_management_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
-        theme_reader,
         options,
         place,
         COLOR_MANAGEMENT_MODE_NAME,
@@ -192,13 +173,8 @@ pub(crate) fn color_management_select(
     )
 }
 
-pub(crate) fn output_primaries_select(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Select {
+pub(crate) fn output_primaries_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
-        theme_reader,
         options,
         place,
         OUTPUT_PRIMARIES_NAME,
@@ -218,13 +194,8 @@ pub(crate) fn output_primaries_select(
     )
 }
 
-pub(crate) fn dynamic_range_select(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Select {
+pub(crate) fn dynamic_range_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
-        theme_reader,
         options,
         place,
         DYNAMIC_RANGE_MODE_NAME,
@@ -244,13 +215,8 @@ pub(crate) fn dynamic_range_select(
     )
 }
 
-pub(crate) fn tone_mapping_select(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Select {
+pub(crate) fn tone_mapping_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
-        theme_reader,
         options,
         place,
         TONE_MAPPING_MODE_NAME,
@@ -270,13 +236,8 @@ pub(crate) fn tone_mapping_select(
     )
 }
 
-pub(crate) fn sdr_content_brightness_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn sdr_content_brightness_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         SDR_CONTENT_BRIGHTNESS_NAME,
@@ -288,13 +249,8 @@ pub(crate) fn sdr_content_brightness_input(
     )
 }
 
-pub(crate) fn system_sdr_brightness_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn system_sdr_brightness_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         USE_SYSTEM_SDR_BRIGHTNESS_LABEL,
@@ -305,9 +261,8 @@ pub(crate) fn system_sdr_brightness_switch(
 
 /// The HDR theme mode widgets preview, which falls back to what the output
 /// can show.
-pub(crate) fn hdr_theme_mode_select(theme_reader: &DevThemeReader, place: Place) -> Select {
+pub(crate) fn hdr_theme_mode_select(place: Place) -> Select {
     Select::new(place.name(HDR_THEME_MODE_NAME))
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .options(HDR_THEME_MODES.map(hdr_theme_mode_label))
         .selected_when(|| {
             HDR_THEME_MODES
@@ -321,13 +276,8 @@ pub(crate) fn hdr_theme_mode_select(theme_reader: &DevThemeReader, place: Place)
         })
 }
 
-pub(crate) fn text_coverage_policy_select(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Select {
+pub(crate) fn text_coverage_policy_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
-        theme_reader,
         options,
         place,
         TEXT_COVERAGE_POLICY_NAME,
@@ -377,13 +327,8 @@ fn text_coverage_gamma(options: &WindowRenderOptions) -> f64 {
     }
 }
 
-pub(crate) fn text_coverage_gamma_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn text_coverage_gamma_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         TEXT_COVERAGE_GAMMA_NAME,
@@ -408,13 +353,8 @@ fn text_hinting_max_ppem(options: &WindowRenderOptions) -> f32 {
     }
 }
 
-pub(crate) fn text_hinting_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn text_hinting_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         TEXT_HINTING_LABEL,
@@ -431,13 +371,8 @@ pub(crate) fn text_hinting_switch(
     )
 }
 
-pub(crate) fn text_hinting_max_ppem_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn text_hinting_max_ppem_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         TEXT_HINTING_MAX_PPEM_NAME,
@@ -472,13 +407,8 @@ fn stem_darkening(options: &WindowRenderOptions) -> (f32, f32) {
 }
 
 /// LCD text in the system's ClearType subpixel order.
-pub(crate) fn system_text_smoothing_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn system_text_smoothing_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         SYSTEM_TEXT_SMOOTHING_LABEL,
@@ -487,13 +417,8 @@ pub(crate) fn system_text_smoothing_switch(
     )
 }
 
-pub(crate) fn stem_darkening_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn stem_darkening_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         STEM_DARKENING_LABEL,
@@ -509,13 +434,8 @@ pub(crate) fn stem_darkening_switch(
     )
 }
 
-pub(crate) fn stem_darkening_amount_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn stem_darkening_amount_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         STEM_DARKENING_AMOUNT_NAME,
@@ -533,13 +453,8 @@ pub(crate) fn stem_darkening_amount_input(
     )
 }
 
-pub(crate) fn stem_darkening_max_ppem_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn stem_darkening_max_ppem_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         STEM_DARKENING_MAX_PPEM_NAME,
@@ -557,13 +472,8 @@ pub(crate) fn stem_darkening_max_ppem_input(
     )
 }
 
-pub(crate) fn optical_centering_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn optical_centering_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         OPTICAL_CENTERING_LABEL,
@@ -572,13 +482,8 @@ pub(crate) fn optical_centering_switch(
     )
 }
 
-pub(crate) fn feathering_switch(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> Switch {
+pub(crate) fn feathering_switch(options: &RenderOptions, place: Place) -> Switch {
     option_switch(
-        theme_reader,
         options,
         place,
         FEATHERING_LABEL,
@@ -587,13 +492,8 @@ pub(crate) fn feathering_switch(
     )
 }
 
-pub(crate) fn feather_width_input(
-    theme_reader: &DevThemeReader,
-    options: &RenderOptions,
-    place: Place,
-) -> NumberInput {
+pub(crate) fn feather_width_input(options: &RenderOptions, place: Place) -> NumberInput {
     option_number(
-        theme_reader,
         options,
         place,
         FEATHER_WIDTH_NAME,

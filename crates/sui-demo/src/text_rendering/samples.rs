@@ -276,7 +276,6 @@ pub(crate) struct PolicyPair {
     sides: [(&'static str, PolicySource); 2],
     sizes: &'static [f32],
     surface: Surface,
-    caption_color: Rc<dyn Fn() -> Color>,
 }
 
 impl PolicyPair {
@@ -286,19 +285,19 @@ impl PolicyPair {
         right: (&'static str, PolicySource),
         sizes: &'static [f32],
         surface: Surface,
-        caption_color: Rc<dyn Fn() -> Color>,
     ) -> Self {
         Self {
             name,
             sides: [left, right],
             sizes,
             surface,
-            caption_color,
         }
     }
 
-    fn caption_style(&self) -> TextStyle {
-        text_style(12.0, (self.caption_color)())
+    /// The style of the captions over the two halves, in the muted text
+    /// color of `theme`.
+    fn caption_style(theme: DefaultTheme) -> TextStyle {
+        text_style(12.0, theme.palette.text_muted)
     }
 }
 
@@ -314,13 +313,13 @@ impl Widget for PolicyPair {
             .iter()
             .map(|size| line_height(*size) + ROW_GAP)
             .sum::<f32>();
-        let caption = self.caption_style().line_height + ROW_GAP;
+        let caption = line_height(12.0) + ROW_GAP;
         constraints.clamp(Size::new(width, caption + PADDING * 2.0 + rows))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let caption = self.caption_style();
+        let caption = Self::caption_style(ctx.theme());
         let half = ((bounds.width() - COLUMN_GAP) * 0.5).max(0.0);
         for (index, (label, source)) in self.sides.iter().enumerate() {
             let x = bounds.x() + (half + COLUMN_GAP) * index as f32;

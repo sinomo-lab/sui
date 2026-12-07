@@ -12,7 +12,6 @@ const ROW_HEIGHT: f32 = 28.0;
 const TRACK_WIDTH: f32 = 180.0;
 
 pub(super) struct MotionSample {
-    theme: DefaultTheme,
     on: bool,
     toggle: f32,
     panel: f32,
@@ -22,9 +21,8 @@ pub(super) struct MotionSample {
 }
 
 impl MotionSample {
-    pub(super) fn new(theme: DefaultTheme) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            theme,
             on: false,
             toggle: 0.0,
             panel: 0.0,
@@ -34,10 +32,9 @@ impl MotionSample {
         }
     }
 
-    fn start(&mut self, time: f64) {
+    fn start(&mut self, time: f64, motion: ThemeMotion) {
         self.on = !self.on;
         let target = if self.on { 1.0 } else { 0.0 };
-        let motion = self.theme.motion;
         self.transitions = Some((
             Transition::new(
                 self.toggle,
@@ -67,7 +64,7 @@ impl Widget for MotionSample {
             Event::Wake(WakeEvent::AnimationFrame { time, .. }) => {
                 self.waiting_for_frame = false;
                 if self.transitions.is_none() && self.pause.is_none() {
-                    self.start(*time);
+                    self.start(*time, ctx.theme().motion);
                 }
                 let Some((toggle, panel)) = self.transitions else {
                     return;
@@ -106,7 +103,7 @@ impl Widget for MotionSample {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = self.theme;
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         let label_style = demo_text_style(theme, DemoTextRole::Supporting, palette.text_muted);
@@ -172,10 +169,11 @@ impl Widget for MotionSample {
         let mut node =
             sui::SemanticsNode::new(ctx.widget_id(), sui::SemanticsRole::Image, ctx.bounds());
         node.name = Some("Motion sample".to_string());
+        let motion = ctx.theme().motion;
         node.description = Some(format!(
             "Toggles take {} and panels {}",
-            Self::milliseconds(self.theme.motion.duration_normal),
-            Self::milliseconds(self.theme.motion.duration_slow)
+            Self::milliseconds(motion.duration_normal),
+            Self::milliseconds(motion.duration_slow)
         ));
         ctx.push(node);
     }

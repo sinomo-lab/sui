@@ -24,7 +24,7 @@ use sui::{
 use super::report::{
     CaptureMetrics, LightMetrics, final_output_sdr_white, output_diagnostics_report,
 };
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 pub(crate) const CAPTURE_BUTTON_LABEL: &str = "Capture frame";
 pub(crate) const COPY_REPORT_BUTTON_LABEL: &str = "Copy report";
@@ -204,7 +204,6 @@ impl PanelState {
 /// Buttons to capture the frame and copy a report, and what the last
 /// capture found.
 pub(crate) struct CapturePanel {
-    theme_reader: DevThemeReader,
     state: Rc<PanelState>,
     buttons: SingleChild,
     /// The status lines, laid out when measured.
@@ -212,7 +211,7 @@ pub(crate) struct CapturePanel {
 }
 
 impl CapturePanel {
-    pub(crate) fn new(theme_reader: &DevThemeReader, view: &'static str) -> Self {
+    pub(crate) fn new(view: &'static str) -> Self {
         let state = Rc::new(PanelState {
             view,
             capture: RefCell::new(CaptureState::Idle),
@@ -226,30 +225,25 @@ impl CapturePanel {
             .with_child({
                 let state = Rc::clone(&state);
                 Button::primary(CAPTURE_BUTTON_LABEL)
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .on_press_with_ctx(move |ctx| state.start_capture(ctx))
             })
             .with_child({
                 let state = Rc::clone(&state);
                 Button::new(COPY_REPORT_BUTTON_LABEL)
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .on_press_with_ctx(move |ctx| state.copy_report(ctx))
             });
         Self {
-            theme_reader: Rc::clone(theme_reader),
             state,
             buttons: SingleChild::new(buttons),
             lines: Vec::new(),
         }
     }
 
-    fn text_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn text_style(theme: DefaultTheme) -> TextStyle {
         demo_text_style(theme, DemoTextRole::Supporting, theme.palette.text)
     }
 
-    fn caption_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn caption_style(theme: DefaultTheme) -> TextStyle {
         demo_text_style(theme, DemoTextRole::Metadata, theme.palette.text_muted)
     }
 
@@ -455,7 +449,7 @@ impl Widget for CapturePanel {
             ctx,
             Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY)),
         );
-        let style = self.text_style();
+        let style = Self::text_style(ctx.theme());
         self.lines = self
             .state
             .status_lines()
@@ -473,7 +467,7 @@ impl Widget for CapturePanel {
             .map(|size| size.height)
             .fold(0.0, f32::max);
         let thumbnails = if thumbnail_height > 0.0 {
-            BLOCK_GAP + thumbnail_height + LINE_GAP + self.caption_style().line_height
+            BLOCK_GAP + thumbnail_height + LINE_GAP + Self::caption_style(ctx.theme()).line_height
         } else {
             0.0
         };
@@ -499,7 +493,7 @@ impl Widget for CapturePanel {
     fn paint(&self, ctx: &mut PaintCtx) {
         self.buttons.paint(ctx);
         let bounds = ctx.bounds();
-        let style = self.text_style();
+        let style = Self::text_style(ctx.theme());
         let mut y = bounds.y() + self.buttons.child().measured_size().height + BLOCK_GAP;
         for line in &self.lines {
             let height = line_height(line, &style);
@@ -512,7 +506,7 @@ impl Widget for CapturePanel {
             y += height + LINE_GAP;
         }
 
-        let caption = self.caption_style();
+        let caption = Self::caption_style(ctx.theme());
         // Each thumbnail gets the same slot, so captions never overlap.
         let slot_width = THUMBNAIL_SIZE.0 as f32;
         let mut x = bounds.x();
@@ -527,7 +521,7 @@ impl Widget for CapturePanel {
             let handle = ctx.widget_image_handle(slot as u64);
             ctx.register_image(handle, thumbnail.image.clone());
             ctx.draw_image(rect, handle);
-            let theme = (self.theme_reader)();
+            let theme = ctx.theme();
             ctx.stroke_rect(rect, theme.palette.border, StrokeStyle::new(1.0));
             paint_text_line(
                 ctx,

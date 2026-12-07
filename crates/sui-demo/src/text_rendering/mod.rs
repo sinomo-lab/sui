@@ -18,7 +18,7 @@ use sui::{
     TextRenderStemDarkening, TextSubpixelOrder,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use crate::settings::controls::{Place, labeled_control};
@@ -194,9 +194,7 @@ pub(crate) fn build_text_rendering_page(
         .with_child(policies_section(&theme_reader));
     RenderOptionsScope::new(
         options,
-        ScrollView::vertical(Padding::all(24.0, content))
-            .name(TEXT_RENDERING_SCROLL_NAME)
-            .theme_when(clone_dev_theme_reader(&theme_reader)),
+        ScrollView::vertical(Padding::all(24.0, content)).name(TEXT_RENDERING_SCROLL_NAME),
     )
 }
 
@@ -231,10 +229,7 @@ fn settings_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> i
         theme_reader,
         SETTINGS_SECTION_NAME,
         "How the window draws text. Every sample on this page without a policy of its own follows these, and Settings edits the same options.",
-        MaximumWidth::new(
-            CONTROLS_MAX_WIDTH,
-            text_controls(theme_reader, options, Place::Page),
-        ),
+        MaximumWidth::new(CONTROLS_MAX_WIDTH, text_controls(options, Place::Page)),
     )
 }
 
@@ -253,15 +248,10 @@ fn sizes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 /// A select choosing one of [`POLICIES`] for one side of the comparison.
-fn policy_select(
-    theme_reader: &DevThemeReader,
-    name: &'static str,
-    choice: &Signal<usize>,
-) -> Select {
+fn policy_select(name: &'static str, choice: &Signal<usize>) -> Select {
     let read = choice.clone();
     let write = choice.clone();
     Select::new(name)
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .options(POLICIES.map(|policy| policy.name))
         .selected_when(move || Some(read.get()))
         .on_change(move |index, _| {
@@ -302,10 +292,9 @@ fn comparison_side(
         .gap(10.0)
         .alignment(Alignment::Stretch)
         .with_child(labeled_control(
-            theme_reader,
             select_name,
             SELECT_WIDTH,
-            policy_select(theme_reader, select_name, choice),
+            policy_select(select_name, choice),
         ))
         .with_child(
             Specimen::new(specimen_name, COMPARE_SIZES, COMPARE_SURFACES)
@@ -336,19 +325,16 @@ fn compare_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             format!("{label}: {name}")
         })
     };
-    let magnifier = Magnifier::new(
-        theme_reader,
-        vec![
-            Source {
-                region: Rc::clone(&zoom_a),
-                caption: caption("A", &choice_a),
-            },
-            Source {
-                region: Rc::clone(&zoom_b),
-                caption: caption("B", &choice_b),
-            },
-        ],
-    );
+    let magnifier = Magnifier::new(vec![
+        Source {
+            region: Rc::clone(&zoom_a),
+            caption: caption("A", &choice_a),
+        },
+        Source {
+            region: Rc::clone(&zoom_b),
+            caption: caption("B", &choice_b),
+        },
+    ]);
     section(
         theme_reader,
         COMPARE_SECTION_NAME,
@@ -408,8 +394,6 @@ where
 }
 
 fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
-    let caption_reader = Rc::clone(theme_reader);
-    let caption: Rc<dyn Fn() -> Color> = Rc::new(move || caption_reader().palette.text_muted);
     let fixed = |index: usize| PolicySource::Fixed(POLICIES[index].policy.unwrap_or_default());
     section(
         theme_reader,
@@ -426,7 +410,6 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     ("Perceptual + stem darkening", fixed(8)),
                     &[11.0, 24.0],
                     LIGHT,
-                    Rc::clone(&caption),
                 ),
                 "At 11 px the right side is a little bolder. At 24 px, above the 18 ppem limit, both sides look the same.",
             ))
@@ -439,7 +422,6 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     ("Slight hinting", fixed(2)),
                     &[11.0, 12.0],
                     LIGHT,
-                    Rc::clone(&caption),
                 ),
                 "With hinting, horizontal strokes such as the tops of x-height letters land on whole pixels and look crisper. Without it they can blur across two pixel rows. Magnify a comparison of the same two policies to see it clearly.",
             ))
@@ -452,7 +434,6 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     ("Perceptual coverage", fixed(2)),
                     &[12.0, 14.0],
                     DARK,
-                    Rc::clone(&caption),
                 ),
                 "Linear coverage makes light text on a dark background look thinner than dark text on light. Perceptual coverage compensates, so the right side matches the weight of the light specimens above.",
             ))

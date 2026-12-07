@@ -8,7 +8,7 @@ use sui::{
     WindowToneMappingMode,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 use crate::demo_support::DemoTextColor;
 
 /// The window's output diagnostics, for a widget that shows them. The
@@ -311,7 +311,6 @@ pub(crate) const WAITING_FOR_OUTPUT: &str = "Waiting for the first presented fra
 
 /// A paragraph describing the window's output, kept current as it changes.
 pub(crate) struct LiveText {
-    theme_reader: DevThemeReader,
     role: DemoTextRole,
     color: DemoTextColor,
     source: LiveTextSource,
@@ -321,13 +320,11 @@ pub(crate) struct LiveText {
 
 impl LiveText {
     pub(crate) fn new(
-        theme_reader: &DevThemeReader,
         role: DemoTextRole,
         color: DemoTextColor,
         source: impl Fn(Option<&WindowOutputDiagnostics>) -> String + 'static,
     ) -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             role,
             color,
             source: Box::new(source),
@@ -336,8 +333,7 @@ impl LiveText {
         }
     }
 
-    fn style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn style(&self, theme: DefaultTheme) -> TextStyle {
         let color = match self.color {
             DemoTextColor::Text => theme.palette.text,
             DemoTextColor::Muted => theme.palette.text_muted,
@@ -350,7 +346,7 @@ impl Widget for LiveText {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.diagnostics.refresh(ctx);
         let text = (self.source)(self.diagnostics.get());
-        let style = self.style();
+        let style = self.style(ctx.theme());
         let width = if constraints.max.width.is_finite() {
             constraints.max.width
         } else {
@@ -362,7 +358,7 @@ impl Widget for LiveText {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let color = self.style().color;
+        let color = self.style(ctx.theme()).color;
         self.paragraph
             .paint_with_color(ctx, ctx.bounds(), VerticalAlign::Top, color);
     }

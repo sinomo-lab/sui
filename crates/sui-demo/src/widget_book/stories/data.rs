@@ -101,9 +101,7 @@ fn list_view(ctx: &StoryCtx) -> Vec<Section> {
                                 .alignment(Alignment::Center)
                                 .with_child(ctx.text("Glass material"))
                                 .with_child(
-                                    StatusBadge::new("3 prefabs")
-                                        .tone(SemanticTone::Accent)
-                                        .theme(theme),
+                                    StatusBadge::new("3 prefabs").tone(SemanticTone::Accent),
                                 ),
                         ),
                         ListItem::new("UI icon sheet")
@@ -114,8 +112,7 @@ fn list_view(ctx: &StoryCtx) -> Vec<Section> {
                             .detail("Read only")
                             .enabled(false),
                     ])
-                    .selected(1)
-                    .theme(theme),
+                    .selected(1),
             ),
         ),
         example(
@@ -128,15 +125,13 @@ fn list_view(ctx: &StoryCtx) -> Vec<Section> {
                         ListItem::new("Normals atlas"),
                     ])
                     .selected(0)
-                    .enabled(false)
-                    .theme(theme),
+                    .enabled(false),
             ),
         ),
     ]
 }
 
 fn tree_view(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![example(
         "",
         SizedBox::new().width(380.0).height(236.0).child(
@@ -160,22 +155,18 @@ fn tree_view(ctx: &StoryCtx) -> Vec<Section> {
                                         .alignment(Alignment::Center)
                                         .with_child(ctx.text("Pilot"))
                                         .with_child(
-                                            StatusBadge::new("Selected")
-                                                .tone(SemanticTone::Accent)
-                                                .theme(theme),
+                                            StatusBadge::new("Selected").tone(SemanticTone::Accent),
                                         ),
                                 ),
                             )
                             .item(TreeItem::new("Companion drone")),
                     )
-                    .item(TreeItem::new("FX").detail("Collapsed group"))])
-                .theme(theme),
+                    .item(TreeItem::new("FX").detail("Collapsed group"))]),
         ),
     )]
 }
 
-fn table(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn table(_ctx: &StoryCtx) -> Vec<Section> {
     vec![
         example(
             "Table",
@@ -215,8 +206,7 @@ fn table(ctx: &StoryCtx) -> Vec<Section> {
                         TableRow::new(["CloudShadow", "Decal", "fx.projected", "2", "1 hour ago"]),
                         TableRow::new(["Water_Foam", "Surface", "water.foam", "4", "yesterday"]),
                     ])
-                    .selected(2)
-                    .theme(theme),
+                    .selected(2),
             ),
         ),
         example(
@@ -233,8 +223,7 @@ fn table(ctx: &StoryCtx) -> Vec<Section> {
                         TableRow::new(["glass.mat", "Material", "Dirty"]),
                         TableRow::new(["rig.skel", "Rig", "Cached"]),
                     ])
-                    .selected(0)
-                    .theme(theme),
+                    .selected(0),
             ),
         ),
     ]
@@ -276,16 +265,14 @@ fn virtual_table(ctx: &StoryCtx) -> Vec<Section> {
             for (rect, (text, style)) in row.column_rects.iter().zip(cells.iter()) {
                 paint_table_cell(ctx, *rect, text, style, TextAlign::Start);
             }
-        })
-        .theme(theme);
+        });
     vec![example(
         "10,000 rows",
         SizedBox::new().width(400.0).height(190.0).child(table),
     )]
 }
 
-fn virtual_list(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn virtual_list(_ctx: &StoryCtx) -> Vec<Section> {
     let rows = VirtualCollectionModel::from_items(
         "Widget book virtual rows",
         (0_u64..2_000).map(|index| (index, format!("Retained row {index}"))),
@@ -295,14 +282,12 @@ fn virtual_list(ctx: &StoryCtx) -> Vec<Section> {
         "2,000 keyed rows",
         SizedBox::new().width(360.0).height(150.0).child(
             VirtualList::new("Virtual retained rows", rows, move |_key, text| {
-                Surface::field(Label::new("").text_from(text))
-                    .padding(Insets {
-                        left: 8.0,
-                        top: 5.0,
-                        right: 8.0,
-                        bottom: 5.0,
-                    })
-                    .theme(theme)
+                Surface::field(Label::new("").text_from(text)).padding(Insets {
+                    left: 8.0,
+                    top: 5.0,
+                    right: 8.0,
+                    bottom: 5.0,
+                })
             })
             .estimated_row_height(30.0)
             .row_name(|key, _| format!("Virtual retained row {key}")),
@@ -333,33 +318,25 @@ fn layer_list(ctx: &StoryCtx) -> Vec<Section> {
                         .thumbnail(Color::rgba(0.08, 0.1, 0.16, 1.0))
                         .locked(true),
                 ])
-                .selected(1)
-                .theme(theme),
+                .selected(1),
         ),
     )]
 }
 
 fn reorderable_list(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let row = |label: &str| {
-        Surface::field(ctx.text(label))
-            .padding(Insets::all(10.0))
-            .theme(theme)
-    };
+    let row = |label: &str| Surface::field(ctx.text(label)).padding(Insets::all(10.0));
     vec![example(
         "",
         SizedBox::new().width(320.0).child(
             ReorderableList::new("Reorderable task list")
                 .item(row("Capture screenshots"))
                 .item(row("Review contrast"))
-                .item(row("Update docs"))
-                .theme(theme),
+                .item(row("Update docs")),
         ),
     )]
 }
 
 fn drag_and_drop(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let scope = DragDropScope::new();
     vec![example(
         "",
@@ -369,27 +346,20 @@ fn drag_and_drop(ctx: &StoryCtx) -> Vec<Section> {
                 .gap(16.0)
                 .alignment(Alignment::Center)
                 .with_child(
-                    Draggable::new(
-                        Surface::field(ctx.text("hero.png"))
-                            .padding(Insets::all(12.0))
-                            .theme(theme),
-                    )
-                    .scope(scope.clone())
-                    .payload(|| DragPayload::text("asset://hero"))
-                    .effect(DropEffect::Copy)
-                    .preview_label("hero.png"),
+                    Draggable::new(Surface::field(ctx.text("hero.png")).padding(Insets::all(12.0)))
+                        .scope(scope.clone())
+                        .payload(|| DragPayload::text("asset://hero"))
+                        .effect(DropEffect::Copy)
+                        .preview_label("hero.png"),
                 )
                 .with_child(ctx.muted("drag to"))
                 .with_child(
                     DropTarget::new(
-                        Surface::panel(ctx.text("Drop target slot"))
-                            .padding(Insets::all(12.0))
-                            .theme(theme),
+                        Surface::panel(ctx.text("Drop target slot")).padding(Insets::all(12.0)),
                     )
                     .scope(scope)
                     .accept(|_| DropEffect::Copy),
                 ),
-        )
-        .theme(theme),
+        ),
     )]
 }

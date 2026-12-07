@@ -18,7 +18,7 @@ use sui::{
 };
 
 use super::{CommandDemoState, code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(super) const EXPORT_LABEL: &str = "Export 24 thumbnails";
@@ -203,15 +203,11 @@ pub(super) fn section(
     let export = &state.export;
     let start = {
         let export = export.clone();
-        Button::primary(EXPORT_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
-            .on_press_with_ctx(move |ctx| export.start(ctx))
+        Button::primary(EXPORT_LABEL).on_press_with_ctx(move |ctx| export.start(ctx))
     };
     let cancel = {
         let export = export.clone();
-        Button::new(CANCEL_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
-            .on_press(move || export.cancel())
+        Button::new(CANCEL_LABEL).on_press(move || export.cancel())
     };
     titled_section(
         theme_reader,
@@ -229,7 +225,7 @@ pub(super) fn section(
                     .with_child(start)
                     .with_child(cancel)
                     .with_item(
-                        ExportMeter::new(theme_reader, export),
+                        ExportMeter::new(export),
                         FlexItem::new().grow(1.0).basis(240.0).min_width(160.0),
                     )
                     .with_child(
@@ -249,7 +245,6 @@ pub(super) fn section(
 /// The export's progress bar. The worker reports each thumbnail to its
 /// `command()` by id, and it draws what the command carries.
 struct ExportMeter {
-    theme_reader: DevThemeReader,
     export: ExportState,
     done: u32,
     /// The web build's stand-in for the worker, while it runs.
@@ -258,9 +253,8 @@ struct ExportMeter {
 }
 
 impl ExportMeter {
-    fn new(theme_reader: &DevThemeReader, export: &ExportState) -> Self {
+    fn new(export: &ExportState) -> Self {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             export: export.clone(),
             done: 0,
             #[cfg(target_arch = "wasm32")]
@@ -311,7 +305,7 @@ impl Widget for ExportMeter {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         paint_progress_bar(
             ctx,

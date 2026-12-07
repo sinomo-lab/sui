@@ -538,7 +538,7 @@ fn color_validation_scroll_bars_use_themed_metrics() {
     let output = render_widget_with_size(
         COLOR_VALIDATION_VIEW_TITLE,
         Size::new(430.0, 320.0),
-        build_color_validation_surface_with_theme(theme_reader(theme)),
+        in_theme(theme, build_color_validation_surface_with_theme),
     );
     let horizontal_scroll_bar = output
         .semantics

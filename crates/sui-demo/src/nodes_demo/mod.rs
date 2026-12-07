@@ -33,7 +33,7 @@ use sui_nodes::{
 
 use self::lab::{KINDS, LabState, Op, connection_rule, evaluate_snapshot, lab_document, lab_node};
 use self::nodes::LabContext;
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, dev_theme_color};
+use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
 #[cfg(test)]
 use crate::demo_support::default_theme_reader;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
@@ -415,11 +415,8 @@ fn header(page: &Page) -> impl Widget + use<> {
 }
 
 /// A toolbar button that acts on the graph, leaving focus in it.
-fn tool(page: &Page, label: &str, icon: IconGlyph) -> Button {
-    Button::new(label)
-        .icon(icon)
-        .theme_when(clone_dev_theme_reader(&page.theme_reader))
-        .focus_on_press(false)
+fn tool(label: &str, icon: IconGlyph) -> Button {
+    Button::new(label).icon(icon).focus_on_press(false)
 }
 
 fn toolbar(page: &Page) -> impl Widget + use<> {
@@ -443,11 +440,8 @@ fn toolbar(page: &Page) -> impl Widget + use<> {
         let page = page.clone();
         ContextMenu::new(
             ADD_MENU_NAME,
-            Button::primary(NODES_ADD_NODE_BUTTON)
-                .icon(IconGlyph::Add)
-                .theme_when(clone_dev_theme_reader(theme_reader)),
+            Button::primary(NODES_ADD_NODE_BUTTON).icon(IconGlyph::Add),
         )
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .activation_button(PointerButton::Primary)
         .items(KINDS.map(|op| MenuItem::new(op.title())))
         .on_activate(move |index, _| {
@@ -456,35 +450,35 @@ fn toolbar(page: &Page) -> impl Widget + use<> {
     };
     let undo = {
         let page = page.clone();
-        tool(&page, UNDO_LABEL, IconGlyph::Undo)
+        tool(UNDO_LABEL, IconGlyph::Undo)
             .enabled_from(history.select_named("Lab can undo", |status| status.can_undo()))
             .on_press(move || page.undo())
     };
     let redo = {
         let page = page.clone();
-        tool(&page, REDO_LABEL, IconGlyph::Redo)
+        tool(REDO_LABEL, IconGlyph::Redo)
             .enabled_from(history.select_named("Lab can redo", |status| status.can_redo()))
             .on_press(move || page.redo())
     };
     let copy = {
         let page = page.clone();
-        tool(&page, COPY_LABEL, IconGlyph::File)
+        tool(COPY_LABEL, IconGlyph::File)
             .enabled_from(has_nodes_selected.clone())
             .on_press(move || page.copy_selection())
     };
     let paste = {
         let page = page.clone();
-        tool(&page, PASTE_LABEL, IconGlyph::FileText).on_press(move || page.paste())
+        tool(PASTE_LABEL, IconGlyph::FileText).on_press(move || page.paste())
     };
     let duplicate = {
         let page = page.clone();
-        tool(&page, DUPLICATE_LABEL, IconGlyph::Blocks)
+        tool(DUPLICATE_LABEL, IconGlyph::Blocks)
             .enabled_from(has_nodes_selected)
             .on_press(move || page.duplicate_selection())
     };
     let delete = {
         let page = page.clone();
-        tool(&page, DELETE_LABEL, IconGlyph::Trash)
+        tool(DELETE_LABEL, IconGlyph::Trash)
             .enabled_from(has_selection)
             .on_press(move || page.delete_selection())
     };
@@ -492,19 +486,18 @@ fn toolbar(page: &Page) -> impl Widget + use<> {
         let read = page.edge_style.clone();
         let page = page.clone();
         Select::new(EDGE_STYLE_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(EDGE_STYLES.map(|(label, _)| label))
             .selected_when(move || Some(style_index(read.get())))
             .on_change(move |index, _| page.set_edge_style(EDGE_STYLES[index].1))
     };
     let fit = {
         let page = page.clone();
-        tool(&page, FIT_LABEL, IconGlyph::FitView).on_press(move || page.fit_view())
+        tool(FIT_LABEL, IconGlyph::FitView).on_press(move || page.fit_view())
     };
     let divider = || {
         SizedBox::new()
             .size(Size::new(1.0, 24.0))
-            .child(Separator::vertical().theme_when(clone_dev_theme_reader(theme_reader)))
+            .child(Separator::vertical())
     };
     Padding::symmetric(
         20.0,
@@ -561,7 +554,6 @@ fn graph(page: &Page) -> impl Widget + use<> {
     let log = page.clone();
     let open_menu = page.clone();
     let graph = NodeGraph::new(NODES_MAIN_GRAPH_NAME, page.state.clone())
-        .theme_when(clone_dev_theme_reader(&page.theme_reader))
         .config(NodeGraphConfig {
             fit_view_on_init: true,
             fit_view: FitViewOptions::default().padding(28.0).zoom_range(0.3, 1.5),
@@ -624,7 +616,6 @@ fn graph(page: &Page) -> impl Widget + use<> {
     let items = page.clone();
     let act = page.clone();
     ContextMenu::new(CANVAS_MENU_NAME, graph)
-        .theme_when(clone_dev_theme_reader(&page.theme_reader))
         .handle(page.menu.clone())
         .items_when(move || menu_items(&items))
         .on_activate_path(move |path, item| act_on_menu(&act, &path, item.label()))
@@ -688,7 +679,6 @@ fn act_on_menu(page: &Page, path: &[usize], label: &str) {
 fn side_panel(page: &Page) -> impl Widget + use<> {
     let theme_reader = &page.theme_reader;
     let minimap = NodeMiniMap::new(NODES_MINIMAP_NAME, page.state.clone())
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .desired_size(Size::new(280.0, 150.0))
         .pannable(true)
         .zoomable(true)
@@ -713,7 +703,6 @@ fn side_panel(page: &Page) -> impl Widget + use<> {
             )),
     ))
     .name("Color lab side panel")
-    .theme_when(clone_dev_theme_reader(theme_reader))
 }
 
 const SHORTCUTS: &str = "Drag an output to an input\nRight-click   menu\nCtrl+Z        undo\nCtrl+Shift+Z  redo\nCtrl+C / V    copy, paste\nCtrl+D        duplicate\nDelete        delete\nShift+drag    select an area\nHome          fit the view";
@@ -734,7 +723,6 @@ where
             ))
             .with_child(body),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(14.0))
     .fill_width(true)
 }
@@ -764,7 +752,6 @@ fn event_log(page: &Page) -> impl Widget + use<> {
                 format!("{text}{}", "\n".repeat(LOG_LINES.saturating_sub(count)))
             })),
         )
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .padding(Insets::all(10.0))
         .fill_width(true),
     )

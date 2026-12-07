@@ -382,9 +382,9 @@ impl Widget for SpecimenGrid {
     }
 }
 
-/// The quiet, bordered well every story's specimens sit on.
+/// The quiet, bordered well every story's specimens sit on, in the colors of
+/// the theme it inherits.
 pub(crate) struct Stage {
-    theme: DefaultTheme,
     padding: Insets,
     child: SingleChild,
 }
@@ -392,12 +392,11 @@ pub(crate) struct Stage {
 impl Stage {
     const RADIUS: f32 = 10.0;
 
-    pub(crate) fn new<W>(theme: DefaultTheme, child: W) -> Self
+    pub(crate) fn new<W>(child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme,
             padding: Insets::all(20.0),
             child: SingleChild::new(child),
         }
@@ -441,7 +440,7 @@ impl Widget for Stage {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let neutrals = self.theme.colors.neutrals;
+        let neutrals = ctx.theme().colors.neutrals;
         let path = Path::rounded_rect(bounds.inflate(-0.5, -0.5), Self::RADIUS);
         ctx.fill(path.clone(), neutrals.subtle);
         ctx.stroke(path, neutrals.border_subtle, StrokeStyle::new(1.0));

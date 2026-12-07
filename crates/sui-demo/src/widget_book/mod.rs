@@ -9,11 +9,9 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use sui::Application;
 use sui::prelude::*;
+use sui::{Application, Selector, Zip, combine};
 
-use crate::app::DevThemeReader;
-use crate::demo_support::default_theme_reader;
 use crate::live_performance::LivePerformanceRoot;
 
 mod page;
@@ -101,10 +99,17 @@ impl ThemeChoice {
     }
 }
 
-/// Filter and theme selection shared by the page, rail, and top bar.
+/// The theme the book shows: its own choice, resolved against the theme of
+/// the application that hosts it. The book's [`ThemeScope`] follows it.
+pub(crate) type BookTheme = Selector<
+    Zip<(Signal<ThemeChoice>, Signal<DefaultTheme>)>,
+    (ThemeChoice, DefaultTheme),
+    DefaultTheme,
+>;
+
+/// The filter shared by the page, rail, and top bar.
 pub(crate) struct BookState {
     pub(crate) query: String,
-    pub(crate) theme: ThemeChoice,
 }
 
 /// Register the images used by the widget book onto an application. Call this
@@ -143,16 +148,18 @@ pub fn run_desktop_widget_book() -> Result<()> {
 /// The standalone widget book, starting on the light theme.
 pub fn build_widget_book_gallery() -> impl Widget {
     build_book(
-        default_theme_reader(),
+        Signal::new(DefaultTheme::default()),
         ThemeChoice::Light,
         &ThemeChoice::STANDALONE,
     )
 }
 
 /// The widget book embedded in a host that owns the application theme. The
-/// theme switch gains an "App" choice that follows `theme_reader`.
-pub fn build_widget_book_gallery_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    build_book(theme_reader, ThemeChoice::App, &ThemeChoice::EMBEDDED)
+/// theme switch gains an "App" choice that follows `application_theme`.
+pub fn build_widget_book_gallery_with_theme(
+    application_theme: Signal<DefaultTheme>,
+) -> impl Widget {
+    build_book(application_theme, ThemeChoice::App, &ThemeChoice::EMBEDDED)
 }
 
 /// One story's block, as it appears on the page, in `theme`. Other demos use
@@ -175,18 +182,23 @@ pub(crate) fn story_region_name(id: &str) -> String {
 }
 
 fn build_book(
-    application_theme: DevThemeReader,
+    application_theme: Signal<DefaultTheme>,
     initial: ThemeChoice,
     choices: &'static [ThemeChoice],
 ) -> impl Widget {
     let state = Rc::new(RefCell::new(BookState {
         query: String::new(),
-        theme: initial,
     }));
-    let selection = Rc::clone(&state);
-    let theme_reader: DevThemeReader =
-        Rc::new(move || selection.borrow().theme.resolve(application_theme()));
-    shell::build_shell(state, theme_reader, choices)
+    let choice = Signal::new(initial);
+    let theme: BookTheme = combine(
+        (choice.clone(), application_theme),
+        |(choice, application)| choice.resolve(*application),
+    );
+    // One scope themes the whole book: the rail, the top bar and every story.
+    ThemeScope::new(
+        theme.clone(),
+        shell::build_shell(state, choice, theme, choices),
+    )
 }
 
 fn widget_book_demo_image_pixels() -> Vec<u8> {

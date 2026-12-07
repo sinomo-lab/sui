@@ -7,7 +7,7 @@ use std::rc::Rc;
 use sui::prelude::*;
 
 use super::millis;
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
 
 const CARD_WIDTH: f32 = 280.0;
 
@@ -15,7 +15,6 @@ const CARD_WIDTH: f32 = 280.0;
 pub(super) type TokenLine = fn(&DefaultTheme) -> String;
 
 pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
-    let theme = || clone_dev_theme_reader(&theme_reader);
     let tile = FlexItem::new()
         .basis_gap_aware_fraction(1.0 / 3.0)
         .min_width(CARD_WIDTH);
@@ -37,8 +36,8 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                 Flex::horizontal()
                     .align_items(Alignment::Start)
                     .gap(8.0)
-                    .with_child(Button::new("Secondary").theme_when(theme()))
-                    .with_child(Button::primary("Primary").theme_when(theme())),
+                    .with_child(Button::new("Secondary"))
+                    .with_child(Button::primary("Primary")),
             ),
             tile,
         )
@@ -55,12 +54,8 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                 Stack::vertical()
                     .gap(8.0)
                     .alignment(Alignment::Start)
-                    .with_child(Switch::new("Wi-Fi").checked(true).theme_when(theme()))
-                    .with_child(
-                        Checkbox::new("Remember me")
-                            .checked(true)
-                            .theme_when(theme()),
-                    ),
+                    .with_child(Switch::new("Wi-Fi").checked(true))
+                    .with_child(Checkbox::new("Remember me").checked(true)),
             ),
             tile,
         )
@@ -74,9 +69,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.tab_switch_duration())
                     )
                 },
-                SegmentedControl::new("Range")
-                    .segments(["Day", "Week", "Month"])
-                    .theme_when(theme()),
+                SegmentedControl::new("Range").segments(["Day", "Week", "Month"]),
             ),
             tile,
         )
@@ -90,9 +83,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.tab_switch_duration())
                     )
                 },
-                TabBar::new("Sections")
-                    .tabs(["Overview", "Activity", "Settings"])
-                    .theme_when(theme()),
+                TabBar::new("Sections").tabs(["Overview", "Activity", "Settings"]),
             ),
             tile,
         )
@@ -107,15 +98,10 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.entrance_duration())
                     )
                 },
-                themed(&theme_reader, |theme| {
-                    WidgetPod::new(
-                        Tooltip::new(
-                            "Tooltips fade in and rise into place",
-                            Button::new("Hover for a tooltip").theme(theme),
-                        )
-                        .theme(theme),
-                    )
-                }),
+                Tooltip::new(
+                    "Tooltips fade in and rise into place",
+                    Button::new("Hover for a tooltip"),
+                ),
             ),
             tile,
         )
@@ -130,16 +116,11 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.entrance_duration())
                     )
                 },
-                themed(&theme_reader, |theme| {
-                    WidgetPod::new(
-                        Popover::new(
-                            "Details",
-                            Button::new("Open popover").theme(theme),
-                            Label::new("Popovers use the entrance token."),
-                        )
-                        .theme(theme),
-                    )
-                }),
+                Popover::new(
+                    "Details",
+                    Button::new("Open popover"),
+                    Label::new("Popovers use the entrance token."),
+                ),
             ),
             tile,
         )
@@ -157,8 +138,7 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                 SizedBox::new().width(200.0).child(
                     Select::new("Fruit")
                         .options(["Apple", "Banana", "Cherry"])
-                        .selected(0)
-                        .theme_when(theme()),
+                        .selected(0),
                 ),
             ),
             tile,
@@ -173,11 +153,9 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.focus_duration())
                     )
                 },
-                SizedBox::new().width(220.0).child(
-                    TextInput::new("Name")
-                        .value("Ada Lovelace")
-                        .theme_when(theme()),
-                ),
+                SizedBox::new()
+                    .width(220.0)
+                    .child(TextInput::new("Name").value("Ada Lovelace")),
             ),
             tile,
         )
@@ -191,25 +169,12 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
                         millis(theme.motion.hover_duration())
                     )
                 },
-                SizedBox::new().width(220.0).child(
-                    Slider::new("Volume")
-                        .range(0.0, 100.0)
-                        .value(40.0)
-                        .theme_when(theme()),
-                ),
+                SizedBox::new()
+                    .width(220.0)
+                    .child(Slider::new("Volume").range(0.0, 100.0).value(40.0)),
             ),
             tile,
         )
-}
-
-/// Rebuild `build` when the theme changes, for widgets that take a fixed
-/// theme rather than a theme reader.
-fn themed<F>(theme_reader: &DevThemeReader, build: F) -> impl Widget + use<F>
-where
-    F: Fn(DefaultTheme) -> WidgetPod + 'static,
-{
-    let key = Rc::clone(theme_reader);
-    RebuildOnChange::key_when(move || key(), move |theme| build(*theme))
 }
 
 pub(super) fn card<W>(
@@ -243,6 +208,5 @@ where
             .with_child(SizedBox::new().height(8.0))
             .with_child(Align::new(Alignment::Start, Alignment::Start, widget)),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(16.0))
 }

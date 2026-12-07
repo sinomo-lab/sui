@@ -56,20 +56,14 @@ fn tab_bar(ctx: &StoryCtx) -> Vec<Section> {
                     "First selected",
                     boxed(sized(
                         300.0,
-                        TabBar::new("Workspace tabs")
-                            .tabs(tabs)
-                            .selected(0)
-                            .theme(theme),
+                        TabBar::new("Workspace tabs").tabs(tabs).selected(0),
                     )),
                 ),
                 (
                     "Last selected",
                     boxed(sized(
                         300.0,
-                        TabBar::new("Workspace tabs, export")
-                            .tabs(tabs)
-                            .selected(2)
-                            .theme(theme),
+                        TabBar::new("Workspace tabs, export").tabs(tabs).selected(2),
                     )),
                 ),
                 (
@@ -79,8 +73,7 @@ fn tab_bar(ctx: &StoryCtx) -> Vec<Section> {
                         TabBar::new("Workspace tabs, disabled")
                             .tabs(tabs)
                             .selected(0)
-                            .enabled(false)
-                            .theme(theme),
+                            .enabled(false),
                     )),
                 ),
             ],
@@ -98,7 +91,6 @@ fn tab_bar(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn tabs(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let panel = |title: &str, detail: &str| {
         Padding::all(
             4.0,
@@ -114,7 +106,6 @@ fn tabs(ctx: &StoryCtx) -> Vec<Section> {
         SizedBox::new().width(460.0).height(150.0).child(
             Tabs::new("Inspector tabs")
                 .selected(1)
-                .theme(theme)
                 .tab(
                     "Layout",
                     panel("Layout", "Alignment, spacing, and geometry."),
@@ -131,16 +122,14 @@ fn tabs(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn browser_tab_bar(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn browser_tab_bar(_ctx: &StoryCtx) -> Vec<Section> {
     vec![example(
         "",
         sized(
             560.0,
             BrowserTabBar::new("Open documents")
                 .tabs(["main.rs", "theme.rs", "widget_book.rs", "README.md"])
-                .selected(Some(1))
-                .theme(theme),
+                .selected(Some(1)),
         ),
     )]
 }
@@ -162,8 +151,7 @@ fn breadcrumb(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     Breadcrumb::new("Project path")
                         .items(items(&["Workspace", "Starfall"]))
-                        .current(1)
-                        .theme(theme),
+                        .current(1),
                 ),
             ),
             (
@@ -177,8 +165,7 @@ fn breadcrumb(ctx: &StoryCtx) -> Vec<Section> {
                             "Materials",
                             "Glass",
                         ]))
-                        .current(4)
-                        .theme(theme),
+                        .current(4),
                 ),
             ),
             (
@@ -186,8 +173,7 @@ fn breadcrumb(ctx: &StoryCtx) -> Vec<Section> {
                 boxed(
                     Breadcrumb::new("Asset path bar")
                         .items(items(&["Assets", "Textures", "hero.png"]))
-                        .current(2)
-                        .theme(theme),
+                        .current(2),
                 ),
             ),
         ],

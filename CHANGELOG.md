@@ -161,6 +161,12 @@ Baseline alignment adds to the layout types:
   handle: a change to it is posted to the UI queue and lays out and paints
   the whole window again, as a change to the app's theme does. A scope given
   the app's handle follows the app.
+- The demo application takes its themes from scopes. One `ThemeScope` at the
+  root of the window follows the theme select, the widget book has one for
+  its own theme switch, and the theme editor's preview and each HDR theme
+  mode card have one for the theme they show. Its widgets set no theme, and
+  its own widgets read `ctx.theme()` or keep a `WidgetTheme`. A story sets a
+  theme on a widget only to show another one, such as a control size.
 - A theme set on a `FloatingWorkspace` reaches the views added before it was
   set, their close buttons and scroll bars included.
 - A `VirtualList` measures its rows again when a new theme changes the row

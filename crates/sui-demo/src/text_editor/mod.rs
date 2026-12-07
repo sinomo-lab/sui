@@ -21,7 +21,6 @@ use sui::{
     TextSurfaceStatus, TextWrap, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 
-use crate::app::{DevThemeReader, clone_dev_theme_reader};
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use crate::settings::controls::labeled_control;
@@ -56,7 +55,7 @@ struct Choices {
     direction: Signal<usize>,
 }
 
-pub fn build_text_editor_surface_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub fn build_text_editor_surface() -> impl Widget {
     let choices = Choices {
         document: Signal::named(DOCUMENT_NAME, 0),
         wrap: Signal::named(WRAP_LABEL, Document::Code.wraps()),
@@ -68,13 +67,13 @@ pub fn build_text_editor_surface_with_theme(theme_reader: DevThemeReader) -> imp
         Stack::vertical()
             .gap(16.0)
             .alignment(Alignment::Stretch)
-            .with_child(toolbar(&theme_reader, &choices))
-            .with_child(SizedBox::new().height(EDITOR_HEIGHT).child(EditorHost::new(
-                &theme_reader,
-                choices,
-                status.clone(),
-            )))
-            .with_child(Inspector::new(&theme_reader, status)),
+            .with_child(toolbar(&choices))
+            .with_child(
+                SizedBox::new()
+                    .height(EDITOR_HEIGHT)
+                    .child(EditorHost::new(choices, status.clone())),
+            )
+            .with_child(Inspector::new(status)),
     )
 }
 
@@ -83,18 +82,17 @@ pub fn build_text_editor_application() -> Application {
         .window(Window::new(TEXT_EDITOR_VIEW_TITLE).root(LivePerformanceRoot::new(
             TEXT_EDITOR_VIEW_TITLE,
             "An editor with documents to open, highlighting that follows edits, and an inspector for the caret, selection, and input method.",
-            build_text_editor_surface_with_theme(default_theme_reader()),
+            build_text_editor_surface(),
         )))
         .into_application()
 }
 
-fn toolbar(theme_reader: &DevThemeReader, choices: &Choices) -> impl Widget + use<> {
+fn toolbar(choices: &Choices) -> impl Widget + use<> {
     let document = {
         let read = choices.document.clone();
         let write = choices.document.clone();
         let wrap = choices.wrap.clone();
         Select::new(DOCUMENT_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(DOCUMENTS.map(Document::name))
             .selected_when(move || Some(read.get()))
             .on_change(move |index, _| {
@@ -108,7 +106,6 @@ fn toolbar(theme_reader: &DevThemeReader, choices: &Choices) -> impl Widget + us
         let read = choices.wrap.clone();
         let write = choices.wrap.clone();
         Switch::new(WRAP_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .checked_when(move || read.get())
             .on_change(move |on| {
                 write.set(on);
@@ -118,7 +115,6 @@ fn toolbar(theme_reader: &DevThemeReader, choices: &Choices) -> impl Widget + us
         let read = choices.direction.clone();
         let write = choices.direction.clone();
         Select::new(DIRECTION_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(DIRECTIONS.map(|(_, name)| name))
             .selected_when(move || Some(read.get()))
             .on_change(move |index, _| {
@@ -128,18 +124,8 @@ fn toolbar(theme_reader: &DevThemeReader, choices: &Choices) -> impl Widget + us
     Stack::horizontal()
         .gap(24.0)
         .alignment(Alignment::End)
-        .with_child(labeled_control(
-            theme_reader,
-            DOCUMENT_NAME,
-            CONTROL_WIDTH,
-            document,
-        ))
-        .with_child(labeled_control(
-            theme_reader,
-            DIRECTION_NAME,
-            CONTROL_WIDTH,
-            direction,
-        ))
+        .with_child(labeled_control(DOCUMENT_NAME, CONTROL_WIDTH, document))
+        .with_child(labeled_control(DIRECTION_NAME, CONTROL_WIDTH, direction))
         .with_child(wrap)
 }
 
@@ -147,7 +133,6 @@ fn toolbar(theme_reader: &DevThemeReader, choices: &Choices) -> impl Widget + us
 /// as it changes. It is the editor itself as far as the window can tell: it
 /// forwards every widget call to the [`TextSurface`] it holds.
 struct EditorHost {
-    theme_reader: DevThemeReader,
     surface: TextSurface,
     choices: Choices,
     /// What the editor shows now.
@@ -161,19 +146,12 @@ struct EditorHost {
 }
 
 impl EditorHost {
-    fn new(
-        theme_reader: &DevThemeReader,
-        choices: Choices,
-        status: Signal<TextSurfaceStatus>,
-    ) -> Self {
+    fn new(choices: Choices, status: Signal<TextSurfaceStatus>) -> Self {
         let edited = Rc::new(Cell::new(false));
         let on_change = Rc::clone(&edited);
-        let style_reader = Rc::clone(theme_reader);
         Self {
-            theme_reader: Rc::clone(theme_reader),
             surface: TextSurface::new(TEXT_EDITOR_NAME)
-                .theme_when(clone_dev_theme_reader(theme_reader))
-                .text_style_when(move |_| text_style(style_reader()))
+                .text_style_when(text_style)
                 .status(status)
                 .on_change(move |_| on_change.set(true)),
             choices,
@@ -213,7 +191,7 @@ impl EditorHost {
             self.direction = direction;
             self.surface.set_direction(direction);
         }
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         if self.highlighted_for != Some(theme.palette.accent) {
             self.highlight(theme);
         }
@@ -238,7 +216,7 @@ impl Widget for EditorHost {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.surface.event(ctx, event);
         if self.edited.replace(false) && self.document.is_some_and(Document::highlights) {
-            self.highlight((self.theme_reader)());
+            self.highlight(ctx.theme());
             ctx.request_paint();
         }
     }
@@ -342,13 +320,11 @@ struct Inspector {
 }
 
 impl Inspector {
-    fn new(theme_reader: &DevThemeReader, status: Signal<TextSurfaceStatus>) -> Self {
+    fn new(status: Signal<TextSurfaceStatus>) -> Self {
         let readout = Rc::new(RefCell::new(Readout::default()));
         let row = |label: &'static str, value: fn(&Readout) -> String| {
             let readout = Rc::clone(&readout);
-            DetailRow::new(label, "")
-                .theme_when(clone_dev_theme_reader(theme_reader))
-                .value_when(move || value(&readout.borrow()))
+            DetailRow::new(label, "").value_when(move || value(&readout.borrow()))
         };
         let rows = Grid::new([
             GridTrack::Fraction(1.0),

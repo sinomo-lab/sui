@@ -19,7 +19,7 @@ use sui::{
 
 use self::export::ExportState;
 use self::routes::RouteState;
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, dev_theme_color};
+use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
 #[cfg(test)]
 use crate::demo_support::default_theme_reader;
 use crate::demo_support::{DemoTextColor, NamedSection, demo_label, demo_mono_label};
@@ -106,8 +106,7 @@ fn page(
                 .with_child(editing::section(theme_reader))
                 .with_child(export::section(theme_reader, state)),
         ))
-        .name(COMMAND_DEMO_SCROLL_NAME)
-        .theme_when(clone_dev_theme_reader(theme_reader)),
+        .name(COMMAND_DEMO_SCROLL_NAME),
     )
     .brush_when(dev_theme_color(theme_reader, |theme| theme.palette.surface))
 }
@@ -159,7 +158,6 @@ fn trace(
                 .text_from(history.select(|samples| trace_text(samples))),
             ),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(12.0))
     .fill_width(true)
 }
@@ -293,7 +291,6 @@ where
         .semantic_name(name)
         .text_from(code),
     )
-    .theme_when(clone_dev_theme_reader(theme_reader))
     .padding(Insets::all(12.0))
     .fill_width(true)
 }

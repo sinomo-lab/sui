@@ -24,8 +24,7 @@ use sui::{
 };
 
 use crate::app::{
-    DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style, demo_text_style_when,
-    dev_theme_color,
+    DemoTextRole, DevThemeReader, demo_text_style, demo_text_style_when, dev_theme_color,
 };
 use crate::demo_support::NamedSection;
 
@@ -104,7 +103,7 @@ pub(crate) fn build_animation_demo_with_theme(theme_reader: DevThemeReader) -> i
             CURVES_SECTION_NAME,
             "Easing and springs",
             "The theme's curves next to spring presets. Each card loops; click one to send it back mid-flight.",
-            curves::gallery(state.clone(), Rc::clone(&theme_reader)),
+            curves::gallery(state.clone()),
         ))
         .with_child(section(
             &theme_reader,
@@ -139,7 +138,7 @@ pub(crate) fn build_animation_demo_with_theme(theme_reader: DevThemeReader) -> i
             UNDER_THE_HOOD_SECTION_NAME,
             "Under the hood",
             "Moving or scaling a retained layer asks only for a transform update, which the renderer applies without repainting; painting at a new offset repaints every frame. On a vsync display, animation frames follow its refresh.",
-            under_the_hood::section(Rc::clone(&theme_reader)),
+            under_the_hood::section(),
         ));
 
     Background::new(
@@ -169,7 +168,6 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
                         .iter()
                         .position(|(preference, _)| *preference == current)
                 })
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .on_change_with_ctx(|ctx, index, _| {
                     set_app_motion_preference(PREFERENCE_CHOICES[index].0);
                     refresh_page(ctx);
@@ -181,7 +179,6 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
             SegmentedControl::new(MOTION_SPEED_NAME)
                 .segments(SPEED_CHOICES.map(|(_, label)| label))
                 .selected_when(|| Some(speed_index(motion_time_scale())))
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .on_change_with_ctx(|ctx, index, _| {
                     set_motion_time_scale(SPEED_CHOICES[index].0);
                     refresh_page(ctx);
@@ -190,7 +187,6 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
         .with_child(
             Switch::new(SHOW_TRACES_LABEL)
                 .checked(true)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .on_change(move |on| traces_state.set_show_traces(on)),
         );
 

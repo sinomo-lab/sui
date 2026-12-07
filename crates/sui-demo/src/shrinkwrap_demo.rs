@@ -1,13 +1,9 @@
-use std::rc::Rc;
-
 use sui::{
     SemanticsNode, SemanticsRole, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor, prelude::*,
 };
 use sui_text::{PersistentTextLayout, TextDocument, TextLayoutRequest};
 
-use crate::app::{
-    DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style, demo_text_style_when,
-};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style, demo_text_style_when};
 
 pub(crate) const SHRINKWRAP_TAB_LABEL: &str = "Shrinkwrap";
 const CHAT_NAME: &str = "Animated shrinkwrap conversation";
@@ -119,27 +115,21 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                         .gap(8.0)
                         .wrap(FlexWrap::Wrap)
                         .with_item(
-                            Button::new("Play")
-                                .theme_when(clone_dev_theme_reader(&theme))
-                                .on_press(move || {
-                                    play.update(|state| state.playing = true);
-                                }),
+                            Button::new("Play").on_press(move || {
+                                play.update(|state| state.playing = true);
+                            }),
                             FlexItem::fixed(80.0),
                         )
                         .with_item(
-                            Button::new("Pause")
-                                .theme_when(clone_dev_theme_reader(&theme))
-                                .on_press(move || {
-                                    pause.update(|state| state.playing = false);
-                                }),
+                            Button::new("Pause").on_press(move || {
+                                pause.update(|state| state.playing = false);
+                            }),
                             FlexItem::fixed(80.0),
                         )
                         .with_item(
-                            Button::new("Reset")
-                                .theme_when(clone_dev_theme_reader(&theme))
-                                .on_press(move || {
-                                    reset.set(Motion::default());
-                                }),
+                            Button::new("Reset").on_press(move || {
+                                reset.set(Motion::default());
+                            }),
                             FlexItem::fixed(80.0),
                         ),
                 )
@@ -153,7 +143,6 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                             Slider::new(WIDTH_NAME)
                                 .range(MIN_WIDTH as f64, MAX_WIDTH as f64)
                                 .step(1.0)
-                                .theme_when(clone_dev_theme_reader(&theme))
                                 .value_when(move || slider_read.get().width as f64)
                                 .on_change(move |width| {
                                     slider_write.update(|state| state.seek(width as f32));
@@ -169,7 +158,7 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                             FlexItem::fixed(64.0),
                         ),
                 )
-                .with_child(Chat::new(state, Rc::clone(&theme)))
+                .with_child(Chat::new(state))
                 .with_child(
                     Label::new(
                         "Drag the width slider to pause. Play resumes from the current width.",
@@ -187,7 +176,6 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
 }
 
 struct Chat {
-    theme: DevThemeReader,
     state: Signal<Motion>,
     bubbles: Vec<WidgetPod>,
     sizes: Vec<Size>,
@@ -195,7 +183,7 @@ struct Chat {
 }
 
 impl Chat {
-    fn new(state: Signal<Motion>, theme: DevThemeReader) -> Self {
+    fn new(state: Signal<Motion>) -> Self {
         Self {
             state,
             bubbles: MESSAGES
@@ -204,19 +192,17 @@ impl Chat {
                     WidgetPod::new(Bubble {
                         text,
                         sent: *sent,
-                        theme: Rc::clone(&theme),
                         layout: None,
                     })
                 })
                 .collect(),
-            theme,
             sizes: Vec::new(),
             phone_size: Size::ZERO,
         }
     }
 
-    fn header_height(&self) -> f32 {
-        (self.theme)().text.xs.line_height + FRAME_INSET * 2.0
+    fn header_height(theme: DefaultTheme) -> f32 {
+        theme.text.xs.line_height + FRAME_INSET * 2.0
     }
 
     fn phone_bounds(&self, bounds: Rect) -> Rect {
@@ -258,7 +244,7 @@ impl Widget for Chat {
                 )
             })
             .collect();
-        let height = self.header_height()
+        let height = Self::header_height(ctx.theme())
             + FRAME_INSET
             + self.sizes.iter().map(|size| size.height).sum::<f32>()
             + GAP * self.sizes.len().saturating_sub(1) as f32;
@@ -275,7 +261,7 @@ impl Widget for Chat {
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         let phone = self.phone_bounds(bounds);
-        let mut y = phone.y() + self.header_height();
+        let mut y = phone.y() + Self::header_height(ctx.theme());
         for ((bubble, size), (_, sent)) in self.bubbles.iter_mut().zip(&self.sizes).zip(MESSAGES) {
             let x = if *sent {
                 phone.max_x() - FRAME_INSET - size.width
@@ -289,7 +275,7 @@ impl Widget for Chat {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let phone = self.phone_bounds(ctx.bounds());
-        let theme = (self.theme)();
+        let theme = ctx.theme();
         ctx.fill_rrect(phone, [theme.radius._3xl; 4], theme.surfaces.window_subtle);
         ctx.draw_text(
             Rect::new(
@@ -358,14 +344,13 @@ fn shrink_width(
 struct Bubble {
     text: &'static str,
     sent: bool,
-    theme: DevThemeReader,
     layout: Option<PersistentTextLayout>,
 }
 
 impl Widget for Bubble {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let cap = (constraints.max.width - 2.0 * BUBBLE_PADDING).max(1.0);
-        let theme = (self.theme)();
+        let theme = ctx.theme();
         let color = if self.sent {
             theme.palette.accent_text
         } else {
@@ -395,7 +380,7 @@ impl Widget for Bubble {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme)();
+        let theme = ctx.theme();
         let round = theme.radius._2xl;
         let tail = theme.radius.sm;
         let radii = if self.sent {
@@ -455,30 +440,34 @@ mod tests {
 
     #[test]
     fn shrinkwrap_restyles_bubbles_when_theme_changes_while_paused() -> sui::Result<()> {
-        use std::cell::RefCell;
-        let theme = Rc::new(RefCell::new(DefaultTheme::default()));
-        let reader = Rc::clone(&theme);
+        let theme = Signal::new(DefaultTheme::default());
+        let reader = theme.clone();
         let mut runtime = Application::new()
-            .window(WindowBuilder::new().root(build_demo(
-                Signal::new(Motion {
-                    playing: false,
-                    ..Motion::default()
-                }),
-                Rc::new(move || *reader.borrow()),
+            .window(WindowBuilder::new().root(ThemeScope::new(
+                theme.clone(),
+                build_demo(
+                    Signal::new(Motion {
+                        playing: false,
+                        ..Motion::default()
+                    }),
+                    std::rc::Rc::new(move || reader.get()),
+                ),
             )))
             .build()?;
         let window = runtime.window_ids()[0];
+        runtime.handle_event(
+            window,
+            Event::Window(WindowEvent::Resized(Size::new(960.0, 1100.0))),
+        )?;
         let mut custom = DefaultTheme::dark();
         custom.text.base.size = 19.0;
         custom.text.base.line_height = 30.0;
         custom.palette.accent = custom.colors.success;
         custom.palette.accent_text = custom.colors.on_success;
         for next in [DefaultTheme::default(), DefaultTheme::dark(), custom] {
-            *theme.borrow_mut() = next;
-            runtime.handle_event(
-                window,
-                Event::Window(WindowEvent::Resized(Size::new(960.0, 1100.0))),
-            )?;
+            // The conversation takes its theme from the scope: setting the
+            // scope's theme restyles it with no other request.
+            theme.set(next);
             let output = runtime.render(window)?;
             let mut styles = Vec::new();
             let mut fills = Vec::new();

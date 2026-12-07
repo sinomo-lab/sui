@@ -5,9 +5,7 @@ use sui::{
     SemanticRegion, WidgetPodMutVisitor, WidgetPodVisitor, prelude::*,
 };
 
-use crate::app::{
-    DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when, dev_theme_color,
-};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when, dev_theme_color};
 
 pub(crate) const MARKDOWN_RENDER_DEMO_NAME: &str = "Rich document preview";
 pub(crate) const MARKDOWN_RENDER_SCROLL_NAME: &str = "Rich document demo";
@@ -253,11 +251,10 @@ struct MarkdownSourceEditor {
 }
 
 impl MarkdownSourceEditor {
-    fn new(state: MarkdownDemoState, theme_reader: DevThemeReader) -> Self {
+    fn new(state: MarkdownDemoState) -> Self {
         let editor_state = state.clone();
         let editor = TextArea::new(MARKDOWN_SOURCE_EDITOR_NAME)
             .value(state.source())
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .padding(Insets::all(12.0))
             .min_height(440.0)
             .on_change(move |value| {
@@ -320,40 +317,25 @@ pub(crate) fn build_markdown_render_demo_with_theme(theme_reader: DevThemeReader
             .to_string(),
     );
 
-    let view_theme_reader = Rc::clone(&theme_reader);
-    let view_document = document.clone();
-    let retained_view_state = view_state.clone();
-    let view_activity = activity.clone();
-    let rendered = RebuildOnChange::key_when(
-        move || view_theme_reader(),
-        move |theme| {
-            let link_activity = view_activity.clone();
-            let image_activity = view_activity.clone();
-            let attachment_activity = view_activity.clone();
-            WidgetPod::new(
-                RichDocumentView::new(view_document.clone())
-                    .state(retained_view_state.clone())
-                    .theme(*theme)
-                    .on_link(move |destination| {
-                        link_activity.set(format!("Link routed to the application: {destination}"));
-                    })
-                    .image_resolver(|image| {
-                        (image.source == FRAME_TREND_SOURCE).then_some(FRAME_TREND_IMAGE)
-                    })
-                    .on_image(move |source| {
-                        image_activity.set(format!("Image action requested for {source}"));
-                    })
-                    .on_attachment(move |_| {
-                        attachment_activity
-                            .set("Attachment action routed to the application".to_string());
-                    }),
-            )
-        },
-    );
+    let link_activity = activity.clone();
+    let image_activity = activity.clone();
+    let attachment_activity = activity.clone();
+    let rendered = RichDocumentView::new(document)
+        .state(view_state)
+        .on_link(move |destination| {
+            link_activity.set(format!("Link routed to the application: {destination}"));
+        })
+        .image_resolver(|image| (image.source == FRAME_TREND_SOURCE).then_some(FRAME_TREND_IMAGE))
+        .on_image(move |source| {
+            image_activity.set(format!("Image action requested for {source}"));
+        })
+        .on_attachment(move |_| {
+            attachment_activity.set("Attachment action routed to the application".to_string());
+        });
     let rendered = SemanticRegion::new(MARKDOWN_RENDER_DEMO_NAME, rendered).description(
         "Selectable incremental Markdown with code, attachment, image, and status semantics",
     );
-    let source = MarkdownSourceEditor::new(state, Rc::clone(&theme_reader));
+    let source = MarkdownSourceEditor::new(state);
 
     let scroll =
         ScrollView::vertical(Padding::all(
@@ -378,8 +360,7 @@ pub(crate) fn build_markdown_render_demo_with_theme(theme_reader: DevThemeReader
                     markdown_panel("RichDocumentView", rendered, Rc::clone(&theme_reader)),
                 )),
         ))
-        .name(MARKDOWN_RENDER_SCROLL_NAME)
-        .theme_when(clone_dev_theme_reader(&theme_reader));
+        .name(MARKDOWN_RENDER_SCROLL_NAME);
 
     Background::new(theme_reader().palette.surface, scroll)
         .brush_when(dev_theme_color(&theme_reader, |theme| {
@@ -556,11 +537,14 @@ mod tests {
         height: f32,
         theme: DefaultTheme,
     ) -> RenderOutput {
-        let theme_reader: DevThemeReader = Rc::new(move || theme);
-        let root = SizedBox::new()
-            .width(width)
-            .height(height)
-            .child(build_markdown_render_demo_with_theme(theme_reader));
+        let root =
+            SizedBox::new()
+                .width(width)
+                .height(height)
+                .child(crate::test_support::in_theme(
+                    theme,
+                    build_markdown_render_demo_with_theme,
+                ));
         let mut runtime = Application::new()
             .window(
                 WindowBuilder::new()

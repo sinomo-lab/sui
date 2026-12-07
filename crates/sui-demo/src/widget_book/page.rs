@@ -9,7 +9,7 @@ use sui::{Rect, WidgetPodMutVisitor, WidgetPodVisitor};
 
 use super::registry::{Category, Story, StoryCtx, stories, stories_in};
 use super::specimen::{ColorDot, Section, Stage};
-use super::{BookState, GALLERY_SCROLL_NAME};
+use super::{BookState, BookTheme, GALLERY_SCROLL_NAME};
 use crate::app::{DemoTextRole, DevThemeReader, demo_mono_text_style, demo_text_style};
 use crate::demo_support::{
     CenteredContentWidth, DemoTextColor, MaximumWidth, NamedSection, demo_label,
@@ -72,6 +72,7 @@ pub(crate) fn matching_story_count(query: &str) -> usize {
 
 pub(crate) fn build_page(
     state: Rc<RefCell<BookState>>,
+    theme: BookTheme,
     theme_reader: DevThemeReader,
     scroll_state: ScrollState,
 ) -> VirtualScrollView {
@@ -80,11 +81,7 @@ pub(crate) fn build_page(
         .state(scroll_state)
         .padding(PAGE_PADDING)
         // Items own their trailing gaps so filtered items collapse completely.
-        .gap(0.0)
-        .theme_when({
-            let theme_reader = Rc::clone(&theme_reader);
-            move || theme_reader()
-        });
+        .gap(0.0);
     for item in page_items() {
         page = match item {
             PageItem::Intro => page.with_child(Filtered::new(
@@ -97,7 +94,7 @@ pub(crate) fn build_page(
                 page.with_child(Filtered::new(
                     move || category_has_matches(category, &visible_state.borrow().query),
                     20.0,
-                    themed(&theme_reader, move |theme| {
+                    themed(&theme, move |theme| {
                         centered(category_header(category, theme))
                     }),
                 ))
@@ -107,9 +104,7 @@ pub(crate) fn build_page(
                 page.with_child(Filtered::new(
                     move || story.matches(&visible_state.borrow().query),
                     44.0,
-                    themed(&theme_reader, move |theme| {
-                        centered(story_block(story, theme))
-                    }),
+                    themed(&theme, move |theme| centered(story_block(story, theme))),
                 ))
             }
             PageItem::NoResults => {
@@ -132,18 +127,16 @@ where
     CenteredContentWidth::new(PAGE_MAX_WIDTH, child)
 }
 
-/// Rebuilds `build` whenever the resolved theme changes, so specimens can
-/// take a concrete theme instead of threading readers through every widget.
-fn themed<W, F>(theme_reader: &DevThemeReader, build: F) -> RebuildOnChange<DefaultTheme>
+/// Rebuilds `build` whenever the book's theme changes. The widgets of a
+/// block take their theme from the book's scope; a block is built again for
+/// what it derives from the theme itself: its text styles and the colors it
+/// picks from the palette.
+fn themed<W, F>(theme: &BookTheme, build: F) -> RebuildOnChange<DefaultTheme>
 where
     W: Widget + 'static,
     F: Fn(DefaultTheme) -> W + 'static,
 {
-    let theme_reader = Rc::clone(theme_reader);
-    RebuildOnChange::key_when(
-        move || theme_reader(),
-        move |theme| WidgetPod::new(build(*theme)),
-    )
+    RebuildOnChange::key_from(theme.clone(), move |theme| WidgetPod::new(build(*theme)))
 }
 
 fn intro(theme_reader: DevThemeReader) -> impl Widget {
@@ -231,7 +224,7 @@ fn category_header(category: Category, theme: DefaultTheme) -> impl Widget {
                 DemoTextRole::Supporting,
                 theme.palette.text_muted,
             )))
-            .with_child(Separator::horizontal().theme(theme)),
+            .with_child(Separator::horizontal()),
     )
 }
 
@@ -268,7 +261,7 @@ pub(crate) fn story_block(story: &'static Story, theme: DefaultTheme) -> impl Wi
                 )),
             ))
             .with_child(SizedBox::new().height(4.0))
-            .with_child(Stage::new(theme, section_stack(sections, theme))),
+            .with_child(Stage::new(section_stack(sections, theme))),
     )
 }
 

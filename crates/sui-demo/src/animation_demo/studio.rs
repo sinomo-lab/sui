@@ -17,7 +17,7 @@ use sui::{
 
 use super::curves::easing_label;
 use super::{draw_text, hairline, paint_card, refresh_page, stroke_polyline};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
 
 pub(crate) const STUDIO_EDITOR_NAME: &str = "Timeline editor";
 pub(crate) const STUDIO_PLAY_LABEL: &str = "Play";
@@ -645,11 +645,10 @@ pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
         .gap(12.0)
         .alignment(Alignment::Stretch)
         .with_child(toolbar(state.clone(), Rc::clone(&theme_reader)))
-        .with_child(StudioEditor::new(state, theme_reader))
+        .with_child(StudioEditor::new(state))
 }
 
 fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
-    let theme = || clone_dev_theme_reader(&theme_reader);
     let play = state.clone();
     let play_enabled = state.clone();
     let pause = state.clone();
@@ -689,7 +688,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 .align_items(Alignment::Center)
                 .with_child(
                     Button::new(STUDIO_PLAY_LABEL)
-                        .theme_when(theme())
                         .enabled_when(move || !play_enabled.is_playing())
                         .on_press_with_ctx(move |ctx| {
                             play.play();
@@ -698,7 +696,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 )
                 .with_child(
                     Button::new(STUDIO_PAUSE_LABEL)
-                        .theme_when(theme())
                         .enabled_when(move || pause_enabled.is_playing())
                         .on_press_with_ctx(move |ctx| {
                             pause.pause();
@@ -706,12 +703,10 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                         }),
                 )
                 .with_child(
-                    Button::new(STUDIO_RESTART_LABEL)
-                        .theme_when(theme())
-                        .on_press_with_ctx(move |ctx| {
-                            restart.restart();
-                            refresh_page(ctx);
-                        }),
+                    Button::new(STUDIO_RESTART_LABEL).on_press_with_ctx(move |ctx| {
+                        restart.restart();
+                        refresh_page(ctx);
+                    }),
                 )
                 .with_child(
                     SegmentedControl::new(STUDIO_LOOP_NAME)
@@ -721,7 +716,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                                 .iter()
                                 .position(|(mode, _)| *mode == loop_choice.loop_mode())
                         })
-                        .theme_when(theme())
                         .on_change_with_ctx(move |ctx, index, _| {
                             loop_change.set_loop_mode(LOOP_CHOICES[index].0);
                             refresh_page(ctx);
@@ -736,7 +730,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                                 .iter()
                                 .position(|(hold, _)| (hold - delay).abs() < 1e-9)
                         })
-                        .theme_when(theme())
                         .on_change_with_ctx(move |ctx, index, _| {
                             hold_change.set_loop_delay(HOLD_CHOICES[index].0);
                             refresh_page(ctx);
@@ -747,24 +740,20 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 .with_child(
                     Button::new(STUDIO_ADD_LABEL)
                         .icon(IconGlyph::Add)
-                        .theme_when(theme())
                         .on_press_with_ctx(move |ctx| {
                             add.add_keyframe();
                             refresh_page(ctx);
                         }),
                 )
                 .with_child(
-                    Button::new(STUDIO_MARKER_LABEL)
-                        .theme_when(theme())
-                        .on_press_with_ctx(move |ctx| {
-                            marker.add_marker();
-                            refresh_page(ctx);
-                        }),
+                    Button::new(STUDIO_MARKER_LABEL).on_press_with_ctx(move |ctx| {
+                        marker.add_marker();
+                        refresh_page(ctx);
+                    }),
                 )
                 .with_child(
                     Button::new(STUDIO_REMOVE_LABEL)
                         .icon(IconGlyph::Trash)
-                        .theme_when(theme())
                         .enabled_when(move || remove_enabled.selected().is_some())
                         .on_press_with_ctx(move |ctx| {
                             remove.remove_selected();
@@ -773,7 +762,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 )
                 .with_child(
                     IconButton::new(IconGlyph::Undo, "Undo")
-                        .theme_when(theme())
                         .enabled_when(move || undo_enabled.can_undo())
                         .on_press_with_ctx(move |ctx| {
                             undo.undo();
@@ -782,7 +770,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 )
                 .with_child(
                     IconButton::new(IconGlyph::Redo, "Redo")
-                        .theme_when(theme())
                         .enabled_when(move || redo_enabled.can_redo())
                         .on_press_with_ctx(move |ctx| {
                             redo.redo();
@@ -793,7 +780,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                     Select::new(STUDIO_EASING_NAME)
                         .options(easing_options)
                         .selected_when(move || easing_choice.easing_choice())
-                        .theme_when(theme())
                         .on_change_with_ctx(move |ctx, index, _| {
                             if let Some((_, easing)) = EASING_PRESETS.get(index) {
                                 easing_change.set_selected_easing(*easing);
@@ -806,7 +792,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                     Select::new(STUDIO_SNAP_NAME)
                         .options(["Free", "Snap to 1/24 s"])
                         .selected_when(move || Some(usize::from(snap_choice.snapping())))
-                        .theme_when(theme())
                         .on_change_with_ctx(move |ctx, index, _| {
                             snap_change.set_snapping(index == 1);
                             refresh_page(ctx);
@@ -816,7 +801,6 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
                 .with_child(
                     Button::new(STUDIO_COPY_LABEL)
                         .icon(IconGlyph::FileText)
-                        .theme_when(theme())
                         .on_press_with_ctx(move |ctx| {
                             let text = copy.document_text();
                             let lines = text.lines().count();
@@ -947,17 +931,12 @@ enum Drag {
 
 struct StudioEditor {
     state: StudioState,
-    theme_reader: DevThemeReader,
     drag: Option<Drag>,
 }
 
 impl StudioEditor {
-    fn new(state: StudioState, theme_reader: DevThemeReader) -> Self {
-        Self {
-            state,
-            theme_reader,
-            drag: None,
-        }
+    fn new(state: StudioState) -> Self {
+        Self { state, drag: None }
     }
 
     /// Keyframes with their selection keys and on-screen centers.
@@ -1478,7 +1457,7 @@ impl Widget for StudioEditor {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         paint_card(ctx, bounds, theme);
         if ctx.focused_widget_id() == Some(ctx.widget_id()) {

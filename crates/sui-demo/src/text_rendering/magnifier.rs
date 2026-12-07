@@ -20,7 +20,7 @@ use sui::{
 };
 
 use super::samples::ZoomRegion;
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 pub(crate) const MAGNIFY_LABEL: &str = "Magnify";
 pub(crate) const MAGNIFIER_NAME: &str = "Magnifier";
@@ -180,7 +180,6 @@ fn crop_pixels(image: &RgbaImage, region: Rect) -> Option<((u32, u32), Vec<u8>)>
 /// specimens it was given.
 pub(crate) struct Magnifier {
     shared: Rc<Shared>,
-    theme_reader: DevThemeReader,
     button: SingleChild,
     status: Paragraph,
     /// Where each crop is drawn, as of the last layout, and how big.
@@ -188,7 +187,7 @@ pub(crate) struct Magnifier {
 }
 
 impl Magnifier {
-    pub(crate) fn new(theme_reader: &DevThemeReader, sources: Vec<Source>) -> Self {
+    pub(crate) fn new(sources: Vec<Source>) -> Self {
         let shared = Rc::new(Shared {
             sources,
             state: RefCell::new(State::Idle),
@@ -198,24 +197,19 @@ impl Magnifier {
         let start = Rc::clone(&shared);
         Self {
             button: SingleChild::new(
-                Button::new(MAGNIFY_LABEL)
-                    .theme_when(clone_dev_theme_reader(theme_reader))
-                    .on_press_with_ctx(move |ctx| start.start(ctx)),
+                Button::new(MAGNIFY_LABEL).on_press_with_ctx(move |ctx| start.start(ctx)),
             ),
             shared,
-            theme_reader: Rc::clone(theme_reader),
             status: Paragraph::default(),
             layout: Vec::new(),
         }
     }
 
-    fn text_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn text_style(theme: DefaultTheme) -> TextStyle {
         demo_text_style(theme, DemoTextRole::Body, theme.palette.text_muted)
     }
 
-    fn caption_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn caption_style(theme: DefaultTheme) -> TextStyle {
         demo_text_style(theme, DemoTextRole::Metadata, theme.palette.text)
     }
 }
@@ -245,7 +239,7 @@ impl Widget for Magnifier {
             ctx,
             Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY)),
         );
-        let style = self.text_style();
+        let style = Self::text_style(ctx.theme());
         let status_width = (width - button.width - GAP).max(1.0);
         self.status = Paragraph::new(
             ctx,
@@ -260,7 +254,7 @@ impl Widget for Magnifier {
         // of the width.
         self.layout.clear();
         let scale = ctx.dpi().scale_factor.max(0.01);
-        let caption = self.caption_style().line_height;
+        let caption = Self::caption_style(ctx.theme()).line_height;
         let mut crops_height: f32 = 0.0;
         if let State::Done(crops) = &*self.shared.state.borrow() {
             let share =
@@ -318,7 +312,7 @@ impl Widget for Magnifier {
             return;
         };
         let origin = Point::new(bounds.x(), bounds.y() + header + GAP);
-        let caption_style = self.caption_style();
+        let caption_style = Self::caption_style(ctx.theme());
         for (slot, (crop, (caption, image))) in crops.iter().zip(&self.layout).enumerate() {
             paint_text_line(
                 ctx,

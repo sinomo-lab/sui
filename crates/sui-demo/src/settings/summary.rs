@@ -11,7 +11,6 @@ use sui::{
 };
 
 use super::controls::hdr_theme_mode_label;
-use crate::app::{DevThemeReader, clone_dev_theme_reader};
 use crate::hdr_theme_mode::hdr_theme_mode_signal;
 use crate::hdr_validation::OutputSummary;
 
@@ -82,13 +81,11 @@ pub(crate) struct OutputSummaryRows {
 }
 
 impl OutputSummaryRows {
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         let rows = Rc::new(RefCell::new(Rows::default()));
         let row = |label: &'static str, value: fn(&Rows) -> String| {
             let rows = Rc::clone(&rows);
-            DetailRow::new(label, "")
-                .theme_when(clone_dev_theme_reader(theme_reader))
-                .value_when(move || value(&rows.borrow()))
+            DetailRow::new(label, "").value_when(move || value(&rows.borrow()))
         };
         let content = Stack::vertical()
             .gap(8.0)

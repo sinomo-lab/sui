@@ -16,7 +16,7 @@ use sui::{
 
 use super::widget_motion::card;
 use super::{fill_width, millis, refresh_page};
-use crate::app::{DevThemeReader, clone_dev_theme_reader};
+use crate::app::DevThemeReader;
 
 pub(crate) const KEYED_LIST_NAME: &str = "Animated task list";
 pub(crate) const ADD_TASK_LABEL: &str = "Add";
@@ -140,14 +140,12 @@ impl TaskList {
 }
 
 fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
-    let theme = || clone_dev_theme_reader(theme_reader);
     let list = TaskList::new();
     let row_list = list.clone();
-    let row_theme = Rc::clone(theme_reader);
     let tasks = KeyedStack::vertical(
         list.items.clone(),
         |task: &Task| task.id,
-        move |id, task| task_row(*id, task, row_list.clone(), Rc::clone(&row_theme)),
+        move |id, task| task_row(*id, task, row_list.clone()),
     )
     .gap(6.0);
     let (add, add_three, remove, shuffle) = (list.clone(), list.clone(), list.clone(), list);
@@ -172,12 +170,10 @@ fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     .align_content(FlexAlignContent::Start)
                     .gap(6.0)
                     .wrap(FlexWrap::Wrap)
-                    .with_child(button(ADD_TASK_LABEL, theme(), move || add.add(1)))
-                    .with_child(button(ADD_THREE_LABEL, theme(), move || add_three.add(3)))
-                    .with_child(button(REMOVE_TASK_LABEL, theme(), move || {
-                        remove.remove_one()
-                    }))
-                    .with_child(button(SHUFFLE_LABEL, theme(), move || shuffle.shuffle())),
+                    .with_child(button(ADD_TASK_LABEL, move || add.add(1)))
+                    .with_child(button(ADD_THREE_LABEL, move || add_three.add(3)))
+                    .with_child(button(REMOVE_TASK_LABEL, move || remove.remove_one()))
+                    .with_child(button(SHUFFLE_LABEL, move || shuffle.shuffle())),
             )
             .with_child(
                 SizedBox::new()
@@ -187,24 +183,17 @@ fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn button<F>(label: &str, theme: impl Fn() -> DefaultTheme + 'static, press: F) -> Button
+fn button<F>(label: &str, press: F) -> Button
 where
     F: Fn() + 'static,
 {
-    Button::new(label)
-        .theme_when(theme)
-        .on_press_with_ctx(move |ctx| {
-            press();
-            refresh_page(ctx);
-        })
+    Button::new(label).on_press_with_ctx(move |ctx| {
+        press();
+        refresh_page(ctx);
+    })
 }
 
-fn task_row(
-    id: u32,
-    task: Signal<Task>,
-    list: TaskList,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn task_row(id: u32, task: Signal<Task>, list: TaskList) -> impl Widget {
     let title = task.get().title;
     Surface::panel(
         Flex::horizontal()
@@ -215,15 +204,12 @@ fn task_row(
                 FlexItem::fill(),
             )
             .with_child(
-                IconButton::new(IconGlyph::Close, "Remove task")
-                    .theme_when(clone_dev_theme_reader(&theme_reader))
-                    .on_press_with_ctx(move |ctx| {
-                        list.remove(id);
-                        refresh_page(ctx);
-                    }),
+                IconButton::new(IconGlyph::Close, "Remove task").on_press_with_ctx(move |ctx| {
+                    list.remove(id);
+                    refresh_page(ctx);
+                }),
             ),
     )
-    .theme_when(clone_dev_theme_reader(&theme_reader))
     .padding(Insets {
         left: 12.0,
         top: 4.0,
@@ -258,18 +244,17 @@ fn stagger_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                             .iter()
                             .position(|(origin, _)| *origin == chosen.get())
                     })
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .on_change_with_ctx(move |ctx, index, _| {
                         set_origin.set(STAGGER_ORIGINS[index].0);
                         replay.update(|count| *count += 1);
                         refresh_page(ctx);
                     }),
             )
-            .with_child(SizedBox::new().width(300.0).child(StaggerBars::new(
-                origin,
-                replays,
-                Rc::clone(theme_reader),
-            ))),
+            .with_child(
+                SizedBox::new()
+                    .width(300.0)
+                    .child(StaggerBars::new(origin, replays)),
+            ),
     )
 }
 
@@ -280,15 +265,10 @@ pub(super) struct StaggerBars {
     origin: Rc<Cell<StaggerOrigin>>,
     replays: Signal<u32>,
     seen: u32,
-    theme_reader: DevThemeReader,
 }
 
 impl StaggerBars {
-    pub(super) fn new(
-        origin: Rc<Cell<StaggerOrigin>>,
-        replays: Signal<u32>,
-        theme_reader: DevThemeReader,
-    ) -> Self {
+    pub(super) fn new(origin: Rc<Cell<StaggerOrigin>>, replays: Signal<u32>) -> Self {
         let seen = replays.get();
         Self {
             rise: vec![Motion::new(1.0).movement(); BARS],
@@ -296,12 +276,11 @@ impl StaggerBars {
             origin,
             replays,
             seen,
-            theme_reader,
         }
     }
 
-    fn replay(&mut self, ctx: &mut impl AnimateCtx) {
-        let motion = (self.theme_reader)().motion;
+    fn replay(&mut self, ctx: &mut (impl AnimateCtx + ThemeContext)) {
+        let motion = ctx.theme().motion;
         let stagger = motion.stagger().from(self.origin.get());
         let rise = AnimationSpec::spring(SpringSpec::SNAPPY);
         for (index, (bar, fade)) in self.rise.iter_mut().zip(&mut self.fade).enumerate() {
@@ -334,7 +313,7 @@ impl Widget for StaggerBars {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let gap = 6.0;
         let width = ((bounds.width() - gap * (BARS - 1) as f32) / BARS as f32).max(2.0);
@@ -387,13 +366,9 @@ fn presence_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         Stack::vertical()
             .gap(8.0)
             .alignment(Alignment::Start)
-            .with_child(
-                Switch::new(DETAILS_TOGGLE_LABEL)
-                    .theme_when(clone_dev_theme_reader(theme_reader))
-                    .on_change(move |on| {
-                        toggle.set(on);
-                    }),
-            )
+            .with_child(Switch::new(DETAILS_TOGGLE_LABEL).on_change(move |on| {
+                toggle.set(on);
+            }))
             .with_child(
                 Presence::new(
                     Surface::panel(
@@ -404,7 +379,6 @@ fn presence_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                             .with_child(text("Leaving content ignores clicks and focus."))
                             .with_child(text("Reduced motion fades without moving.")),
                     )
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .padding(Insets::all(12.0)),
                 )
                 .shown_from(shown)
@@ -415,7 +389,6 @@ fn presence_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
-    let theme = || clone_dev_theme_reader(theme_reader);
     let tabs = Rc::new(RefCell::new(TABS.map(String::from).to_vec()));
     let (read, close, reopen) = (Rc::clone(&tabs), Rc::clone(&tabs), tabs);
     let center = NotificationCenter::new();
@@ -438,7 +411,6 @@ fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + u
                 SizedBox::new().width(460.0).child(
                     BrowserTabBar::new(TABS_NAME)
                         .tabs_when(move || read.borrow().clone())
-                        .theme_when(theme())
                         .on_close(move |index, _| {
                             close.borrow_mut().remove(index);
                         }),
@@ -448,27 +420,21 @@ fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + u
                 Flex::horizontal()
                     .align_items(Alignment::Start)
                     .gap(6.0)
-                    .with_child(
-                        Button::new(REOPEN_LABEL)
-                            .theme_when(theme())
-                            .on_press_with_ctx(move |ctx| {
-                                *reopen.borrow_mut() = TABS.map(String::from).to_vec();
-                                refresh_page(ctx);
-                            }),
-                    )
-                    .with_child(Button::new(NOTIFY_LABEL).theme_when(theme()).on_press(
-                        move || {
-                            let n = count.get() + 1;
-                            count.set(n);
-                            notify.push(
-                                TransientNotification::new(
-                                    format!("Notification {n}"),
-                                    "Leaves after three seconds",
-                                )
-                                .duration(3.0),
-                            );
-                        },
-                    )),
+                    .with_child(Button::new(REOPEN_LABEL).on_press_with_ctx(move |ctx| {
+                        *reopen.borrow_mut() = TABS.map(String::from).to_vec();
+                        refresh_page(ctx);
+                    }))
+                    .with_child(Button::new(NOTIFY_LABEL).on_press(move || {
+                        let n = count.get() + 1;
+                        count.set(n);
+                        notify.push(
+                            TransientNotification::new(
+                                format!("Notification {n}"),
+                                "Leaves after three seconds",
+                            )
+                            .duration(3.0),
+                        );
+                    })),
             )
             .with_child(
                 SizedBox::new()

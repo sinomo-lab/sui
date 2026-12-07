@@ -96,8 +96,7 @@ fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
             let checkbox = Checkbox::new("Snap to grid")
                 .checked(checked)
                 .interaction_preview(preview)
-                .enabled(enabled)
-                .theme(theme);
+                .enabled(enabled);
             if framed { checkbox.framed() } else { checkbox }
         }
     };
@@ -135,8 +134,7 @@ fn radio_button(ctx: &StoryCtx) -> Vec<Section> {
             let radio = RadioButton::new("High quality")
                 .checked(selected)
                 .interaction_preview(preview)
-                .enabled(enabled)
-                .theme(theme);
+                .enabled(enabled);
             if framed { radio.framed() } else { radio }
         }
     };
@@ -174,8 +172,7 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
                     220.0,
                     RadioGroup::new("Render quality")
                         .options(["Balanced", "High", "Fast"])
-                        .selected(0)
-                        .theme(theme),
+                        .selected(0),
                 )),
             ),
             (
@@ -184,8 +181,7 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
                     220.0,
                     RadioGroup::new("Export format")
                         .options(["PNG", "JPEG", "WebP", "AVIF"])
-                        .selected(3)
-                        .theme(theme),
+                        .selected(3),
                 )),
             ),
             (
@@ -195,8 +191,7 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
                     RadioGroup::new("Disabled render quality")
                         .options(["Balanced", "High", "Fast"])
                         .selected(0)
-                        .enabled(false)
-                        .theme(theme),
+                        .enabled(false),
                 )),
             ),
             (
@@ -220,8 +215,7 @@ fn switch(ctx: &StoryCtx) -> Vec<Section> {
             let switch = Switch::new("Live preview")
                 .checked(on)
                 .interaction_preview(preview)
-                .enabled(enabled)
-                .theme(theme);
+                .enabled(enabled);
             if framed { switch.framed() } else { switch }
         }
     };
@@ -256,8 +250,7 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
                     boxed(
                         SegmentedControl::new("Layout mode")
                             .segments(["List", "Grid"])
-                            .selected(0)
-                            .theme(theme),
+                            .selected(0),
                     ),
                 ),
                 (
@@ -265,8 +258,7 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
                     boxed(
                         SegmentedControl::new("Preview mode")
                             .segments(["Preview", "Inspect", "Compare"])
-                            .selected(1)
-                            .theme(theme),
+                            .selected(1),
                     ),
                 ),
                 (
@@ -275,8 +267,7 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
                         SegmentedControl::new("Disabled layout mode")
                             .segments(["List", "Grid"])
                             .selected(0)
-                            .enabled(false)
-                            .theme(theme),
+                            .enabled(false),
                     ),
                 ),
                 (
@@ -288,8 +279,7 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
                                 SegmentedControlItem::new("Alpha"),
                                 SegmentedControlItem::new("Depth").enabled(false),
                             ])
-                            .selected(0)
-                            .theme(theme),
+                            .selected(0),
                     ),
                 ),
             ],
@@ -313,8 +303,7 @@ fn slider(ctx: &StoryCtx) -> Vec<Section> {
                     .range(0.0, 100.0)
                     .value(value)
                     .interaction_preview(preview)
-                    .enabled(enabled)
-                    .theme(theme),
+                    .enabled(enabled),
             )
         }
     };

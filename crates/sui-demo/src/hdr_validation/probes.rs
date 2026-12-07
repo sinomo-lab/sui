@@ -9,20 +9,19 @@ use sui::{
 };
 
 use super::live::{FollowedDiagnostics, HighlightFit, OutputSummary};
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 const LABEL_GAP: f32 = 6.0;
 const TILE_RADIUS: f32 = 6.0;
 
-fn label_style(theme_reader: &DevThemeReader) -> TextStyle {
-    let theme = theme_reader();
+fn label_style(theme: DefaultTheme) -> TextStyle {
     demo_text_style(theme, DemoTextRole::Metadata, theme.palette.text_muted)
 }
 
 /// Opaque, so it still shows around tiles brighter than SDR white: a
 /// translucent stroke over 4× white stays above white.
-fn outline_color(theme_reader: &DevThemeReader) -> Color {
-    theme_reader().palette.text_muted
+fn outline_color(theme: DefaultTheme) -> Color {
+    theme.palette.text_muted
 }
 
 fn available_width(constraints: Constraints, preferred: f32) -> f32 {
@@ -111,17 +110,15 @@ pub(crate) fn fitted_on_cpu(color: [f32; 3], summary: Option<OutputSummary>) -> 
 /// A row of tiles, each a named color with a label under it.
 pub(crate) struct SwatchStrip {
     name: &'static str,
-    theme_reader: DevThemeReader,
     swatches: Vec<(String, String, Color)>,
     tile: Size,
     gap: f32,
 }
 
 impl SwatchStrip {
-    pub(crate) fn new(name: &'static str, theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new(name: &'static str) -> Self {
         Self {
             name,
-            theme_reader: std::rc::Rc::clone(theme_reader),
             swatches: Vec::new(),
             tile: Size::new(88.0, 56.0),
             gap: 10.0,
@@ -150,17 +147,17 @@ impl SwatchStrip {
 }
 
 impl Widget for SwatchStrip {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let count = self.swatches.len() as f32;
         let width = count * self.tile.width + (count - 1.0).max(0.0) * self.gap;
-        let height = self.tile.height + LABEL_GAP + label_style(&self.theme_reader).line_height;
+        let height = self.tile.height + LABEL_GAP + label_style(ctx.theme()).line_height;
         constraints.clamp(Size::new(width, height))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let style = label_style(&self.theme_reader);
-        let outline = outline_color(&self.theme_reader);
+        let style = label_style(ctx.theme());
+        let outline = outline_color(ctx.theme());
         for (index, (_, label, color)) in self.swatches.iter().enumerate() {
             let tile = self.tile_rect(bounds, index);
             ctx.fill_rrect(tile, [TILE_RADIUS; 4], *color);
@@ -208,7 +205,6 @@ const RAMP_OCTAVES: std::ops::RangeInclusive<i32> = -2..=4;
 /// White from a quarter of SDR white to 16 times it, on a log scale, with
 /// SDR white and the display's reported peak marked.
 pub(crate) struct HeadroomRamp {
-    theme_reader: DevThemeReader,
     diagnostics: FollowedDiagnostics,
 }
 
@@ -216,9 +212,8 @@ impl HeadroomRamp {
     const BAR_HEIGHT: f32 = 48.0;
     const MARKER_HEIGHT: f32 = 10.0;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             diagnostics: FollowedDiagnostics::new(),
         }
     }
@@ -259,7 +254,7 @@ fn multiple_label(multiple: f32) -> String {
 impl Widget for HeadroomRamp {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.diagnostics.refresh(ctx);
-        let style = label_style(&self.theme_reader);
+        let style = label_style(ctx.theme());
         let height = Self::BAR_HEIGHT + Self::MARKER_HEIGHT + LABEL_GAP + style.line_height * 2.0;
         constraints.clamp(Size::new(available_width(constraints, 720.0), height))
     }
@@ -288,11 +283,11 @@ impl Widget for HeadroomRamp {
                 stops,
             },
         );
-        let outline = outline_color(&self.theme_reader);
+        let outline = outline_color(ctx.theme());
         ctx.stroke_rect(bar, outline, StrokeStyle::new(1.0));
 
-        let style = label_style(&self.theme_reader);
-        let text = (self.theme_reader)().palette.text;
+        let style = label_style(ctx.theme());
+        let text = ctx.theme().palette.text;
         let tick_top = bar.max_y();
         for octave in RAMP_OCTAVES {
             let multiple = 2.0_f32.powi(octave);
@@ -333,7 +328,7 @@ impl Widget for HeadroomRamp {
             && let Some(headroom) = summary.headroom
         {
             let x = Self::x_for(bar, headroom);
-            let accent = (self.theme_reader)().palette.accent;
+            let accent = ctx.theme().palette.accent;
             ctx.fill_rect(
                 Rect::new(x - 1.0, bar.y() - 2.0, 2.0, bar.height() + 4.0),
                 accent,
@@ -374,7 +369,6 @@ const CURVE_OCTAVES: (f32, f32) = (-3.0, 4.0);
 /// with the per-channel clamp for comparison, and strips of the colors sent
 /// and the colors expected.
 pub(crate) struct HighlightCurvePlot {
-    theme_reader: DevThemeReader,
     diagnostics: FollowedDiagnostics,
 }
 
@@ -383,9 +377,8 @@ impl HighlightCurvePlot {
     const STRIP_HEIGHT: f32 = 22.0;
     const AXIS_GUTTER: f32 = 40.0;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             diagnostics: FollowedDiagnostics::new(),
         }
     }
@@ -421,7 +414,7 @@ impl HighlightCurvePlot {
 impl Widget for HighlightCurvePlot {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.diagnostics.refresh(ctx);
-        let style = label_style(&self.theme_reader);
+        let style = label_style(ctx.theme());
         let width = available_width(constraints, 640.0).min(720.0);
         let height = Self::PLOT_HEIGHT
             + LABEL_GAP
@@ -431,8 +424,8 @@ impl Widget for HighlightCurvePlot {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
-        let style = label_style(&self.theme_reader);
+        let theme = ctx.theme();
+        let style = label_style(ctx.theme());
         let summary = self.diagnostics.get().map(OutputSummary::of);
         let bounds = ctx.bounds();
         let plot = Rect::new(
@@ -612,7 +605,6 @@ const HUE_GRID_MULTIPLES: [f32; 6] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
 /// Saturated colors at rising brightness. The top half of each cell is sent
 /// as is; the bottom half is fitted on the CPU the way the output fits.
 pub(crate) struct HueFitGrid {
-    theme_reader: DevThemeReader,
     diagnostics: FollowedDiagnostics,
 }
 
@@ -621,9 +613,8 @@ impl HueFitGrid {
     const CELL: Size = Size::new(72.0, 40.0);
     const GAP: f32 = 4.0;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             diagnostics: FollowedDiagnostics::new(),
         }
     }
@@ -632,7 +623,7 @@ impl HueFitGrid {
 impl Widget for HueFitGrid {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.diagnostics.refresh(ctx);
-        let style = label_style(&self.theme_reader);
+        let style = label_style(ctx.theme());
         let columns = HUE_GRID_MULTIPLES.len() as f32;
         let rows = HUE_GRID_HUES.len() as f32;
         constraints.clamp(Size::new(
@@ -643,7 +634,7 @@ impl Widget for HueFitGrid {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let style = label_style(&self.theme_reader);
+        let style = label_style(ctx.theme());
         let summary = self.diagnostics.get().map(OutputSummary::of);
         let top = bounds.y() + style.line_height + LABEL_GAP;
         for (column, multiple) in HUE_GRID_MULTIPLES.iter().enumerate() {
@@ -733,7 +724,6 @@ pub(crate) fn clipped_to_srgb(color: Color, summary: Option<OutputSummary>) -> C
 /// Tiles whose left half is a Display P3 color clipped to sRGB and whose
 /// right half is the color itself. The seam shows only on wide-gamut output.
 pub(crate) struct GamutSplitTiles {
-    theme_reader: DevThemeReader,
     diagnostics: FollowedDiagnostics,
 }
 
@@ -741,9 +731,8 @@ impl GamutSplitTiles {
     const TILE: Size = Size::new(104.0, 64.0);
     const GAP: f32 = 10.0;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             diagnostics: FollowedDiagnostics::new(),
         }
     }
@@ -772,13 +761,13 @@ impl Widget for GamutSplitTiles {
         let count = GAMUT_PROBES.len() as f32;
         constraints.clamp(Size::new(
             count * Self::TILE.width + (count - 1.0) * Self::GAP,
-            Self::TILE.height + LABEL_GAP + label_style(&self.theme_reader).line_height,
+            Self::TILE.height + LABEL_GAP + label_style(ctx.theme()).line_height,
         ))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let style = label_style(&self.theme_reader);
+        let style = label_style(ctx.theme());
         let summary = self.diagnostics.get().map(OutputSummary::of);
         for (index, (name, [red, green, blue])) in GAMUT_PROBES.iter().enumerate() {
             let tile = Self::tile_rect(bounds, index);
@@ -878,7 +867,6 @@ pub(crate) fn chromaticity(color: Color) -> Option<(f32, f32)> {
 /// The sRGB and Display P3 gamuts on the CIE 1931 diagram, the output's
 /// gamut drawn strongest, with the wide-gamut probes plotted.
 pub(crate) struct ChromaticityDiagram {
-    theme_reader: DevThemeReader,
     diagnostics: FollowedDiagnostics,
 }
 
@@ -887,9 +875,8 @@ impl ChromaticityDiagram {
     const X_RANGE: f32 = 0.8;
     const Y_RANGE: f32 = 0.9;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             diagnostics: FollowedDiagnostics::new(),
         }
     }
@@ -921,8 +908,8 @@ impl Widget for ChromaticityDiagram {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
-        let style = label_style(&self.theme_reader);
+        let theme = ctx.theme();
+        let style = label_style(ctx.theme());
         let bounds = ctx.bounds();
         let plot = Rect::new(
             bounds.x(),
@@ -1015,7 +1002,6 @@ enum RampFill {
 
 /// Labeled ramps for judging smoothness and banding.
 pub(crate) struct GradientRamps {
-    theme_reader: DevThemeReader,
     ramps: Vec<(&'static str, RampFill)>,
 }
 
@@ -1024,7 +1010,7 @@ impl GradientRamps {
     const RAMP_HEIGHT: f32 = 32.0;
     const GAP: f32 = 10.0;
 
-    pub(crate) fn new(theme_reader: &DevThemeReader) -> Self {
+    pub(crate) fn new() -> Self {
         let srgb_steps = |count: usize, top: f32| {
             (0..count)
                 .map(|step| {
@@ -1034,7 +1020,6 @@ impl GradientRamps {
                 .collect::<Vec<_>>()
         };
         Self {
-            theme_reader: std::rc::Rc::clone(theme_reader),
             ramps: vec![
                 ("Black to SDR white", RampFill::Smooth(srgb_steps(8, 1.0))),
                 (
@@ -1078,8 +1063,8 @@ impl Widget for GradientRamps {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let bounds = ctx.bounds();
-        let style = label_style(&self.theme_reader);
-        let outline = outline_color(&self.theme_reader);
+        let style = label_style(ctx.theme());
+        let outline = outline_color(ctx.theme());
         for (index, (label, fill)) in self.ramps.iter().enumerate() {
             let y = bounds.y() + index as f32 * (Self::RAMP_HEIGHT + Self::GAP);
             paint_text_line(

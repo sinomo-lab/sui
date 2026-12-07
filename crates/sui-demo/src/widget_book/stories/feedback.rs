@@ -92,8 +92,7 @@ fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
                             .range(0.0, 100.0)
                             .value(*value)
                             .show_value(true)
-                            .tone(*tone)
-                            .theme(theme),
+                            .tone(*tone),
                     ))
                 })
                 .collect();
@@ -117,8 +116,7 @@ fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
                         200.0,
                         ProgressBar::new("Upload progress")
                             .range(0.0, 100.0)
-                            .value(60.0)
-                            .theme(theme),
+                            .value(60.0),
                     )),
                 ),
                 (
@@ -128,8 +126,7 @@ fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
                         ProgressBar::new("Render progress")
                             .range(0.0, 100.0)
                             .value(40.0)
-                            .height(10.0)
-                            .theme(theme),
+                            .height(10.0),
                     )),
                 ),
             ],
@@ -143,26 +140,15 @@ fn spinner(ctx: &StoryCtx) -> Vec<Section> {
         theme,
         "",
         vec![
-            (
-                "Small",
-                boxed(Spinner::new("Loading small").size(16.0).theme(theme)),
-            ),
-            ("Default", boxed(Spinner::new("Loading").theme(theme))),
+            ("Small", boxed(Spinner::new("Loading small").size(16.0))),
+            ("Default", boxed(Spinner::new("Loading"))),
             (
                 "With label",
-                boxed(
-                    Spinner::new("Syncing")
-                        .label("Syncing library")
-                        .theme(theme),
-                ),
+                boxed(Spinner::new("Syncing").label("Syncing library")),
             ),
             (
                 "Busy indicator",
-                boxed(
-                    Spinner::new("Indexing busy indicator")
-                        .label("Indexing assets")
-                        .theme(theme),
-                ),
+                boxed(Spinner::new("Indexing busy indicator").label("Indexing assets")),
             ),
         ],
     )]
@@ -182,15 +168,13 @@ fn status_badge(ctx: &StoryCtx) -> Vec<Section> {
     let plain = TONES
         .iter()
         .zip(labels)
-        .map(|(tone, label)| boxed(StatusBadge::new(label).tone(*tone).theme(theme)))
+        .map(|(tone, label)| boxed(StatusBadge::new(label).tone(*tone)))
         .collect();
     let with_icon = TONES
         .iter()
         .zip(labels)
         .zip(icons)
-        .map(|((tone, label), icon)| {
-            boxed(StatusBadge::new(label).icon(icon).tone(*tone).theme(theme))
-        })
+        .map(|((tone, label), icon)| boxed(StatusBadge::new(label).icon(icon).tone(*tone)))
         .collect();
     let columns: Vec<&str> = TONES.iter().map(|tone| tone_label(*tone)).collect();
     vec![grid(
@@ -214,8 +198,7 @@ fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
                         PlacementBadge::new("Cluster")
                             .icon(IconGlyph::Storage)
                             .tone(SemanticTone::Info)
-                            .coverage(2, 3)
-                            .theme(theme),
+                            .coverage(2, 3),
                     ),
                 ),
                 (
@@ -224,14 +207,10 @@ fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
                         PlacementBadge::new("Region")
                             .icon(IconGlyph::Monitor)
                             .tone(SemanticTone::Success)
-                            .coverage(3, 3)
-                            .theme(theme),
+                            .coverage(3, 3),
                     ),
                 ),
-                (
-                    "Label only",
-                    boxed(PlacementBadge::new("Local cache").theme(theme)),
-                ),
+                ("Label only", boxed(PlacementBadge::new("Local cache"))),
             ],
         ),
         strip(
@@ -240,27 +219,18 @@ fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
             vec![
                 (
                     "Partial",
-                    boxed(
-                        CoverageDots::new("Replica coverage", 3, 4)
-                            .tone(SemanticTone::Accent)
-                            .theme(theme),
-                    ),
+                    boxed(CoverageDots::new("Replica coverage", 3, 4).tone(SemanticTone::Accent)),
                 ),
                 (
                     "Complete",
-                    boxed(
-                        CoverageDots::new("Complete coverage", 4, 4)
-                            .tone(SemanticTone::Success)
-                            .theme(theme),
-                    ),
+                    boxed(CoverageDots::new("Complete coverage", 4, 4).tone(SemanticTone::Success)),
                 ),
                 (
                     "With label",
                     boxed(
                         CoverageDots::new("Labeled coverage", 1, 3)
                             .tone(SemanticTone::Warning)
-                            .show_label(true)
-                            .theme(theme),
+                            .show_label(true),
                     ),
                 ),
             ],
@@ -277,7 +247,6 @@ fn signal_meter(ctx: &StoryCtx) -> Vec<Section> {
             .active(active)
             .bars(10)
             .size(Size::new(92.0, 30.0))
-            .theme(theme)
     };
     vec![strip(
         theme,
@@ -303,8 +272,7 @@ fn signal_meter(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn status_bar(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn status_bar(_ctx: &StoryCtx) -> Vec<Section> {
     vec![example(
         "",
         sized(
@@ -312,7 +280,6 @@ fn status_bar(ctx: &StoryCtx) -> Vec<Section> {
             StatusBar::new()
                 .name("Document status bar")
                 .description("Ready, two warnings, zoom 72 percent")
-                .theme(theme)
                 .segment(StatusBarSegment::new("Ready").min_width(76.0))
                 .segment(
                     StatusBarSegment::new("2 warnings")
@@ -348,8 +315,7 @@ fn empty_state(ctx: &StoryCtx) -> Vec<Section> {
                             "Try a broader query or clear active filters.",
                         )
                         .icon(IconGlyph::Search)
-                        .action(Button::primary("Clear filters").theme(theme))
-                        .theme(theme),
+                        .action(Button::primary("Clear filters")),
                     ),
                 ),
             ),
@@ -359,8 +325,7 @@ fn empty_state(ctx: &StoryCtx) -> Vec<Section> {
                     SizedBox::new().width(280.0).height(160.0).child(
                         EmptyState::new("No layers", "Add a layer to start drawing.")
                             .icon(IconGlyph::File)
-                            .transparent()
-                            .theme(theme),
+                            .transparent(),
                     ),
                 ),
             ),

@@ -106,8 +106,7 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
                 .placeholder(placeholder)
                 .value(value)
                 .interaction_preview(preview)
-                .enabled(enabled)
-                .theme(theme);
+                .enabled(enabled);
             if icon {
                 input = input.leading_icon(IconGlyph::Search);
             }
@@ -150,8 +149,7 @@ fn password_input(ctx: &StoryCtx) -> Vec<Section> {
                     .placeholder("Enter a password")
                     .value(value)
                     .interaction_preview(preview)
-                    .enabled(enabled)
-                    .theme(theme),
+                    .enabled(enabled),
             )
         }
     };
@@ -172,8 +170,7 @@ fn date_time_input(ctx: &StoryCtx) -> Vec<Section> {
                 DateTimeInput::new("Scheduled for")
                     .value(value)
                     .interaction_preview(preview)
-                    .enabled(enabled)
-                    .theme(theme),
+                    .enabled(enabled),
             )
         }
     };
@@ -200,8 +197,7 @@ fn number_input(ctx: &StoryCtx) -> Vec<Section> {
                     .precision(precision)
                     .value(value)
                     .interaction_preview(preview)
-                    .enabled(enabled)
-                    .theme(theme),
+                    .enabled(enabled),
             )
         }
     };
@@ -252,8 +248,7 @@ fn text_area(ctx: &StoryCtx) -> Vec<Section> {
                     .placeholder("Write notes")
                     .value(value)
                     .interaction_preview(preview)
-                    .enabled(enabled)
-                    .theme(theme),
+                    .enabled(enabled),
             )
         }
     };
@@ -277,8 +272,7 @@ fn select(ctx: &StoryCtx) -> Vec<Section> {
                 .placeholder("Choose blend mode")
                 .options(modes)
                 .interaction_preview(preview)
-                .enabled(enabled)
-                .theme(theme);
+                .enabled(enabled);
             sized(
                 FIELD_WIDTH,
                 match selected {
@@ -321,7 +315,6 @@ fn select(ctx: &StoryCtx) -> Vec<Section> {
                 Select::new("Open blend mode")
                     .options(modes)
                     .selected(1)
-                    .theme(theme)
                     .show_inline(),
             ),
         ),

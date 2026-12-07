@@ -9,7 +9,7 @@ use sui::{
 };
 
 use super::{code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(super) const TITLE_NAME: &str = "Title";
@@ -26,14 +26,9 @@ const EDIT_CODE: &str = "Button::new(\"Copy\")\n    .focus_on_press(false)\n    
 
 pub(super) fn section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     let editors = FocusScopeState::new();
-    let (title, title_id) = Identified::new(
-        TextInput::new(TITLE_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
-            .value("Quarterly review"),
-    );
+    let (title, title_id) = Identified::new(TextInput::new(TITLE_NAME).value("Quarterly review"));
     let (body, body_id) = Identified::new(
         TextArea::new(BODY_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .value("Revenue grew in every region.\nHiring slowed in the second half.")
             .min_height(96.0),
     );
@@ -45,16 +40,13 @@ pub(super) fn section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         .align_items(Alignment::Center);
     for (label, command) in TOOLS {
         let editors = editors.clone();
-        toolbar = toolbar.with_child(
-            Button::new(label)
-                .theme_when(clone_dev_theme_reader(theme_reader))
-                .focus_on_press(false)
-                .on_press_with_ctx(move |ctx| {
-                    if let Some(editor) = editors.last_focused() {
-                        ctx.post_command(editor, TEXT_COMMAND, command);
-                    }
-                }),
-        );
+        toolbar = toolbar.with_child(Button::new(label).focus_on_press(false).on_press_with_ctx(
+            move |ctx| {
+                if let Some(editor) = editors.last_focused() {
+                    ctx.post_command(editor, TEXT_COMMAND, command);
+                }
+            },
+        ));
     }
     let acts_on = Selector::new(
         ACTS_ON_NAME,

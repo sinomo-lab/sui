@@ -9,7 +9,7 @@ use crate::live_performance::LivePerformanceRoot;
 use crate::settings::{
     RenderOptions, SETTINGS_TITLE, SettingsHost, default_render_options, settings_view,
 };
-use crate::text_editor::build_text_editor_surface_with_theme;
+use crate::text_editor::build_text_editor_surface;
 use crate::text_rendering::build_text_rendering_page;
 use crate::text_shaping::build_text_shaping_surface_with_theme;
 #[cfg(test)]
@@ -128,6 +128,10 @@ pub enum DesktopAutomationMode {
     WidgetBookScroll,
 }
 
+/// Reads the theme of the scope a page is shown under. Widgets take their
+/// theme from the scope itself; a page uses the reader for what a scope does
+/// not reach: the text styles, brushes, and colors it derives from theme
+/// tokens and hands to a widget as a closure.
 pub(crate) type DevThemeReader = Rc<dyn Fn() -> DefaultTheme>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,13 +171,6 @@ impl DemoTextRole {
 pub(crate) fn default_dev_theme_reader() -> DevThemeReader {
     let theme = DefaultTheme::default();
     Rc::new(move || theme)
-}
-
-pub(crate) fn clone_dev_theme_reader(
-    theme_reader: &DevThemeReader,
-) -> impl Fn() -> DefaultTheme + 'static {
-    let theme_reader = Rc::clone(theme_reader);
-    move || theme_reader()
 }
 
 pub(crate) fn dev_theme_color<F>(
@@ -304,13 +301,15 @@ pub(crate) struct DevAppTheme {
 impl DevAppTheme {
     pub(crate) fn apply(&self, ctx: &mut EventCtx, theme: DefaultTheme) {
         self.state.use_custom_theme(theme);
-        request_window_refresh(ctx, true);
+        request_theme_refresh(ctx);
     }
 }
 
 #[derive(Clone)]
 struct DevShellState {
     inner: Rc<RefCell<DevShellStateInner>>,
+    /// The theme of the whole window, which its [`ThemeScope`] follows.
+    theme: Signal<DefaultTheme>,
     /// Settings floats over the content, as the only view of this workspace.
     settings_workspace: FloatingWorkspaceState,
     settings_view: u64,
@@ -320,10 +319,9 @@ struct DevShellStateInner {
     open_tabs: Vec<usize>,
     active_tab: Option<usize>,
     picker_open: bool,
-    /// The built-in theme in use, or `None` while `theme` comes from a demo,
-    /// such as the theme editor.
+    /// The built-in theme in use, or `None` while the theme comes from a
+    /// demo, such as the theme editor.
     theme_choice: Option<DevThemeChoice>,
-    theme: DefaultTheme,
     performance_overlay_visible: bool,
 }
 
@@ -342,21 +340,21 @@ impl DevShellState {
                 active_tab: None,
                 picker_open: true,
                 theme_choice: Some(DevThemeChoice::Light),
-                theme: DevThemeChoice::Light.theme(),
                 performance_overlay_visible: false,
             })),
+            theme: Signal::new(DevThemeChoice::Light.theme()),
             settings_workspace,
             settings_view,
         }
     }
 
-    fn theme(&self) -> DefaultTheme {
-        self.inner.borrow().theme
+    fn theme_signal(&self) -> Signal<DefaultTheme> {
+        self.theme.clone()
     }
 
     fn theme_reader(&self) -> DevThemeReader {
-        let state = self.clone();
-        Rc::new(move || state.theme())
+        let theme = self.theme.clone();
+        Rc::new(move || theme.get())
     }
 
     fn performance_overlay_reader(&self) -> Rc<dyn Fn() -> bool> {
@@ -369,16 +367,14 @@ impl DevShellState {
     }
 
     fn choose_theme(&self, choice: DevThemeChoice) {
-        let mut inner = self.inner.borrow_mut();
-        inner.theme_choice = Some(choice);
-        inner.theme = choice.theme();
+        self.inner.borrow_mut().theme_choice = Some(choice);
+        self.theme.set(choice.theme());
     }
 
     /// Replaces the built-in theme until the theme select is next used.
     fn use_custom_theme(&self, theme: DefaultTheme) {
-        let mut inner = self.inner.borrow_mut();
-        inner.theme_choice = None;
-        inner.theme = theme;
+        self.inner.borrow_mut().theme_choice = None;
+        self.theme.set(theme);
     }
 
     fn performance_overlay_visible(&self) -> bool {
@@ -555,7 +551,6 @@ impl DevBrowserShell {
         let demo_titles = demos.iter().map(|demo| demo.title).collect::<Vec<_>>();
         let settings = Self::settings_workspace(
             &state,
-            &theme_reader,
             options,
             demos
                 .iter()
@@ -566,11 +561,9 @@ impl DevBrowserShell {
         let mut demo_buttons = WidgetChildren::with_capacity(demos.len());
         for (index, demo) in demos.iter().enumerate() {
             let open_state = state.clone();
-            let theme_state = state.clone();
             let scroll_to_end = Rc::clone(&tab_scroll_to_end);
             demo_buttons.push(
                 ActionCard::new(demo.title, demo.description)
-                    .theme_when(move || theme_state.theme())
                     .icon(demo.icon)
                     .decorative(demo.accent)
                     .min_width(260.0)
@@ -590,13 +583,11 @@ impl DevBrowserShell {
             DEV_SHELL_PICKER_CARD_FOCUS_INSET,
             DevDemoPickerGrid::new(demo_buttons),
         ))
-        .name(DEV_SHELL_PICKER_SCROLL_NAME)
-        .theme_when(clone_dev_theme_reader(&theme_reader));
+        .name(DEV_SHELL_PICKER_SCROLL_NAME);
 
         let tab_titles = demo_titles.clone();
         let tab_tabs_state = state.clone();
         let tab_bar = BrowserTabBar::new("Open demos")
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .tabs_when(move || {
                 tab_tabs_state
                     .open_tabs()
@@ -633,14 +624,12 @@ impl DevBrowserShell {
             });
         let tab_bar = ScrollView::horizontal(Padding::all(DEV_SHELL_TAB_VIEWPORT_PADDING, tab_bar))
             .name("Open demo tabs viewport")
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .state(tab_scroll_state.clone())
             .overlay_scroll_bars(false);
 
         let scroll_back_state = tab_scroll_state.clone();
         let tab_scroll_back =
             IconButton::new(IconGlyph::ChevronLeft, DEV_SHELL_TAB_SCROLL_BACK_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .appearance(ButtonAppearance::Ghost)
                 .size(DEV_SHELL_TAB_SCROLL_BUTTON_SIZE)
                 .icon_size(16.0)
@@ -651,7 +640,6 @@ impl DevBrowserShell {
         let scroll_forward_state = tab_scroll_state.clone();
         let tab_scroll_forward =
             IconButton::new(IconGlyph::ChevronRight, DEV_SHELL_TAB_SCROLL_FORWARD_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader))
                 .appearance(ButtonAppearance::Ghost)
                 .size(DEV_SHELL_TAB_SCROLL_BUTTON_SIZE)
                 .icon_size(16.0)
@@ -661,7 +649,6 @@ impl DevBrowserShell {
 
         let picker_state = state.clone();
         let plus_button = IconButton::new(IconGlyph::Add, "Open demo")
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .size(DEV_SHELL_PLUS_BUTTON_SIZE)
             .icon_size(16.0)
             .on_press_with_ctx(move |ctx| {
@@ -671,7 +658,6 @@ impl DevBrowserShell {
 
         let menu_state = state.clone();
         let main_menu = ContextMenu::new("SUI menu", SuiLogoButton::new())
-            .theme_when(clone_dev_theme_reader(&theme_reader))
             .activation_button(PointerButton::Primary)
             .item(MenuItem::new("Settings"))
             .on_activate_with_ctx(move |ctx, _, _| {
@@ -692,7 +678,7 @@ impl DevBrowserShell {
             tab_scroll_forward: SingleChild::new(tab_scroll_forward),
             main_menu: SingleChild::new(main_menu),
             plus_button: SingleChild::new(plus_button),
-            theme_select: SingleChild::new(Self::theme_select(&state, &theme_reader)),
+            theme_select: SingleChild::new(Self::theme_select(&state)),
             settings: SingleChild::new(settings),
             content_bounds: Rect::ZERO,
         }
@@ -700,7 +686,7 @@ impl DevBrowserShell {
 
     /// The toolbar's theme dropdown: every built-in theme, with the current
     /// one selected. It shows "Custom" while a demo supplies the theme.
-    fn theme_select(state: &DevShellState, theme_reader: &DevThemeReader) -> Select {
+    fn theme_select(state: &DevShellState) -> Select {
         let selected_state = state.clone();
         let change_state = state.clone();
         Select::new(DEV_SHELL_THEME_SELECT_NAME)
@@ -712,11 +698,10 @@ impl DevBrowserShell {
                     .iter()
                     .position(|choice| *choice == current)
             })
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .on_change_with_ctx(move |ctx, index, _| {
                 if let Some(choice) = DevThemeChoice::ALL.get(index) {
                     change_state.choose_theme(*choice);
-                    request_window_refresh(ctx, true);
+                    request_theme_refresh(ctx);
                 }
             })
     }
@@ -725,7 +710,6 @@ impl DevBrowserShell {
     /// page, the demo at `hdr_validation`, as a tab.
     fn settings_workspace(
         state: &DevShellState,
-        theme_reader: &DevThemeReader,
         options: RenderOptions,
         hdr_validation: Option<usize>,
         tab_scroll_to_end: Rc<Cell<bool>>,
@@ -752,16 +736,18 @@ impl DevBrowserShell {
             }),
         };
         FloatingWorkspace::new(state.settings_workspace.clone())
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .transparent(true)
-            .with_registered_view(
-                state.settings_view,
-                settings_view(options, theme_reader, host),
-            )
+            .with_registered_view(state.settings_view, settings_view(options, host))
     }
 
     fn performance_overlay_reader(&self) -> Rc<dyn Fn() -> bool> {
         self.state.performance_overlay_reader()
+    }
+
+    /// The shell under the scope that gives the whole window its theme: the
+    /// toolbar, the open demo, Settings and every popup take it from there.
+    fn into_root(self) -> ThemeScope {
+        ThemeScope::new(self.state.theme_signal(), self)
     }
 
     fn command_demo_state(&self) -> CommandDemoState {
@@ -1188,7 +1174,7 @@ impl Widget for DevBrowserShell {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = self.state.theme();
+        let theme = ctx.theme();
         let palette = theme.palette;
         ctx.fill_bounds(palette.surface);
 
@@ -1361,13 +1347,18 @@ fn build_dev_demo_entries(
 
     let text_options = options.clone();
     vec![
-        themed_demo!(
-            WIDGET_BOOK_TAB_LABEL,
-            "Every component and its variations on one page.",
-            IconGlyph::Blocks,
-            DecorativeHue::Blue,
-            |theme| build_widget_book_gallery_with_theme(theme)
-        ),
+        {
+            // The book has a theme switch of its own, whose "App" choice
+            // follows the application's theme.
+            let theme = app_theme.state.theme_signal();
+            DevDemo::lazy(
+                WIDGET_BOOK_TAB_LABEL,
+                "Every component and its variations on one page.",
+                IconGlyph::Blocks,
+                DecorativeHue::Blue,
+                move || build_widget_book_gallery_with_theme(theme),
+            )
+        },
         themed_demo!(
             THEME_EDITOR_TAB_LABEL,
             "Edit a theme's colors and tokens and preview every change live.",
@@ -1396,12 +1387,14 @@ fn build_dev_demo_entries(
             DecorativeHue::Red,
             |theme| build_text_shaping_surface_with_theme(theme)
         ),
-        themed_demo!(
+        // The editor takes everything it draws from the window's theme
+        // scope, so it is handed no theme.
+        DevDemo::lazy(
             TEXT_EDITOR_TAB_LABEL,
             "Code, mixed-direction, input method, and large documents, with an inspector.",
             IconGlyph::FileCode,
             DecorativeHue::Teal,
-            |theme| build_text_editor_surface_with_theme(theme)
+            build_text_editor_surface,
         ),
         themed_demo!(
             MARKDOWN_RENDER_TAB_LABEL,
@@ -1533,6 +1526,18 @@ pub(crate) fn request_window_refresh(ctx: &mut EventCtx, include_ordering: bool)
     ));
 }
 
+/// Lays out and paints the window again after its theme changed.
+///
+/// Setting the theme restyles every widget that takes it from the window's
+/// [`ThemeScope`], with no request. The pages also derive text styles, fills,
+/// colors, and a line of text from the theme and hand them to widgets as
+/// closures: `Label::text_style_when`, `Background::brush_when`,
+/// `Icon::color_when`, and `Label::text_when`. A scope does not follow what a
+/// closure reads, so the window is refreshed for those.
+fn request_theme_refresh(ctx: &mut EventCtx) {
+    request_window_refresh(ctx, true);
+}
+
 fn scroll_dev_tab_strip(state: &ScrollState, direction: f32, ctx: &mut EventCtx) {
     let current = state.current_offset();
     let max_offset = state.max_offset();
@@ -1551,7 +1556,7 @@ pub(crate) fn build_dev_application_with_widget_book_bounds_and_render_options(
     let performance_overlay_reader = shell.performance_overlay_reader();
     let command_demo_state = shell.command_demo_state();
     finish_dev_application_with_performance_overlay_reader(
-        shell,
+        shell.into_root(),
         performance_overlay_reader,
         command_demo_state,
     )
@@ -1566,7 +1571,7 @@ pub(crate) fn build_dev_application_with_initial_demo_and_render_options(
     let performance_overlay_reader = shell.performance_overlay_reader();
     let command_demo_state = shell.command_demo_state();
     finish_dev_application_with_performance_overlay_reader(
-        shell,
+        shell.into_root(),
         performance_overlay_reader,
         command_demo_state,
     )
@@ -1585,7 +1590,7 @@ fn build_dev_application_with_render_options_and_automation(
     let performance_overlay_reader = shell.performance_overlay_reader();
     let command_demo_state = shell.command_demo_state();
     finish_dev_application_with_performance_overlay_reader(
-        shell,
+        shell.into_root(),
         performance_overlay_reader,
         command_demo_state,
     )
@@ -2821,7 +2826,7 @@ mod tests {
         }
         shell.tab_scroll_to_end.set(true);
 
-        let mut runtime = finish_dev_application(shell)
+        let mut runtime = finish_dev_application(shell.into_root())
             .build()
             .expect("overflowing dev application should build");
         let window_id = runtime.window_ids()[0];
@@ -3002,10 +3007,13 @@ mod tests {
 
     #[test]
     fn dev_shell_active_tab_chrome_stays_neutral() {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            WindowRenderOptions::new(true, 1.0),
-            Some(WIDGET_BOOK_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(
+                WindowRenderOptions::new(true, 1.0),
+                Some(WIDGET_BOOK_TAB_LABEL),
+            )
+            .into_root(),
+        )
         .build()
         .expect("dev application should build");
         let window_id = runtime.window_ids()[0];
@@ -3171,10 +3179,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_exposes_canvas_and_inspector_controls() {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -3516,10 +3524,10 @@ mod tests {
     #[test]
     fn paint_workspace_theme_change_repaints_chrome_but_keeps_paper_color() -> Result<()> {
         let app = TestApp::new(|| {
-            finish_dev_application(DevBrowserShell::with_initial_demo(
-                default_render_options(),
-                Some(PAINT_TAB_LABEL),
-            ))
+            finish_dev_application(
+                DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                    .into_root(),
+            )
             .build()
         })?;
         let window = app.main_window()?;
@@ -3596,10 +3604,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_layer_list_updates_selected_layer_status() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -3793,10 +3801,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_layer_visibility_toggle_updates_semantics() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4164,10 +4172,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_layer_lock_toggle_updates_semantics() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4350,10 +4358,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_layer_opacity_updates_layer_detail() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4429,10 +4437,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_layer_blend_mode_updates_layer_detail() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4508,10 +4516,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_brush_size_preset_updates_canvas_state() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4588,10 +4596,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_color_preset_updates_brush_color() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4732,10 +4740,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_tool_buttons_update_selected_tool() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -4819,10 +4827,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_fill_and_pan_tools_swap_property_panes() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -5063,10 +5071,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_clear_button_records_undoable_canvas_change() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -5162,10 +5170,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_blend_mode_select_updates_canvas_state() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -5252,10 +5260,10 @@ mod tests {
 
     #[test]
     fn paint_workspace_brush_shape_select_updates_canvas_state() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(PAINT_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(default_render_options(), Some(PAINT_TAB_LABEL))
+                .into_root(),
+        )
         .build()
         .expect("paint workspace application should build");
         let window_id = runtime.window_ids()[0];
@@ -7090,10 +7098,13 @@ final_max_luminance={final_max_luminance}
             );
         }
 
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(VECTOR_EDITOR_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(
+                default_render_options(),
+                Some(VECTOR_EDITOR_TAB_LABEL),
+            )
+            .into_root(),
+        )
         .build()
         .expect("vector editor demo should build");
         let window_id = runtime.window_ids()[0];
@@ -7236,10 +7247,13 @@ final_max_luminance={final_max_luminance}
 
     #[test]
     fn vector_editor_objects_list_drag_reorders_objects() -> Result<()> {
-        let mut runtime = finish_dev_application(DevBrowserShell::with_initial_demo(
-            default_render_options(),
-            Some(VECTOR_EDITOR_TAB_LABEL),
-        ))
+        let mut runtime = finish_dev_application(
+            DevBrowserShell::with_initial_demo(
+                default_render_options(),
+                Some(VECTOR_EDITOR_TAB_LABEL),
+            )
+            .into_root(),
+        )
         .build()
         .expect("vector editor demo should build");
         let window_id = runtime.window_ids()[0];

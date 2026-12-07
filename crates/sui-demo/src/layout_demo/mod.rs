@@ -22,9 +22,7 @@ use self::frame::{
     WidthProbe,
 };
 use self::phone::{PhoneMock, insets_text, phone_insets};
-use crate::app::{
-    DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style_when, dev_theme_color,
-};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when, dev_theme_color};
 #[cfg(test)]
 use crate::demo_support::default_theme_reader;
 use crate::demo_support::{DemoTextColor, NamedSection, demo_label, demo_mono_label};
@@ -158,7 +156,6 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
         let read = page.frame.clone();
         let write = page.frame.clone();
         Slider::new(FRAME_WIDTH_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .range(f64::from(MIN_FRAME_WIDTH), f64::from(MAX_FRAME_WIDTH))
             .step(10.0)
             .value_when(move || f64::from(read.get().requested))
@@ -170,7 +167,6 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
         let read = page.frame.clone();
         let write = page.frame.clone();
         SegmentedControl::new(FRAME_PRESET_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .segments(PRESETS.map(|(label, _)| label))
             .selected_when(move || {
                 let requested = read.get().requested;
@@ -186,7 +182,6 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
         let read = page.show_sizes.clone();
         let write = page.show_sizes.clone();
         Switch::new(SHOW_SIZES_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .checked_when(move || read.get())
             .on_change(move |on| {
                 write.set(on);
@@ -211,25 +206,15 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
                 .wrap(FlexWrap::Wrap)
                 .align_items(Alignment::End)
                 .with_child(labeled_control(
-                    theme_reader,
                     FRAME_WIDTH_NAME,
                     SLIDER_WIDTH,
                     Stack::vertical()
                         .gap(2.0)
                         .alignment(Alignment::Stretch)
                         .with_child(slider)
-                        .with_child(BreakpointTicks::new(
-                            theme_reader,
-                            &page.frame,
-                            &BREAKPOINTS,
-                        )),
+                        .with_child(BreakpointTicks::new(&page.frame, &BREAKPOINTS)),
                 ))
-                .with_child(labeled_control(
-                    theme_reader,
-                    FRAME_PRESET_NAME,
-                    260.0,
-                    presets,
-                ))
+                .with_child(labeled_control(FRAME_PRESET_NAME, 260.0, presets))
                 .with_child(lift(22.0, readout))
                 .with_child(lift(20.0, show_sizes)),
         )
@@ -300,8 +285,8 @@ where
     O: sui::Observable<String> + 'static,
 {
     LayoutTile::new(
-        dev_theme_color(theme_reader, |theme| theme.palette.control),
-        Some(dev_theme_color(theme_reader, |theme| theme.palette.border)),
+        |theme: DefaultTheme| theme.palette.control,
+        Some(|theme: DefaultTheme| theme.palette.border),
         Padding::all(
             14.0,
             demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
@@ -319,7 +304,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         SegmentedControl::new(FLEX_DIRECTION_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .segments(["Row", "Column"])
             .selected_when(move || Some(usize::from(read.get().column)))
             .on_change(move |index, _| {
@@ -330,7 +314,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         Select::new(FLEX_JUSTIFY_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(JUSTIFY.map(|(_, label, _)| label))
             .selected_when(move || Some(read.get().justify))
             .on_change(move |index, _| {
@@ -341,7 +324,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         Select::new(FLEX_ALIGN_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .options(ALIGN.map(|(_, label, _)| label))
             .selected_when(move || Some(read.get().align))
             .on_change(move |index, _| {
@@ -352,7 +334,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         Slider::new(FLEX_GAP_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .range(0.0, 32.0)
             .step(4.0)
             .value_when(move || f64::from(read.get().gap))
@@ -364,7 +345,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         Switch::new(FLEX_WRAP_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .checked_when(move || read.get().wrap)
             .on_change(move |on| {
                 write.update(|settings| settings.wrap = on);
@@ -381,38 +361,18 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
             .with_child(
                 control_row()
                     .with_child(labeled_control(
-                        theme_reader,
                         FLEX_DIRECTION_NAME,
                         CONTROL_WIDTH,
                         direction,
                     ))
-                    .with_child(labeled_control(
-                        theme_reader,
-                        FLEX_JUSTIFY_NAME,
-                        CONTROL_WIDTH,
-                        justify,
-                    ))
-                    .with_child(labeled_control(
-                        theme_reader,
-                        FLEX_ALIGN_NAME,
-                        CONTROL_WIDTH,
-                        align,
-                    ))
-                    .with_child(labeled_control(
-                        theme_reader,
-                        FLEX_GAP_NAME,
-                        CONTROL_WIDTH,
-                        gap,
-                    ))
+                    .with_child(labeled_control(FLEX_JUSTIFY_NAME, CONTROL_WIDTH, justify))
+                    .with_child(labeled_control(FLEX_ALIGN_NAME, CONTROL_WIDTH, align))
+                    .with_child(labeled_control(FLEX_GAP_NAME, CONTROL_WIDTH, gap))
                     .with_child(lift(8.0, wrap)),
             )
             .with_child(DeviceFrame::new(
-                theme_reader,
                 &page.frame,
-                Padding::all(
-                    12.0,
-                    FlexPlayground::new(theme_reader, settings, &page.show_sizes),
-                ),
+                Padding::all(12.0, FlexPlayground::new(settings, &page.show_sizes)),
             ))
             .with_child(code_panel(
                 theme_reader,
@@ -492,11 +452,9 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         controls.push(labeled_control(
-            theme_reader,
             name,
             CONTROL_WIDTH,
             Select::new(*name)
-                .theme_when(clone_dev_theme_reader(theme_reader))
                 .options(TRACK_KINDS.map(|(_, label)| label))
                 .selected_when(move || Some(read.get().tracks[column]))
                 .on_change(move |index, _| {
@@ -508,7 +466,6 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
         let read = settings.clone();
         let write = settings.clone();
         Slider::new(GRID_GAP_NAME)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .range(0.0, 32.0)
             .step(4.0)
             .value_when(move || f64::from(read.get().gap))
@@ -516,12 +473,7 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
                 write.update(|settings| settings.gap = gap as f32);
             })
     };
-    controls.push(labeled_control(
-        theme_reader,
-        GRID_GAP_NAME,
-        CONTROL_WIDTH,
-        gap,
-    ));
+    controls.push(labeled_control(GRID_GAP_NAME, CONTROL_WIDTH, gap));
 
     let reader = Rc::clone(theme_reader);
     let show_sizes = page.show_sizes.clone();
@@ -537,11 +489,7 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
             .gap(14.0)
             .alignment(Alignment::Stretch)
             .with_child(controls)
-            .with_child(DeviceFrame::new(
-                theme_reader,
-                &page.frame,
-                Padding::all(12.0, example),
-            ))
+            .with_child(DeviceFrame::new(&page.frame, Padding::all(12.0, example)))
             .with_child(code_panel(
                 theme_reader,
                 GRID_CODE_NAME,
@@ -559,20 +507,17 @@ fn grid_example(
     let mut grid = Grid::new(kinds.map(|(kind, _)| kind.track())).gap(settings.gap);
     for (column, (_, label)) in kinds.iter().enumerate() {
         grid.push(SizeTag::new(
-            theme_reader,
             *label,
             ShowSize::Always,
-            soft_tile(theme_reader, GRID_HUES[column]).min_size(Size::new(48.0, 36.0)),
+            soft_tile(GRID_HUES[column]).min_size(Size::new(48.0, 36.0)),
         ));
     }
     grid.push(SizeTag::new(
-        theme_reader,
         "",
         ShowSize::When(show_sizes.clone()),
         tile(theme_reader, "Navigation", GRID_HUES[0]),
     ));
     grid.push(SizeTag::new(
-        theme_reader,
         "",
         ShowSize::When(show_sizes.clone()),
         AspectRatio::new(
@@ -581,7 +526,6 @@ fn grid_example(
         ),
     ));
     grid.push(SizeTag::new(
-        theme_reader,
         "",
         ShowSize::When(show_sizes.clone()),
         tile(theme_reader, "Notes sized by their words", GRID_HUES[2]),
@@ -611,7 +555,6 @@ fn responsive_section(theme_reader: &DevThemeReader, page: &PageState) -> impl W
         "Responsive",
         "These examples follow the frame's width, not the window's: a container query, an adaptive sidebar, master-detail navigation, and a toolbar that wraps.",
         DeviceFrame::new(
-            theme_reader,
             &page.frame,
             Padding::all(
                 12.0,
@@ -633,11 +576,7 @@ fn responsive_section(theme_reader: &DevThemeReader, page: &PageState) -> impl W
                         "Master-detail",
                         master_detail_example(theme_reader),
                     ))
-                    .with_child(example(
-                        theme_reader,
-                        "Wrapping toolbar",
-                        toolbar_example(theme_reader),
-                    )),
+                    .with_child(example(theme_reader, "Wrapping toolbar", toolbar_example())),
             ),
         ),
     )
@@ -702,7 +641,7 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     let toggle = {
         let state = state.clone();
         let mode = mode.clone();
-        live_button(theme_reader, SIDEBAR_TOGGLE_LABEL).on_press(move || match mode.get() {
+        live_button(SIDEBAR_TOGGLE_LABEL).on_press(move || match mode.get() {
             ResponsiveSidebarMode::OverlayClosed | ResponsiveSidebarMode::OverlayOpen => {
                 state.toggle_overlay();
             }
@@ -738,8 +677,8 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                                 .gap(8.0)
                                 .alignment(Alignment::Stretch)
                                 .with_child(live_label(theme_reader, "Files"))
-                                .with_child(live_button(theme_reader, "src"))
-                                .with_child(live_button(theme_reader, "docs")),
+                                .with_child(live_button("src"))
+                                .with_child(live_button("docs")),
                         ),
                     ),
                     live_fill(
@@ -752,7 +691,6 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     ),
                 )
                 .name("Adaptive sidebar preview")
-                .theme_when(clone_dev_theme_reader(theme_reader))
                 .breakpoints(AdaptiveBreakpoints::new(SIDEBAR_DOCKS_AT, 900.0))
                 .state(state)
                 .split_state(SplitState::pixels(180.0))
@@ -777,7 +715,7 @@ fn master_detail_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     let back = SwitchView::new()
         .selected_from(compact.select(|compact| usize::from(*compact)))
         .with_child(SizedBox::new())
-        .with_child(live_button(theme_reader, BACK_LABEL).on_press(move || {
+        .with_child(live_button(BACK_LABEL).on_press(move || {
             show_master.show_master();
         }));
 
@@ -796,11 +734,9 @@ fn master_detail_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                             .gap(8.0)
                             .alignment(Alignment::Stretch)
                             .with_child(live_label(theme_reader, "Documents"))
-                            .with_child(live_button(theme_reader, OPEN_DETAIL_LABEL).on_press(
-                                move || {
-                                    show_detail.show_detail();
-                                },
-                            )),
+                            .with_child(live_button(OPEN_DETAIL_LABEL).on_press(move || {
+                                show_detail.show_detail();
+                            })),
                     ),
                 ),
                 live_fill(
@@ -823,13 +759,12 @@ fn master_detail_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn toolbar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn toolbar_example() -> impl Widget + use<> {
     let mut toolbar = Toolbar::horizontal()
-        .theme_when(clone_dev_theme_reader(theme_reader))
         .wrapping()
         .cross_gap(8.0)
         .divider(false)
-        .with_child(Button::primary("Run").theme_when(clone_dev_theme_reader(theme_reader)));
+        .with_child(Button::primary("Run"));
     for action in [
         "Format",
         "Inspect",
@@ -842,7 +777,7 @@ fn toolbar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         "Archive",
         "More actions",
     ] {
-        toolbar = toolbar.with_child(live_button(theme_reader, action));
+        toolbar = toolbar.with_child(live_button(action));
     }
     toolbar
 }
@@ -857,18 +792,16 @@ fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget
         Stack::vertical()
             .gap(14.0)
             .alignment(Alignment::Stretch)
-            .with_child(control_row().with_child(
-                live_button(theme_reader, RESET_SPLIT_LABEL).on_press(move || {
+            .with_child(
+                control_row().with_child(live_button(RESET_SPLIT_LABEL).on_press(move || {
                     reset.set_pixels(SPLIT_START);
-                }),
-            ))
+                })),
+            )
             .with_child(DeviceFrame::new(
-                theme_reader,
                 &page.frame,
                 SizedBox::new().height(180.0).child(
                     SplitView::horizontal(
                         SizeTag::new(
-                            theme_reader,
                             "Sidebar",
                             ShowSize::Always,
                             live_fill(
@@ -878,7 +811,6 @@ fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget
                             ),
                         ),
                         SizeTag::new(
-                            theme_reader,
                             "Content",
                             ShowSize::Always,
                             live_fill(
@@ -889,7 +821,6 @@ fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget
                         ),
                     )
                     .name("Split view preview")
-                    .theme_when(clone_dev_theme_reader(theme_reader))
                     .state(split)
                     .min_first(160.0)
                     .min_second(240.0),
@@ -903,7 +834,6 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
         let read = page.keyboard.clone();
         let write = page.keyboard.clone();
         Switch::new(KEYBOARD_LABEL)
-            .theme_when(clone_dev_theme_reader(theme_reader))
             .checked_when(move || read.get())
             .on_change(move |on| {
                 write.set(on);
@@ -933,7 +863,7 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
             .gap(32.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Start)
-            .with_child(PhoneMock::new(theme_reader, &page.keyboard, screen))
+            .with_child(PhoneMock::new(&page.keyboard, screen))
             .with_child(
                 Stack::vertical()
                     .gap(12.0)
@@ -965,20 +895,14 @@ fn phone_content(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     DemoTextRole::CardTitle,
                     DemoTextColor::Text,
                 ))
-                .with_child(
-                    soft_tile(theme_reader, DecorativeHue::Blue).min_size(Size::new(0.0, 44.0)),
-                )
-                .with_child(
-                    soft_tile(theme_reader, DecorativeHue::Green).min_size(Size::new(0.0, 44.0)),
-                )
-                .with_child(
-                    soft_tile(theme_reader, DecorativeHue::Violet).min_size(Size::new(0.0, 44.0)),
-                )
+                .with_child(soft_tile(DecorativeHue::Blue).min_size(Size::new(0.0, 44.0)))
+                .with_child(soft_tile(DecorativeHue::Green).min_size(Size::new(0.0, 44.0)))
+                .with_child(soft_tile(DecorativeHue::Violet).min_size(Size::new(0.0, 44.0)))
                 .spacer()
                 .with_child(
                     LayoutTile::new(
-                        dev_theme_color(theme_reader, |theme| theme.palette.field),
-                        Some(dev_theme_color(theme_reader, |theme| theme.palette.border)),
+                        |theme: DefaultTheme| theme.palette.field,
+                        Some(|theme: DefaultTheme| theme.palette.border),
                         Padding::all(
                             10.0,
                             demo_label(
@@ -1017,15 +941,15 @@ fn live_label(theme_reader: &DevThemeReader, text: &str) -> Label {
     ))
 }
 
-fn live_button(theme_reader: &DevThemeReader, label: &str) -> Button {
-    Button::new(label).theme_when(clone_dev_theme_reader(theme_reader))
+fn live_button(label: &str) -> Button {
+    Button::new(label)
 }
 
 /// A solid tile in `hue`, labeled `label`.
 fn tile(theme_reader: &DevThemeReader, label: &str, hue: DecorativeHue) -> LayoutTile {
     LayoutTile::new(
-        dev_theme_color(theme_reader, move |theme| theme.decorative.get(hue).solid),
-        None::<fn() -> Color>,
+        move |theme: DefaultTheme| theme.decorative.get(hue).solid,
+        None::<fn(DefaultTheme) -> Color>,
         Align::center(Padding::all(
             8.0,
             Label::new(label).text_style_when(demo_text_style_when(
@@ -1039,20 +963,22 @@ fn tile(theme_reader: &DevThemeReader, label: &str, hue: DecorativeHue) -> Layou
 }
 
 /// A quiet tile in `hue` with nothing in it.
-fn soft_tile(theme_reader: &DevThemeReader, hue: DecorativeHue) -> LayoutTile {
+fn soft_tile(hue: DecorativeHue) -> LayoutTile {
     LayoutTile::new(
-        dev_theme_color(theme_reader, move |theme| theme.decorative.get(hue).soft),
-        Some(dev_theme_color(theme_reader, move |theme| {
-            theme.decorative.get(hue).border
-        })),
+        move |theme: DefaultTheme| theme.decorative.get(hue).soft,
+        Some(move |theme: DefaultTheme| theme.decorative.get(hue).border),
         SizedBox::new(),
     )
 }
 
-/// A rounded, filled box around `child`, at least `min_size`.
+/// Picks a color from the theme a widget inherits.
+type ThemeColor = Box<dyn Fn(DefaultTheme) -> Color>;
+
+/// A rounded, filled box around `child`, at least `min_size`. It picks its
+/// fill and its border from the theme it inherits.
 struct LayoutTile {
-    fill: Box<dyn Fn() -> Color>,
-    border: Option<Box<dyn Fn() -> Color>>,
+    fill: ThemeColor,
+    border: Option<ThemeColor>,
     min_size: Size,
     child: SingleChild,
 }
@@ -1061,12 +987,12 @@ impl LayoutTile {
     fn new<W, F, B>(fill: F, border: Option<B>, child: W) -> Self
     where
         W: Widget + 'static,
-        F: Fn() -> Color + 'static,
-        B: Fn() -> Color + 'static,
+        F: Fn(DefaultTheme) -> Color + 'static,
+        B: Fn(DefaultTheme) -> Color + 'static,
     {
         Self {
             fill: Box::new(fill),
-            border: border.map(|border| Box::new(border) as Box<dyn Fn() -> Color>),
+            border: border.map(|border| Box::new(border) as ThemeColor),
             min_size: Size::ZERO,
             child: SingleChild::new(child),
         }
@@ -1092,13 +1018,14 @@ impl Widget for LayoutTile {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let path = Path::rounded_rect(bounds, 8.0);
-        ctx.fill(path.clone(), (self.fill)());
+        ctx.fill(path.clone(), (self.fill)(theme));
         if let Some(border) = &self.border {
             ctx.stroke(
                 Path::rounded_rect(bounds.inflate(-0.5, -0.5), 7.5),
-                border(),
+                border(theme),
                 StrokeStyle::new(1.0),
             );
         }

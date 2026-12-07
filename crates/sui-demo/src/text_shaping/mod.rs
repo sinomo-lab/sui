@@ -12,9 +12,9 @@ use std::{cell::Cell, rc::Rc};
 
 use sui::Application;
 use sui::prelude::*;
-use sui::{Rect, SemanticsNode, SemanticsRole, TextStyle, WidgetPodMutVisitor, WidgetPodVisitor};
+use sui::{Rect, SemanticsNode, SemanticsRole, WidgetPodMutVisitor, WidgetPodVisitor};
 
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use probes::{BidiProbe, MetricsProbe, SCRIPTS, ScriptTable};
@@ -46,9 +46,7 @@ pub fn build_text_shaping_surface_with_theme(theme_reader: DevThemeReader) -> im
         .with_child(bidi_section(&theme_reader))
         .with_child(breaking_section(&theme_reader))
         .with_child(metrics_section(&theme_reader));
-    ScrollView::vertical(Padding::all(24.0, content))
-        .name(TEXT_SHAPING_SCROLL_NAME)
-        .theme_when(clone_dev_theme_reader(&theme_reader))
+    ScrollView::vertical(Padding::all(24.0, content)).name(TEXT_SHAPING_SCROLL_NAME)
 }
 
 pub fn build_text_shaping_application() -> Application {
@@ -111,7 +109,7 @@ fn scripts_section(
                         }
                     }),
             )
-            .with_child(ScriptTable::new(SCRIPT_TABLE_NAME, theme_reader, passed)),
+            .with_child(ScriptTable::new(SCRIPT_TABLE_NAME, passed)),
     )
 }
 
@@ -121,7 +119,7 @@ fn bidi_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         BIDI_SECTION_NAME,
         "The same sentence mixes English, Hebrew, Arabic, and numbers. Blue underlines mark left-to-right runs and orange ones right-to-left runs.",
         body()
-            .with_child(BidiProbe::new(BIDI_PROBE_NAME, theme_reader, BIDI_TEXT))
+            .with_child(BidiProbe::new(BIDI_PROBE_NAME, BIDI_TEXT))
             .with_child(note(
                 theme_reader,
                 "Hebrew and Arabic read right to left, and numbers stay left to right inside them. The base direction only decides where the sentence starts and how its runs are ordered: at the left edge with English first, or at the right edge with the runs reversed.",
@@ -140,11 +138,9 @@ fn breaking_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         body()
             .with_child(
                 crate::settings::controls::labeled_control(
-                    theme_reader,
                     BREAKING_WIDTH_NAME,
                     360.0,
                     Slider::new(BREAKING_WIDTH_NAME)
-                        .theme_when(clone_dev_theme_reader(theme_reader))
                         .range(BREAKING_WIDTHS.0, BREAKING_WIDTHS.1)
                         .step(1.0)
                         .value(f64::from(width.get()))
@@ -154,7 +150,7 @@ fn breaking_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                         }),
                 ),
             )
-            .with_child(WrapProbe::new(BREAKING_PROBE_NAME, theme_reader, width))
+            .with_child(WrapProbe::new(BREAKING_PROBE_NAME, width))
             .with_child(note(
                 theme_reader,
                 "Chinese and Japanese break between any two characters, and punctuation never starts a line. English breaks between words. The address breaks only when it is wider than the box on its own.",
@@ -168,7 +164,7 @@ fn metrics_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         METRICS_SECTION_NAME,
         "A large sample with the font's vertical metrics drawn through it.",
         body()
-            .with_child(MetricsProbe::new(METRICS_PROBE_NAME, theme_reader))
+            .with_child(MetricsProbe::new(METRICS_PROBE_NAME))
             .with_child(note(
                 theme_reader,
                 "Capital letters reach the cap height, and accents above them reach toward the ascent. Descenders such as g stop at the descent. The line box, the space a line takes, can be taller than both, and text is placed within it by its baseline.",
@@ -179,26 +175,19 @@ fn metrics_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 /// Text wrapped to a width read from a signal, inside a box that shows it.
 struct WrapProbe {
     name: &'static str,
-    theme_reader: DevThemeReader,
     width: Signal<f32>,
     paragraph: Paragraph,
     box_width: f32,
 }
 
 impl WrapProbe {
-    fn new(name: &'static str, theme_reader: &DevThemeReader, width: Signal<f32>) -> Self {
+    fn new(name: &'static str, width: Signal<f32>) -> Self {
         Self {
             name,
-            theme_reader: Rc::clone(theme_reader),
             width,
             paragraph: Paragraph::default(),
             box_width: 0.0,
         }
-    }
-
-    fn style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
-        demo_text_style(theme, DemoTextRole::Body, theme.palette.text)
     }
 }
 
@@ -207,8 +196,10 @@ const WRAP_PADDING: f32 = 10.0;
 impl Widget for WrapProbe {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let width = ctx.observe(&self.width);
+        let theme = ctx.theme();
+        let style = demo_text_style(theme, DemoTextRole::Body, theme.palette.text);
         self.box_width = width;
-        self.paragraph = Paragraph::new(ctx, BREAKING_TEXT, &self.style(), TextAlign::Start, width);
+        self.paragraph = Paragraph::new(ctx, BREAKING_TEXT, &style, TextAlign::Start, width);
         let height = self.paragraph.size().height + WRAP_PADDING * 2.0;
         let available = if constraints.max.width.is_finite() {
             constraints.max.width
@@ -219,7 +210,7 @@ impl Widget for WrapProbe {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let frame = Rect::new(
             bounds.x(),

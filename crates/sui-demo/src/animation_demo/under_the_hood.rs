@@ -14,7 +14,7 @@ use sui_scene::{LayerCompositionMode, LayerProperties};
 
 use super::curves::Shuttle;
 use super::{draw_text, hairline, paint_card};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 
 pub(crate) const LAYER_STAGE_NAME: &str = "Layer transform stage";
 pub(crate) const REPAINT_STAGE_NAME: &str = "Repaint stage";
@@ -59,7 +59,7 @@ fn shuttle_hold() -> f64 {
     SHUTTLE_HOLD / f64::from(motion_policy().time_scale())
 }
 
-pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn section() -> impl Widget {
     let layer_counters = Rc::new(StageCounters::default());
     let repaint_counters = Rc::new(StageCounters::default());
     Flex::horizontal()
@@ -73,8 +73,7 @@ pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
                 "Layer transform",
                 "Each frame moves and scales the chip's layer; nothing is repainted for it.",
                 Rc::clone(&layer_counters),
-                Rc::clone(&theme_reader),
-                LayerStage::new(layer_counters, Rc::clone(&theme_reader)),
+                LayerStage::new(layer_counters),
             ),
             third(),
         )
@@ -84,12 +83,11 @@ pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
                 "Repaint",
                 "Each frame repaints the chip at a new offset.",
                 Rc::clone(&repaint_counters),
-                Rc::clone(&theme_reader),
-                RepaintStage::new(repaint_counters, Rc::clone(&theme_reader)),
+                RepaintStage::new(repaint_counters),
             ),
             third(),
         )
-        .with_item(FramePacingGraph::new(theme_reader), third())
+        .with_item(FramePacingGraph::new(), third())
 }
 
 fn third() -> FlexItem {
@@ -106,7 +104,6 @@ struct StageCard {
     title: &'static str,
     detail: &'static str,
     counters: Rc<StageCounters>,
-    theme_reader: DevThemeReader,
     stage: SingleChild,
     last_readout: f64,
 }
@@ -117,7 +114,6 @@ impl StageCard {
         title: &'static str,
         detail: &'static str,
         counters: Rc<StageCounters>,
-        theme_reader: DevThemeReader,
         stage: impl Widget + 'static,
     ) -> Self {
         Self {
@@ -125,7 +121,6 @@ impl StageCard {
             title,
             detail,
             counters,
-            theme_reader,
             stage: SingleChild::new(stage),
             last_readout: 0.0,
         }
@@ -166,7 +161,7 @@ impl Widget for StageCard {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         paint_card(ctx, bounds, theme);
@@ -266,22 +261,19 @@ fn paint_chip(ctx: &mut PaintCtx, rect: Rect, theme: DefaultTheme) {
 /// The layer stage: a static rail with a chip child that moves as a
 /// retained layer.
 struct LayerStage {
-    theme_reader: DevThemeReader,
     chip: SingleChild,
     travel: Rc<Cell<f32>>,
 }
 
 impl LayerStage {
-    fn new(counters: Rc<StageCounters>, theme_reader: DevThemeReader) -> Self {
+    fn new(counters: Rc<StageCounters>) -> Self {
         let travel = Rc::new(Cell::new(0.0));
         Self {
             chip: SingleChild::new(LayerChip {
                 counters,
-                theme_reader: Rc::clone(&theme_reader),
                 travel: Rc::clone(&travel),
                 shuttle: Shuttle::new(),
             }),
-            theme_reader,
             travel,
         }
     }
@@ -299,7 +291,7 @@ impl Widget for LayerStage {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        paint_rail(ctx, ctx.bounds(), (self.theme_reader)());
+        paint_rail(ctx, ctx.bounds(), ctx.theme());
         self.chip.paint(ctx);
     }
 
@@ -316,7 +308,6 @@ impl Widget for LayerStage {
 /// layer's translation.
 struct LayerChip {
     counters: Rc<StageCounters>,
-    theme_reader: DevThemeReader,
     travel: Rc<Cell<f32>>,
     shuttle: Shuttle,
 }
@@ -326,7 +317,7 @@ impl Widget for LayerChip {
         if let Event::Wake(WakeEvent::AnimationFrame { time, .. }) = event {
             StageCounters::add(&self.counters.frames);
             StageCounters::add(&self.counters.layer_moves);
-            let spec = shuttle_spec(&(self.theme_reader)());
+            let spec = shuttle_spec(&ctx.theme());
             self.shuttle.advance(*time, spec, shuttle_hold());
             ctx.request_transform();
             ctx.request_animation_frame();
@@ -339,7 +330,7 @@ impl Widget for LayerChip {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        paint_chip(ctx, ctx.bounds(), (self.theme_reader)());
+        paint_chip(ctx, ctx.bounds(), ctx.theme());
     }
 
     /// The chip's paint only changes with the theme, which invalidates the
@@ -369,15 +360,13 @@ impl Widget for LayerChip {
 /// repaints the stage.
 struct RepaintStage {
     counters: Rc<StageCounters>,
-    theme_reader: DevThemeReader,
     shuttle: Shuttle,
 }
 
 impl RepaintStage {
-    fn new(counters: Rc<StageCounters>, theme_reader: DevThemeReader) -> Self {
+    fn new(counters: Rc<StageCounters>) -> Self {
         Self {
             counters,
-            theme_reader,
             shuttle: Shuttle::new(),
         }
     }
@@ -388,7 +377,7 @@ impl Widget for RepaintStage {
         if let Event::Wake(WakeEvent::AnimationFrame { time, .. }) = event {
             StageCounters::add(&self.counters.frames);
             StageCounters::add(&self.counters.repaints);
-            let spec = shuttle_spec(&(self.theme_reader)());
+            let spec = shuttle_spec(&ctx.theme());
             self.shuttle.advance(*time, spec, shuttle_hold());
             ctx.request_paint();
             ctx.request_animation_frame();
@@ -401,7 +390,7 @@ impl Widget for RepaintStage {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         paint_rail(ctx, bounds, theme);
         let offset = self.shuttle.value() * chip_travel(bounds);
@@ -464,15 +453,13 @@ impl FrameIntervals {
 }
 
 struct FramePacingGraph {
-    theme_reader: DevThemeReader,
     intervals: FrameIntervals,
     last_summary: f64,
 }
 
 impl FramePacingGraph {
-    fn new(theme_reader: DevThemeReader) -> Self {
+    fn new() -> Self {
         Self {
-            theme_reader,
             intervals: FrameIntervals::default(),
             last_summary: 0.0,
         }
@@ -500,7 +487,7 @@ impl Widget for FramePacingGraph {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
         paint_card(ctx, bounds, theme);

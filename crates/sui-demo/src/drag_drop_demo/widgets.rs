@@ -11,7 +11,6 @@ use sui::{
 };
 
 use super::board::{Card, Column, Nudge};
-use crate::app::DevThemeReader;
 
 /// The gap above a card, where a card dropped on it lands.
 pub(super) const CARD_GAP: f32 = 10.0;
@@ -35,18 +34,16 @@ type DeleteHandler = Rc<dyn Fn(&mut EventCtx, u32)>;
 /// Holds a card below a gap, and draws a bar in the gap while a dragged
 /// card would land there.
 pub(super) struct CardSlot {
-    theme_reader: DevThemeReader,
     hint: Signal<CardHint>,
     child: SingleChild,
 }
 
 impl CardSlot {
-    pub(super) fn new<W>(theme_reader: &DevThemeReader, hint: &Signal<CardHint>, child: W) -> Self
+    pub(super) fn new<W>(hint: &Signal<CardHint>, child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             hint: hint.clone(),
             child: SingleChild::new(child),
         }
@@ -83,7 +80,7 @@ impl Widget for CardSlot {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         if ctx.observe(&self.hint) == CardHint::InsertBefore {
-            let theme = (self.theme_reader)();
+            let theme = ctx.theme();
             let bounds = ctx.bounds();
             ctx.fill(
                 Path::rounded_rect(
@@ -117,7 +114,6 @@ impl Widget for CardSlot {
 /// A card: its surface, its focus ring, and the keys that move it. Alt with
 /// an arrow moves it a step, and Delete puts it in the trash.
 pub(super) struct CardFrame {
-    theme_reader: DevThemeReader,
     card: Signal<Card>,
     /// The column this card is built in.
     column: Column,
@@ -134,7 +130,6 @@ pub(super) struct CardFrame {
 impl CardFrame {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new<W>(
-        theme_reader: &DevThemeReader,
         card: &Signal<Card>,
         column: Column,
         hint: &Signal<CardHint>,
@@ -147,7 +142,6 @@ impl CardFrame {
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             card: card.clone(),
             column,
             hint: hint.clone(),
@@ -219,7 +213,7 @@ impl Widget for CardFrame {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let hint = ctx.observe(&self.hint);
         let bounds = ctx.bounds();
         let shape = Path::rounded_rect(bounds, 10.0);
@@ -284,7 +278,6 @@ impl Widget for CardFrame {
 /// A drop zone's panel, tinted by whether it accepts or refuses the drag
 /// over it.
 pub(super) struct ZoneFrame {
-    theme_reader: DevThemeReader,
     name: String,
     hover: Signal<DropHover>,
     min_height: f32,
@@ -292,17 +285,11 @@ pub(super) struct ZoneFrame {
 }
 
 impl ZoneFrame {
-    pub(super) fn new<W>(
-        theme_reader: &DevThemeReader,
-        name: impl Into<String>,
-        hover: &Signal<DropHover>,
-        child: W,
-    ) -> Self
+    pub(super) fn new<W>(name: impl Into<String>, hover: &Signal<DropHover>, child: W) -> Self
     where
         W: Widget + 'static,
     {
         Self {
-            theme_reader: Rc::clone(theme_reader),
             name: name.into(),
             hover: hover.clone(),
             min_height: 0.0,
@@ -327,7 +314,7 @@ impl Widget for ZoneFrame {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let hover = ctx.observe(&self.hover);
         let bounds = ctx.bounds();
         let (fill, border, width) = match hover {

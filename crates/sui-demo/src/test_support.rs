@@ -2,7 +2,6 @@
 //! inspection, theme readers, screenshot diffs, and headless benchmarks.
 
 use std::{
-    cell::RefCell,
     path::PathBuf,
     rc::Rc,
     sync::{Mutex, OnceLock},
@@ -13,8 +12,8 @@ use sui::diagnostics::{
     SceneStatisticsDetailMode, WindowPerformanceSnapshot, set_window_scene_statistics_detail_mode,
 };
 use sui::{
-    Application, DefaultTheme, Event, RenderOutput, Result, SemanticsRole, Size, SizedBox, Vector,
-    Widget, WindowBuilder, WindowEvent,
+    Application, DefaultTheme, Event, RenderOutput, Result, SemanticsRole, Signal, Size, SizedBox,
+    ThemeScope, Vector, Widget, WindowBuilder, WindowEvent,
 };
 use sui_scene::{Brush, SceneCommand};
 use sui_testing::prelude::*;
@@ -25,14 +24,23 @@ pub(crate) fn headless_benchmark_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-pub(crate) fn theme_reader(theme: DefaultTheme) -> crate::app::DevThemeReader {
-    Rc::new(move || theme)
+/// A page under a scope that gives it `theme`, as the window it is shown in
+/// does. `build` also gets a reader of the theme, for the text styles and
+/// brushes a page derives from it.
+pub(crate) fn in_theme<W>(
+    theme: DefaultTheme,
+    build: impl FnOnce(crate::app::DevThemeReader) -> W,
+) -> ThemeScope
+where
+    W: Widget + 'static,
+{
+    ThemeScope::fixed(theme, build(Rc::new(move || theme)))
 }
 
-pub(crate) fn mutable_theme_reader(theme: Rc<RefCell<DefaultTheme>>) -> crate::app::DevThemeReader {
-    Rc::new(move || *theme.borrow())
-}
-
+/// Shows a page under a theme scope, changes the scope's theme, and checks
+/// that the page painted again. `build` also gets a reader of the theme; a
+/// page that uses one is laid out again after the change, as the dev shell
+/// does for it.
 pub(crate) fn assert_widget_repaints_after_theme_change<W, B>(
     title: &str,
     size: Size,
@@ -42,26 +50,57 @@ where
     W: Widget + 'static,
     B: FnOnce(crate::app::DevThemeReader) -> W,
 {
-    let theme = Rc::new(RefCell::new(DefaultTheme::default()));
-    let child = build(mutable_theme_reader(Rc::clone(&theme)));
+    let theme = Signal::new(DefaultTheme::default());
+    let reader = theme.clone();
+    let child = build(Rc::new(move || reader.get()));
     sui_tabler::install();
     let mut runtime = Application::new()
-        .window(
-            WindowBuilder::new()
-                .title(title)
-                .root(SizedBox::new().size(size).child(child)),
-        )
+        .window(WindowBuilder::new().title(title).root(ThemeScope::new(
+            theme.clone(),
+            SizedBox::new().size(size).child(child),
+        )))
         .build()?;
     let window_id = runtime.window_ids()[0];
     let light = runtime.render(window_id)?;
 
-    *theme.borrow_mut() = DefaultTheme::dark();
+    theme.set(DefaultTheme::dark());
     runtime.handle_event(window_id, Event::Window(WindowEvent::Resized(size)))?;
     let dark = runtime.render(window_id)?;
 
     assert_ne!(
         light.frame.scene, dark.frame.scene,
-        "{title} should repaint when the shared theme reader changes"
+        "{title} should repaint when the theme of its scope changes"
+    );
+    Ok(())
+}
+
+/// Shows a widget under a theme scope and checks that it paints again when
+/// the scope's theme changes, with nothing else asking it to.
+pub(crate) fn assert_widget_follows_its_theme_scope<W>(
+    title: &str,
+    size: Size,
+    child: W,
+) -> Result<()>
+where
+    W: Widget + 'static,
+{
+    let theme = Signal::new(DefaultTheme::default());
+    sui_tabler::install();
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().title(title).root(ThemeScope::new(
+            theme.clone(),
+            SizedBox::new().size(size).child(child),
+        )))
+        .build()?;
+    let window_id = runtime.window_ids()[0];
+    let light = runtime.render(window_id)?;
+
+    theme.set(DefaultTheme::dark());
+    let dark = runtime.render(window_id)?;
+
+    assert_ne!(
+        light.frame.scene, dark.frame.scene,
+        "{title} should repaint when the theme of its scope changes"
     );
     Ok(())
 }

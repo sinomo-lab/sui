@@ -1,8 +1,6 @@
 //! The flex playground: a row or column of five tiles laid out by the
 //! chosen flex settings, and the builder code for them.
 
-use std::rc::Rc;
-
 use sui::{
     EventPhase, FlexStyle, KeyState, PointerButton, PointerEventKind, Rect, SemanticsAction,
     SemanticsActionRequest, SemanticsNode, SemanticsRole, SemanticsValue, Signal, TextDocument,
@@ -10,7 +8,7 @@ use sui::{
     paint_text, prelude::*,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 /// How one tile takes its share of the main axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,11 +177,7 @@ pub(super) struct FlexPlayground {
 }
 
 impl FlexPlayground {
-    pub(super) fn new(
-        theme_reader: &DevThemeReader,
-        settings: &Signal<FlexSettings>,
-        show_sizes: &Signal<bool>,
-    ) -> Self {
+    pub(super) fn new(settings: &Signal<FlexSettings>, show_sizes: &Signal<bool>) -> Self {
         let mut flex = Flex::horizontal();
         for index in 0..TILE_COUNT {
             flex.push_item(
@@ -191,7 +185,6 @@ impl FlexPlayground {
                     index,
                     settings: settings.clone(),
                     show_sizes: show_sizes.clone(),
-                    theme_reader: Rc::clone(theme_reader),
                     pressed: false,
                 },
                 FlexItem::new(),
@@ -258,7 +251,6 @@ struct FlexTile {
     index: usize,
     settings: Signal<FlexSettings>,
     show_sizes: Signal<bool>,
-    theme_reader: DevThemeReader,
     pressed: bool,
 }
 
@@ -345,7 +337,7 @@ impl Widget for FlexTile {
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
         // The baseline of the first line of text, which paint places at the
         // top of the first of the line slots centered in the tile.
-        let style = demo_text_style((self.theme_reader)(), DemoTextRole::Metadata, Color::WHITE);
+        let style = demo_text_style(ctx.theme(), DemoTextRole::Metadata, Color::WHITE);
         let lines = self.lines(
             &self.settings.get(),
             self.show_sizes.get(),
@@ -363,7 +355,7 @@ impl Widget for FlexTile {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let settings = ctx.observe(&self.settings);
         let show_sizes = ctx.observe(&self.show_sizes);
         let roles = theme.decorative.get(TILE_HUES[self.index]);

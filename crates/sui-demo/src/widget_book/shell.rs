@@ -8,7 +8,7 @@ use std::{
 
 use sui::prelude::*;
 use sui::{
-    InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, PointerButton,
+    InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Observable, PointerButton,
     PointerEventKind, Rect, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
     Vector, WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line,
 };
@@ -18,10 +18,10 @@ use super::page::{
 };
 use super::registry::{Category, Story, stories, stories_in};
 use super::{
-    BookState, ThemeChoice, WIDGET_BOOK_NAV_NAME, WIDGET_BOOK_SEARCH_NAME, WIDGET_BOOK_SHELL_NAME,
-    WIDGET_BOOK_THEME_SWITCH_NAME,
+    BookState, BookTheme, ThemeChoice, WIDGET_BOOK_NAV_NAME, WIDGET_BOOK_SEARCH_NAME,
+    WIDGET_BOOK_SHELL_NAME, WIDGET_BOOK_THEME_SWITCH_NAME,
 };
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, demo_text_style};
+use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 const RAIL_WIDTH: f32 = 236.0;
@@ -62,9 +62,16 @@ fn request_book_repaint(ctx: &mut EventCtx) {
 
 pub(crate) fn build_shell(
     state: Rc<RefCell<BookState>>,
-    theme_reader: DevThemeReader,
+    choice: Signal<ThemeChoice>,
+    theme: BookTheme,
     theme_choices: &'static [ThemeChoice],
 ) -> BookShell {
+    // Reads the book's theme for the text styles of its chrome, which the
+    // theme scope does not reach.
+    let theme_reader: DevThemeReader = {
+        let theme = theme.clone();
+        Rc::new(move || theme.get())
+    };
     let scroll_state = ScrollState::new();
     let nav = Rc::new(NavShared {
         state: Rc::clone(&state),
@@ -76,6 +83,7 @@ pub(crate) fn build_shell(
     });
     let page = build_page(
         Rc::clone(&state),
+        theme,
         Rc::clone(&theme_reader),
         scroll_state.clone(),
     )
@@ -85,20 +93,18 @@ pub(crate) fn build_shell(
     });
     let top_bar = top_bar(
         Rc::clone(&state),
+        choice,
         Rc::clone(&theme_reader),
         scroll_state,
         theme_choices,
     );
-    let rail = rail(Rc::clone(&theme_reader), Rc::clone(&nav));
-    BookShell::new(
-        theme_reader,
-        rail,
-        Dock::new(page).top(TOP_BAR_HEIGHT, top_bar),
-    )
+    let rail = rail(&theme_reader, Rc::clone(&nav));
+    BookShell::new(rail, Dock::new(page).top(TOP_BAR_HEIGHT, top_bar))
 }
 
 fn top_bar(
     state: Rc<RefCell<BookState>>,
+    choice: Signal<ThemeChoice>,
     theme_reader: DevThemeReader,
     scroll_state: ScrollState,
     theme_choices: &'static [ThemeChoice],
@@ -107,39 +113,42 @@ fn top_bar(
     let search = TextInput::new(WIDGET_BOOK_SEARCH_NAME)
         .placeholder("Filter components")
         .leading_icon(IconGlyph::Search)
-        .theme_when(clone_dev_theme_reader(&theme_reader))
         .on_change_with_ctx(move |ctx, value| {
             query_state.borrow_mut().query = value;
             let _ = scroll_state.set_offset(Vector::ZERO);
             request_book_refresh(ctx);
         });
-    let selected_index = |state: &Rc<RefCell<BookState>>| {
-        let state = Rc::clone(state);
+    let selected_index = |choice: &Signal<ThemeChoice>| {
+        let choice = choice.clone();
         move || {
-            let current = state.borrow().theme;
+            let current = choice.get();
             theme_choices.iter().position(|choice| *choice == current)
         }
     };
-    let select_choice = |state: &Rc<RefCell<BookState>>| {
-        let state = Rc::clone(state);
+    let select_choice = |choice: &Signal<ThemeChoice>| {
+        let choice = choice.clone();
         move |ctx: &mut EventCtx, index: usize| {
-            if let Some(choice) = theme_choices.get(index) {
-                state.borrow_mut().theme = *choice;
+            if let Some(next) = theme_choices.get(index) {
+                // The book's scope follows the choice, and with it every
+                // widget that takes its theme from the scope.
+                choice.set(*next);
+                // The labels of the rail, the top bar, and the page intro
+                // take text styles from closures that read the theme. A
+                // scope does not follow what a closure reads, so the window
+                // is refreshed for those.
                 request_book_refresh(ctx);
             }
         }
     };
-    let on_segment = select_choice(&state);
+    let on_segment = select_choice(&choice);
     let segmented = SegmentedControl::new(WIDGET_BOOK_THEME_SWITCH_NAME)
         .segments(theme_choices.iter().map(|choice| choice.label()))
-        .selected_when(selected_index(&state))
-        .theme_when(clone_dev_theme_reader(&theme_reader))
+        .selected_when(selected_index(&choice))
         .on_change_with_ctx(move |ctx, index, _| on_segment(ctx, index));
-    let on_option = select_choice(&state);
+    let on_option = select_choice(&choice);
     let compact = Select::new(WIDGET_BOOK_THEME_SWITCH_NAME)
         .options(theme_choices.iter().map(|choice| choice.label()))
-        .selected_when(selected_index(&state))
-        .theme_when(clone_dev_theme_reader(&theme_reader))
+        .selected_when(selected_index(&choice))
         .on_change_with_ctx(move |ctx, index, _| on_option(ctx, index));
     let label = demo_label(
         &theme_reader,
@@ -291,7 +300,7 @@ impl Widget for ThemeSwitch {
     }
 }
 
-fn rail(theme_reader: DevThemeReader, nav: Rc<NavShared>) -> impl Widget {
+fn rail(theme_reader: &DevThemeReader, nav: Rc<NavShared>) -> impl Widget + use<> {
     let header = Padding::new(
         Insets {
             left: 20.0,
@@ -303,13 +312,13 @@ fn rail(theme_reader: DevThemeReader, nav: Rc<NavShared>) -> impl Widget {
             .gap(2.0)
             .alignment(Alignment::Start)
             .with_child(demo_label(
-                &theme_reader,
+                theme_reader,
                 "SUI Widget Book",
                 DemoTextRole::CardTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                &theme_reader,
+                theme_reader,
                 format!("{} components", stories().len()),
                 DemoTextRole::Metadata,
                 DemoTextColor::Muted,
@@ -323,11 +332,10 @@ fn rail(theme_reader: DevThemeReader, nav: Rc<NavShared>) -> impl Widget {
                 right: 10.0,
                 bottom: 20.0,
             },
-            BookNav::new(theme_reader.clone(), Rc::clone(&nav)),
+            BookNav::new(Rc::clone(&nav)),
         ))
         .name(RAIL_SCROLL_NAME)
-        .state(nav.rail_scroll_state.clone())
-        .theme_when(clone_dev_theme_reader(&theme_reader)),
+        .state(nav.rail_scroll_state.clone()),
     )
     .top(RAIL_HEADER_HEIGHT, header)
 }
@@ -422,21 +430,21 @@ struct BookNav {
 }
 
 impl BookNav {
-    fn new(theme_reader: DevThemeReader, nav: Rc<NavShared>) -> Self {
+    fn new(nav: Rc<NavShared>) -> Self {
         let mut entries = WidgetChildren::new();
         for category in Category::ALL {
             let visible_state = Rc::clone(&nav.state);
             entries.push(Filtered::new(
                 move || category_has_matches(category, &visible_state.borrow().query),
                 0.0,
-                NavEntry::category(category, theme_reader.clone(), Rc::clone(&nav)),
+                NavEntry::category(category, Rc::clone(&nav)),
             ));
             for story in stories_in(category) {
                 let visible_state = Rc::clone(&nav.state);
                 entries.push(Filtered::new(
                     move || story.matches(&visible_state.borrow().query),
                     0.0,
-                    NavEntry::story(story, theme_reader.clone(), Rc::clone(&nav)),
+                    NavEntry::story(story, Rc::clone(&nav)),
                 ));
             }
         }
@@ -504,7 +512,6 @@ enum NavTarget {
 struct NavEntry {
     target: NavTarget,
     item: usize,
-    theme_reader: DevThemeReader,
     nav: Rc<NavShared>,
     hovered: bool,
     pressed: bool,
@@ -516,22 +523,20 @@ impl NavEntry {
     const STORY_HEIGHT: f32 = 28.0;
     const STORY_INDENT: f32 = 28.0;
 
-    fn category(category: Category, theme_reader: DevThemeReader, nav: Rc<NavShared>) -> Self {
+    fn category(category: Category, nav: Rc<NavShared>) -> Self {
         Self {
             target: NavTarget::Category(category),
             item: category_item_index(category),
-            theme_reader,
             nav,
             hovered: false,
             pressed: false,
         }
     }
 
-    fn story(story: &'static Story, theme_reader: DevThemeReader, nav: Rc<NavShared>) -> Self {
+    fn story(story: &'static Story, nav: Rc<NavShared>) -> Self {
         Self {
             target: NavTarget::Story(story),
             item: story_item_index(story.id).expect("every story has a page item"),
-            theme_reader,
             nav,
             hovered: false,
             pressed: false,
@@ -639,7 +644,7 @@ impl Widget for NavEntry {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let palette = theme.palette;
         let row = self.row_rect(ctx.bounds());
         let active = self.is_active();
@@ -727,20 +732,18 @@ impl Widget for NavEntry {
 
 /// Rail on the left, page on the right; the rail hides in narrow windows.
 pub(crate) struct BookShell {
-    theme_reader: DevThemeReader,
     rail: SingleChild,
     content: SingleChild,
     rail_visible: bool,
 }
 
 impl BookShell {
-    fn new<R, C>(theme_reader: DevThemeReader, rail: R, content: C) -> Self
+    fn new<R, C>(rail: R, content: C) -> Self
     where
         R: Widget + 'static,
         C: Widget + 'static,
     {
         Self {
-            theme_reader,
             rail: SingleChild::new(rail),
             content: SingleChild::new(content),
             rail_visible: true,
@@ -800,7 +803,7 @@ impl Widget for BookShell {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let neutrals = theme.colors.neutrals;
         let bounds = ctx.bounds();
         ctx.fill_rect(bounds, neutrals.window);

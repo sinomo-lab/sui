@@ -9,7 +9,7 @@ use sui::{
     TextLayoutRequest, TextStyle, TextWrap, WidgetId, paint_text_line,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 
 /// What a sample must shape correctly besides having every glyph.
 #[derive(Debug, Clone, Copy)]
@@ -215,33 +215,29 @@ const ROW_GAP: f32 = 6.0;
 /// passed its check.
 pub(crate) struct ScriptTable {
     name: &'static str,
-    theme_reader: DevThemeReader,
+    theme: WidgetTheme,
     rows: Vec<(ScriptSample, Option<TextLayout>, Result)>,
     /// How many passed, shared with the summary above the table.
     passed: Rc<std::cell::Cell<(usize, usize)>>,
 }
 
 impl ScriptTable {
-    pub(crate) fn new(
-        name: &'static str,
-        theme_reader: &DevThemeReader,
-        passed: Rc<std::cell::Cell<(usize, usize)>>,
-    ) -> Self {
+    pub(crate) fn new(name: &'static str, passed: Rc<std::cell::Cell<(usize, usize)>>) -> Self {
         Self {
             name,
-            theme_reader: Rc::clone(theme_reader),
+            theme: WidgetTheme::default(),
             rows: Vec::new(),
             passed,
         }
     }
 
     fn detail_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+        let theme = self.theme.get();
         demo_text_style(theme, DemoTextRole::Metadata, theme.palette.text_muted)
     }
 
     fn label_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+        let theme = self.theme.get();
         demo_text_style(theme, DemoTextRole::Body, theme.palette.text)
     }
 
@@ -254,7 +250,8 @@ impl ScriptTable {
 
 impl Widget for ScriptTable {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = (self.theme_reader)();
+        self.theme.follow(ctx);
+        let theme = self.theme.get();
         let style = sample_style(theme);
         self.rows = SCRIPTS
             .iter()
@@ -291,8 +288,9 @@ impl Widget for ScriptTable {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let bounds = ctx.bounds();
-        let theme = (self.theme_reader)();
+        let theme = self.theme.get();
         let label = self.label_style();
         let detail = self.detail_style();
         let mut y = bounds.y();
@@ -404,27 +402,20 @@ fn drawn_with(fonts: &[String]) -> String {
 /// with each run underlined by its direction.
 pub(crate) struct BidiProbe {
     name: &'static str,
-    theme_reader: DevThemeReader,
     text: &'static str,
     layouts: Vec<(TextDirection, TextLayout)>,
 }
 
 impl BidiProbe {
-    pub(crate) fn new(
-        name: &'static str,
-        theme_reader: &DevThemeReader,
-        text: &'static str,
-    ) -> Self {
+    pub(crate) fn new(name: &'static str, text: &'static str) -> Self {
         Self {
             name,
-            theme_reader: Rc::clone(theme_reader),
             text,
             layouts: Vec::new(),
         }
     }
 
-    fn caption_style(&self) -> TextStyle {
-        let theme = (self.theme_reader)();
+    fn caption_style(theme: DefaultTheme) -> TextStyle {
         demo_text_style(theme, DemoTextRole::Metadata, theme.palette.text_muted)
     }
 
@@ -465,7 +456,7 @@ fn paragraph_name(direction: TextDirection) -> &'static str {
 
 impl Widget for BidiProbe {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let style = sample_style(theme);
         self.layouts = [TextDirection::LeftToRight, TextDirection::RightToLeft]
             .into_iter()
@@ -486,7 +477,7 @@ impl Widget for BidiProbe {
                     .map(|layout| (direction, layout))
             })
             .collect();
-        let caption = self.caption_style().line_height;
+        let caption = Self::caption_style(theme).line_height;
         let height = self
             .layouts
             .iter()
@@ -496,8 +487,8 @@ impl Widget for BidiProbe {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let theme = (self.theme_reader)();
-        let caption = self.caption_style();
+        let theme = ctx.theme();
+        let caption = Self::caption_style(theme);
         let bounds = ctx.bounds();
         let mut y = bounds.y();
         for (direction, layout) in &self.layouts {
@@ -585,7 +576,6 @@ impl Widget for BidiProbe {
 /// A large sample with its vertical metrics drawn as guide lines.
 pub(crate) struct MetricsProbe {
     name: &'static str,
-    theme_reader: DevThemeReader,
     layout: Option<TextLayout>,
 }
 
@@ -594,18 +584,14 @@ impl MetricsProbe {
     const SIZE: f32 = 72.0;
     const LABEL_WIDTH: f32 = 110.0;
 
-    pub(crate) fn new(name: &'static str, theme_reader: &DevThemeReader) -> Self {
-        Self {
-            name,
-            theme_reader: Rc::clone(theme_reader),
-            layout: None,
-        }
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name, layout: None }
     }
 }
 
 impl Widget for MetricsProbe {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let mut style = demo_text_style(theme, DemoTextRole::Body, theme.palette.text);
         style.font_size = Self::SIZE;
         style.line_height = (Self::SIZE * 1.3).ceil();
@@ -624,7 +610,7 @@ impl Widget for MetricsProbe {
         let Some(layout) = &self.layout else {
             return;
         };
-        let theme = (self.theme_reader)();
+        let theme = ctx.theme();
         let bounds = ctx.bounds();
         let text_x = bounds.x() + Self::LABEL_WIDTH + GAP;
         let origin = Point::new(text_x, bounds.y());

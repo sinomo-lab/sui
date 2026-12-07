@@ -9,7 +9,7 @@ use sui::{
 };
 use sui_text::{PersistentTextLayout, TextDocument, TextLayoutRequest};
 
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader, dev_theme_color};
+use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(crate) const EDITORIAL_TAB_LABEL: &str = "Editorial engine";
@@ -320,12 +320,9 @@ fn editorial_text_style(
 pub(crate) fn build_editorial_demo_with_theme(theme: DevThemeReader) -> impl Widget {
     let viewport = Rc::new(Cell::new(0.0));
     let status = Signal::named("Editorial status", String::new());
-    let article = Editorial::new(
-        Signal::named("Editorial motion", Motion::default()),
-        Rc::clone(&theme),
-    )
-    .viewport_hint(Rc::clone(&viewport))
-    .status(status.clone());
+    let article = Editorial::new(Signal::named("Editorial motion", Motion::default()))
+        .viewport_hint(Rc::clone(&viewport))
+        .status(status.clone());
     let footer = Background::new(
         (theme)().surfaces.window_subtle,
         Padding::new(
@@ -346,11 +343,7 @@ pub(crate) fn build_editorial_demo_with_theme(theme: DevThemeReader) -> impl Wid
         .with_item(
             ViewportHint {
                 height: viewport,
-                child: SingleChild::new(
-                    ScrollView::vertical(article)
-                        .name(EDITORIAL_SCROLL_NAME)
-                        .theme_when(clone_dev_theme_reader(&theme)),
-                ),
+                child: SingleChild::new(ScrollView::vertical(article).name(EDITORIAL_SCROLL_NAME)),
             },
             FlexItem::fill(),
         )
@@ -402,7 +395,6 @@ struct Drag {
 }
 
 struct Editorial {
-    theme: DevThemeReader,
     state: Signal<Motion>,
     controls: WidgetPod,
     controls_size: Size,
@@ -429,7 +421,7 @@ struct Editorial {
 }
 
 impl Editorial {
-    fn new(state: Signal<Motion>, theme: DevThemeReader) -> Self {
+    fn new(state: Signal<Motion>) -> Self {
         let play = state.clone();
         let pause = state.clone();
         let reset = state.clone();
@@ -439,36 +431,29 @@ impl Editorial {
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
             .with_item(
-                Button::new("Play all")
-                    .theme_when(clone_dev_theme_reader(&theme))
-                    .on_press(move || {
-                        play.update(|state| {
-                            state.playing = true;
-                            for orb in &mut state.orbs {
-                                orb.paused = false;
-                            }
-                        });
-                    }),
+                Button::new("Play all").on_press(move || {
+                    play.update(|state| {
+                        state.playing = true;
+                        for orb in &mut state.orbs {
+                            orb.paused = false;
+                        }
+                    });
+                }),
                 FlexItem::fixed(90.0),
             )
             .with_item(
-                Button::new("Pause all")
-                    .theme_when(clone_dev_theme_reader(&theme))
-                    .on_press(move || {
-                        pause.update(|state| state.playing = false);
-                    }),
+                Button::new("Pause all").on_press(move || {
+                    pause.update(|state| state.playing = false);
+                }),
                 FlexItem::fixed(90.0),
             )
             .with_item(
-                Button::new("Reset")
-                    .theme_when(clone_dev_theme_reader(&theme))
-                    .on_press(move || {
-                        reset.set(Motion::default());
-                    }),
+                Button::new("Reset").on_press(move || {
+                    reset.set(Motion::default());
+                }),
                 FlexItem::fixed(80.0),
             );
         Self {
-            theme,
             state,
             controls: WidgetPod::new(controls),
             controls_size: Size::ZERO,
@@ -656,7 +641,7 @@ impl Widget for Editorial {
             Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY)),
         );
         let started = Instant::now();
-        let theme = (self.theme)();
+        let theme = ctx.theme();
         let body_style = editorial_text_style(theme, theme.text.base, theme.palette.text);
         let line_height = body_style.line_height;
         if self.static_style != Some((self.size, theme)) {
@@ -862,7 +847,7 @@ impl Widget for Editorial {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         let offset = ctx.bounds().origin.to_vector();
-        let theme = (self.theme)();
+        let theme = ctx.theme();
         ctx.fill_bounds(theme.palette.surface);
         self.controls.paint(ctx);
         ctx.push_clip_rect(ctx.bounds());
@@ -983,10 +968,7 @@ mod tests {
             .window(
                 WindowBuilder::new()
                     .title("Editorial engine")
-                    .root(Editorial::new(
-                        state,
-                        crate::app::default_dev_theme_reader(),
-                    )),
+                    .root(Editorial::new(state)),
             )
             .build()?;
         let window = runtime.window_ids()[0];
@@ -999,30 +981,30 @@ mod tests {
 
     #[test]
     fn editorial_restyles_cached_text_when_theme_changes_without_resize() -> sui::Result<()> {
-        use std::{cell::RefCell, rc::Rc};
-        let theme = Rc::new(RefCell::new(DefaultTheme::default()));
-        let reader = Rc::clone(&theme);
+        let theme = Signal::new(DefaultTheme::default());
         let mut runtime = Application::new()
-            .window(WindowBuilder::new().root(Editorial::new(
-                Signal::new(Motion {
+            .window(WindowBuilder::new().root(ThemeScope::new(
+                theme.clone(),
+                Editorial::new(Signal::new(Motion {
                     playing: false,
                     ..Motion::default()
-                }),
-                Rc::new(move || *reader.borrow()),
+                })),
             )))
             .build()?;
         let window = runtime.window_ids()[0];
+        runtime.handle_event(
+            window,
+            Event::Window(WindowEvent::Resized(Size::new(1200.0, 1000.0))),
+        )?;
         let mut custom = DefaultTheme::dark();
         custom.text.base.size = 20.0;
         custom.text.base.line_height = 32.0;
         custom.text._6xl.size = 56.0;
         custom.palette.accent = custom.colors.success;
         for next in [DefaultTheme::default(), DefaultTheme::dark(), custom] {
-            *theme.borrow_mut() = next;
-            runtime.handle_event(
-                window,
-                Event::Window(WindowEvent::Resized(Size::new(1200.0, 1000.0))),
-            )?;
+            // The article takes its theme from the scope: setting the
+            // scope's theme restyles it with no other request.
+            theme.set(next);
             let output = runtime.render(window)?;
             let mut styles = Vec::new();
             let mut surface = false;

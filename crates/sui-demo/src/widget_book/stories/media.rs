@@ -158,8 +158,7 @@ fn icons(ctx: &StoryCtx) -> Vec<Section> {
                         Icon::new(*glyph)
                             .size(20.0)
                             .color(theme.palette.text)
-                            .semantic_name(name)
-                            .theme(theme),
+                            .semantic_name(name),
                     )),
                 ),
             )
@@ -176,7 +175,10 @@ fn link(ctx: &StoryCtx) -> Vec<Section> {
         vec![
             (
                 "Link",
-                boxed(Link::new("Read the SUI docs", "https://example.invalid/sui").theme(theme)),
+                boxed(Link::new(
+                    "Read the SUI docs",
+                    "https://example.invalid/sui",
+                )),
             ),
             (
                 "Opens in the browser",
@@ -184,17 +186,12 @@ fn link(ctx: &StoryCtx) -> Vec<Section> {
                     Link::new("SUI on GitHub", "https://github.com/sinomo-lab/sui")
                         .on_open_with_ctx(|ctx, url| {
                             ctx.open_url(url);
-                        })
-                        .theme(theme),
+                        }),
                 ),
             ),
             (
                 "Disabled link",
-                boxed(
-                    Link::new("Release notes", "https://example.invalid/notes")
-                        .enabled(false)
-                        .theme(theme),
-                ),
+                boxed(Link::new("Release notes", "https://example.invalid/notes").enabled(false)),
             ),
             (
                 "Rich text",
@@ -261,32 +258,23 @@ Watch the status until the stage reports **settled**.
         example(
             "",
             SizedBox::new().width(620.0).height(320.0).child(
-                ScrollView::vertical(RichDocumentView::new(document).theme(theme))
-                    .retain_content_layer()
-                    .theme(theme),
+                ScrollView::vertical(RichDocumentView::new(document)).retain_content_layer(),
             ),
         ),
         example(
             "Table",
             SizedBox::new()
                 .width(420.0)
-                .child(RichDocumentView::new(table).theme(theme)),
+                .child(RichDocumentView::new(table)),
         ),
         strip(
             theme,
             "Style",
             vec![
-                (
-                    "Article",
-                    styled(RichDocumentView::new(headed()).theme(theme)),
-                ),
+                ("Article", styled(RichDocumentView::new(headed()))),
                 (
                     "Compact",
-                    styled(
-                        RichDocumentView::new(headed())
-                            .theme(theme)
-                            .style(RichDocumentStyle::compact),
-                    ),
+                    styled(RichDocumentView::new(headed()).style(RichDocumentStyle::compact)),
                 ),
             ],
         ),
@@ -296,11 +284,8 @@ Watch the status until the stage reports **settled**.
 fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
     let decorative = |hue| theme.decorative.get(hue).solid;
-    let swatch = |name: &str, color: Color| {
-        ColorSwatch::new(name, color)
-            .size(Size::new(56.0, 32.0))
-            .theme(theme)
-    };
+    let swatch =
+        |name: &str, color: Color| ColorSwatch::new(name, color).size(Size::new(56.0, 32.0));
     vec![
         strip(
             theme,
@@ -336,8 +321,7 @@ fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
                     DecorativeHue::ALL
                         .map(|hue| ColorPaletteSwatch::new(format!("{hue:?}"), decorative(hue))),
                 )
-                .selected(6)
-                .theme(theme),
+                .selected(6),
         ),
     ]
 }
@@ -347,13 +331,13 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
     vec![
         example(
             "HDR color picker",
-            SizedBox::new().width(420.0).height(440.0).child(
-                ColorPicker::from_color(
+            SizedBox::new()
+                .width(420.0)
+                .height(440.0)
+                .child(ColorPicker::from_color(
                     "Accent picker",
                     Color::new(ColorSpace::LinearSrgb, 2.0, 0.65, 0.4, 1.0),
-                )
-                .theme(theme),
-            ),
+                )),
         ),
         strip(
             theme,
@@ -368,8 +352,7 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
                             Color::rgba(0.20, 0.58, 0.86, 1.0),
                         )
                         .mode(SimpleColorPickerMode::Hsl)
-                        .show_alpha(false)
-                        .theme(theme),
+                        .show_alpha(false),
                     )),
                 ),
                 (
@@ -380,8 +363,7 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
                             "Simple HSV color picker",
                             Color::rgba(0.42, 0.72, 0.30, 1.0),
                         )
-                        .mode(SimpleColorPickerMode::Hsv)
-                        .theme(theme),
+                        .mode(SimpleColorPickerMode::Hsv),
                     )),
                 ),
                 (
@@ -393,8 +375,7 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
                             Color::display_p3(0.86, 0.42, 0.20, 0.70),
                         )
                         .mode(SimpleColorPickerMode::Rgb)
-                        .color_space(ColorSpace::DisplayP3)
-                        .theme(theme),
+                        .color_space(ColorSpace::DisplayP3),
                     )),
                 ),
                 (
@@ -405,8 +386,7 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
                             "Simple OKLCH color picker",
                             Color::oklch(0.62, 0.17, 300.0),
                         )
-                        .mode(SimpleColorPickerMode::Oklch)
-                        .theme(theme),
+                        .mode(SimpleColorPickerMode::Oklch),
                     )),
                 ),
             ],
@@ -421,7 +401,6 @@ fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
         BrushPreview::new(name)
             .spec(BrushPreviewSpec::new(color, size, opacity, shape))
             .size(Size::new(240.0, 56.0))
-            .theme(theme)
     };
     vec![strip(
         theme,
@@ -470,7 +449,6 @@ fn image(ctx: &StoryCtx) -> Vec<Section> {
             .size(Size::new(120.0, 84.0))
             .background(theme.palette.control)
             .corner_radius(8.0)
-            .theme(theme)
     };
     vec![strip(
         theme,
@@ -506,8 +484,7 @@ fn canvas(ctx: &StoryCtx) -> Vec<Section> {
             .with_child(sized(
                 440.0,
                 CanvasRuler::horizontal("Canvas horizontal ruler", document)
-                    .viewport(viewport, Size::new(440.0, 26.0))
-                    .theme(theme),
+                    .viewport(viewport, Size::new(440.0, 26.0)),
             ))
             .with_child(
                 SizedBox::new().width(440.0).height(220.0).child(
@@ -527,9 +504,8 @@ fn canvas(ctx: &StoryCtx) -> Vec<Section> {
                         ))
                         .widget(
                             Rect::new(100.0, 96.0, 150.0, 40.0),
-                            Button::new("Hosted widget").theme(theme),
-                        )
-                        .theme(theme),
+                            Button::new("Hosted widget"),
+                        ),
                 ),
             ),
     )]
@@ -547,8 +523,7 @@ fn pixel_canvas(ctx: &StoryCtx) -> Vec<Section> {
             })
             .state(PixelCanvasState::new())
             .desired_size(Size::new(360.0, 180.0))
-            .fit_on_first_layout(true)
-            .theme(theme),
+            .fit_on_first_layout(true),
         ),
     )]
 }

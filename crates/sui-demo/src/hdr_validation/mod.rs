@@ -32,7 +32,7 @@ use probes::{
     RAMPS_NAME,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, clone_dev_theme_reader};
+use crate::app::{DemoTextRole, DevThemeReader};
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use crate::settings::{RenderOptions, RenderOptionsScope, controls};
@@ -107,11 +107,8 @@ pub(crate) fn build_hdr_validation_surface(
                 .overflow_y(Overflow::Auto)
                 .name(COLOR_VALIDATION_SCROLL_NAME),
             ScrollBar::vertical(scroll_state.clone())
-                .name(COLOR_VALIDATION_VERTICAL_SCROLL_BAR_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader)),
-            ScrollBar::horizontal(scroll_state)
-                .name(COLOR_VALIDATION_HORIZONTAL_SCROLL_BAR_NAME)
-                .theme_when(clone_dev_theme_reader(&theme_reader)),
+                .name(COLOR_VALIDATION_VERTICAL_SCROLL_BAR_NAME),
+            ScrollBar::horizontal(scroll_state).name(COLOR_VALIDATION_HORIZONTAL_SCROLL_BAR_NAME),
         ),
     )
 }
@@ -135,14 +132,10 @@ fn body() -> Stack {
     Stack::vertical().gap(14.0).alignment(Alignment::Start)
 }
 
-fn expectation(
-    theme_reader: &DevThemeReader,
-    text: fn(Option<OutputSummary>) -> String,
-) -> impl Widget + use<> {
+fn expectation(text: fn(Option<OutputSummary>) -> String) -> impl Widget + use<> {
     MaximumWidth::new(
         GALLERY_TEXT_MAX_WIDTH,
         LiveText::new(
-            theme_reader,
             DemoTextRole::Body,
             DemoTextColor::Text,
             move |diagnostics| text(diagnostics.map(OutputSummary::of)),
@@ -171,11 +164,11 @@ fn output_details(diagnostics: Option<&WindowOutputDiagnostics>) -> String {
 }
 
 /// `control` under its `label`, in the output section's grid.
-fn control_row<W>(theme_reader: &DevThemeReader, label: &'static str, control: W) -> PropertyRow
+fn control_row<W>(label: &'static str, control: W) -> PropertyRow
 where
     W: Widget + 'static,
 {
-    controls::labeled_control(theme_reader, label, CONTROL_WIDTH, control)
+    controls::labeled_control(label, CONTROL_WIDTH, control)
 }
 
 fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> impl Widget + use<> {
@@ -189,37 +182,30 @@ fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> imp
         .column_gap(24.0)
         .row_gap(8.0)
         .with_child(control_row(
-            theme_reader,
             controls::COLOR_MANAGEMENT_MODE_NAME,
-            controls::color_management_select(theme_reader, options, controls::Place::Page),
+            controls::color_management_select(options, controls::Place::Page),
         ))
         .with_child(control_row(
-            theme_reader,
             controls::OUTPUT_PRIMARIES_NAME,
-            controls::output_primaries_select(theme_reader, options, controls::Place::Page),
+            controls::output_primaries_select(options, controls::Place::Page),
         ))
         .with_child(control_row(
-            theme_reader,
             controls::DYNAMIC_RANGE_MODE_NAME,
-            controls::dynamic_range_select(theme_reader, options, controls::Place::Page),
+            controls::dynamic_range_select(options, controls::Place::Page),
         ))
         .with_child(control_row(
-            theme_reader,
             controls::TONE_MAPPING_MODE_NAME,
-            controls::tone_mapping_select(theme_reader, options, controls::Place::Page),
+            controls::tone_mapping_select(options, controls::Place::Page),
         ))
         .with_child(control_row(
-            theme_reader,
             controls::SDR_CONTENT_BRIGHTNESS_NAME,
-            controls::sdr_content_brightness_input(theme_reader, options, controls::Place::Page),
+            controls::sdr_content_brightness_input(options, controls::Place::Page),
         ))
         .with_child(control_row(
-            theme_reader,
             controls::HDR_THEME_MODE_NAME,
-            controls::hdr_theme_mode_select(theme_reader, controls::Place::Page),
+            controls::hdr_theme_mode_select(controls::Place::Page),
         ))
         .with_child(controls::system_sdr_brightness_switch(
-            theme_reader,
             options,
             controls::Place::Page,
         ));
@@ -234,34 +220,24 @@ fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> imp
                 OUTPUT_VERDICT_NAME,
                 MaximumWidth::new(
                     GALLERY_TEXT_MAX_WIDTH,
-                    LiveText::new(
-                        theme_reader,
-                        DemoTextRole::Emphasis,
-                        DemoTextColor::Text,
-                        |diagnostics| {
-                            diagnostics.map_or_else(
-                                || WAITING_FOR_OUTPUT.to_string(),
-                                |diagnostics| OutputSummary::of(diagnostics).headline(),
-                            )
-                        },
-                    ),
+                    LiveText::new(DemoTextRole::Emphasis, DemoTextColor::Text, |diagnostics| {
+                        diagnostics.map_or_else(
+                            || WAITING_FOR_OUTPUT.to_string(),
+                            |diagnostics| OutputSummary::of(diagnostics).headline(),
+                        )
+                    }),
                 ),
             ))
             .with_child(controls)
             .with_child(MaximumWidth::new(
                 GALLERY_TEXT_MAX_WIDTH,
-                LiveText::new(
-                    theme_reader,
-                    DemoTextRole::Metadata,
-                    DemoTextColor::Muted,
-                    output_details,
-                ),
+                LiveText::new(DemoTextRole::Metadata, DemoTextColor::Muted, output_details),
             )),
     )
 }
 
 fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
-    let mut ladder = probes::SwatchStrip::new(HEADROOM_LADDER_NAME, theme_reader);
+    let mut ladder = probes::SwatchStrip::new(HEADROOM_LADDER_NAME);
     for multiple in [1.0_f32, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0] {
         ladder = ladder.swatch(
             format!("White {multiple}×"),
@@ -269,7 +245,7 @@ fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             Color::linear_rgba(multiple, multiple, multiple, 1.0),
         );
     }
-    let mut near_white = probes::SwatchStrip::new(NEAR_WHITE_NAME, theme_reader);
+    let mut near_white = probes::SwatchStrip::new(NEAR_WHITE_NAME);
     for multiple in [0.9_f32, 0.95, 1.0, 1.05, 1.1, 1.25] {
         near_white = near_white.swatch(
             format!("Near white {multiple}×"),
@@ -283,10 +259,10 @@ fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         "White from a quarter of SDR white to 16 times it. HDR output shows more of the ramp as distinct steps, up to the display's peak; SDR output shows everything past SDR white as the same white.",
         body()
             .alignment(Alignment::Stretch)
-            .with_child(probes::HeadroomRamp::new(theme_reader))
+            .with_child(probes::HeadroomRamp::new())
             .with_child(ladder)
             .with_child(near_white)
-            .with_child(expectation(theme_reader, expect::headroom)),
+            .with_child(expectation(expect::headroom)),
     )
 }
 
@@ -296,9 +272,9 @@ fn highlight_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         "Highlight fitting",
         "How colors brighter than SDR white fit an output that cannot show them. Clamp keeps each highlight's hue at full brightness; Reinhard turns brighter highlights toward white so they still read brighter. HDR output sends them as they are. Tone mapping in the Output controls switches between them.",
         body()
-            .with_child(probes::HighlightCurvePlot::new(theme_reader))
-            .with_child(probes::HueFitGrid::new(theme_reader))
-            .with_child(expectation(theme_reader, expect::highlights)),
+            .with_child(probes::HighlightCurvePlot::new())
+            .with_child(probes::HueFitGrid::new())
+            .with_child(expectation(expect::highlights)),
     )
 }
 
@@ -310,11 +286,11 @@ fn gamut_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         Stack::horizontal()
             .gap(24.0)
             .alignment(Alignment::Start)
-            .with_child(probes::ChromaticityDiagram::new(theme_reader))
+            .with_child(probes::ChromaticityDiagram::new())
             .with_child(
                 body()
-                    .with_child(probes::GamutSplitTiles::new(theme_reader))
-                    .with_child(expectation(theme_reader, expect::gamut)),
+                    .with_child(probes::GamutSplitTiles::new())
+                    .with_child(expectation(expect::gamut)),
             ),
     )
 }
@@ -326,8 +302,8 @@ fn ramps_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         "Smooth ramps should show no steps. Faint steps in the shadow ramp are normal on 8-bit SDR output; strong steps elsewhere mean precision is lost on the way to the display.",
         body()
             .alignment(Alignment::Stretch)
-            .with_child(probes::GradientRamps::new(theme_reader))
-            .with_child(expectation(theme_reader, expect::ramps)),
+            .with_child(probes::GradientRamps::new())
+            .with_child(expectation(expect::ramps)),
     )
 }
 
@@ -339,7 +315,7 @@ fn ui_modes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         body()
             .alignment(Alignment::Stretch)
             .with_child(ui_modes::ui_mode_columns())
-            .with_child(expectation(theme_reader, expect::ui_modes)),
+            .with_child(expectation(expect::ui_modes)),
     )
 }
 
@@ -348,6 +324,6 @@ fn capture_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         theme_reader,
         "Capture and report",
         "Record what the renderer produced, independent of the display: the scene before output conversion and the final output as linear EXR, with luminance, headroom, and clip maps. Copy the report into bug reports; it names the requested options, what the display reported, and the strategy in use.",
-        capture::CapturePanel::new(theme_reader, COLOR_VALIDATION_VIEW_TITLE),
+        capture::CapturePanel::new(COLOR_VALIDATION_VIEW_TITLE),
     )
 }
