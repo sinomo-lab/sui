@@ -1588,6 +1588,7 @@ pub fn paint_section_panel(
 
 impl Widget for StatusBadge {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.label.observe(|label| {
             ctx.observe::<String, _>(label);
         });
@@ -1605,6 +1606,7 @@ impl Widget for StatusBadge {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let label = self.label();
         let tone = self.resolved_tone();

@@ -1536,10 +1536,7 @@ mod theme_scope_tests {
         );
     }
 
-    // The badge measures and paints in `painting.rs`, which follows the
-    // scope once its `measure` and `paint` call `self.theme.follow(ctx)`.
     #[test]
-    #[ignore = "waits for StatusBadge to follow the scope"]
     fn status_badges_take_the_theme_of_their_scope() {
         assert_follows_theme_scope(
             || {
