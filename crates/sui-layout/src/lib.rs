@@ -17,6 +17,10 @@ use sui_text::{
 };
 
 const FLEX_EPSILON: f32 = 0.001;
+/// The longest max-content size a flex item is taken at: 2^24, past which
+/// f32 no longer holds whole pixels. A longer one is a stand-in reported by
+/// a child that fills the room it is offered.
+const MAX_CONTENT_MAIN: f32 = 16_777_216.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
@@ -409,7 +413,28 @@ where
             let child_constraints =
                 flex_probe_constraints(style, *item, constraints, sized_by_items, line_depth);
             let size = measure_child(index, child_constraints, FlexMeasurePhase::Probe);
-            (child_constraints, size)
+            // An item sized by its content that reaches the length of the
+            // flex may need more. Its basis is its max-content size, as in
+            // CSS, so it is asked again with no limit on its length.
+            let limit = axis_main(axis, child_constraints.max);
+            if !(probes_content(*item, sized_by_items)
+                && limit.is_finite()
+                && axis_main(axis, size) >= limit - FLEX_EPSILON)
+            {
+                return (child_constraints, size);
+            }
+            let unbounded = with_main_max(axis, child_constraints, f32::INFINITY);
+            let max_content = measure_child(index, unbounded, FlexMeasurePhase::Probe);
+            // A child that takes all the room it is offered has no size of
+            // its own to ask for: unbounded, it reports no length, a stand-in
+            // length, or one past what f32 holds to the pixel. Its basis
+            // stays the room the flex may take, which is what it fills.
+            let main = axis_main(axis, max_content);
+            if main.is_finite() && main <= MAX_CONTENT_MAIN && main > axis_main(axis, size) {
+                (unbounded, max_content)
+            } else {
+                (child_constraints, size)
+            }
         })
         .collect::<Vec<_>>();
     let probe_sizes = probes.iter().map(|(_, size)| *size).collect::<Vec<_>>();
@@ -1096,7 +1121,7 @@ fn flex_probe_constraints(
     line_depth: Option<f32>,
 ) -> Constraints {
     let axis = style.axis;
-    let basis = if sized_by_items && grows_from_set_basis(item) {
+    let basis = if probes_content(item, sized_by_items) {
         FlexBasis::Auto
     } else {
         item.basis
@@ -1125,6 +1150,23 @@ fn flex_probe_constraints(
     let (min_cross, max_cross) = flex_cross_range(style, item, constraints, line_depth);
 
     axis_constraints(axis, min_main, max_main, min_cross, max_cross)
+}
+
+/// Whether an item is first measured for what its content asks for: one sized
+/// by its content, or one that grows from a set basis in a flex sized by its
+/// items, which makes room for that content.
+fn probes_content(item: FlexItem, sized_by_items: bool) -> bool {
+    matches!(item.basis, FlexBasis::Auto) || (sized_by_items && grows_from_set_basis(item))
+}
+
+/// `constraints` with their main-axis maximum set to `max_main`.
+fn with_main_max(axis: Axis, constraints: Constraints, max_main: f32) -> Constraints {
+    let mut constraints = constraints;
+    match axis {
+        Axis::Horizontal => constraints.max.width = max_main,
+        Axis::Vertical => constraints.max.height = max_main,
+    }
+    constraints
 }
 
 /// From the item's minimum up to `limit`, within the item's own limits.
@@ -2216,6 +2258,144 @@ mod tests {
         );
         assert_approx_eq(layout.size.width, 300.0);
         assert_eq!(widths(&layout), [200.0, 100.0]);
+    }
+
+    #[test]
+    fn items_sized_by_their_content_shrink_in_proportion_to_it() {
+        // Each is asked what its content needs with no limit, not what fits
+        // in the row: 1000 and 3000 give up the 3600 that is missing in
+        // proportion, as CSS shares a shortfall by base size.
+        let long = [Size::new(1000.0, 10.0), Size::new(3000.0, 10.0)];
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::tight(Size::new(400.0, 20.0)),
+            &long,
+        );
+        assert_eq!(widths(&layout), [100.0, 300.0]);
+
+        // Down a column the same holds for depth.
+        let layout = layout_boxes(
+            FlexStyle::vertical(),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::tight(Size::new(20.0, 400.0)),
+            &[Size::new(10.0, 1000.0), Size::new(10.0, 3000.0)],
+        );
+        let heights = layout
+            .items
+            .iter()
+            .map(|item| item.rect.height())
+            .collect::<Vec<_>>();
+        assert_eq!(heights, [100.0, 300.0]);
+    }
+
+    #[test]
+    fn a_flex_sized_by_its_items_is_no_longer_than_it_may_be() {
+        // The items ask for 4000 together. The flex hugs them only up to the
+        // 400 it may take, and they shrink in proportion to fit in that.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::new(Size::ZERO, Size::new(400.0, 60.0)),
+            &[Size::new(1000.0, 10.0), Size::new(3000.0, 10.0)],
+        );
+        assert_approx_eq(layout.size.width, 400.0);
+        assert_eq!(widths(&layout), [100.0, 300.0]);
+
+        // Items that need less than that still set its length.
+        let layout = layout_boxes(
+            FlexStyle::horizontal(),
+            &[FlexItem::new(), FlexItem::new()],
+            Constraints::new(Size::ZERO, Size::new(400.0, 60.0)),
+            &[Size::new(100.0, 10.0), Size::new(50.0, 10.0)],
+        );
+        assert_approx_eq(layout.size.width, 150.0);
+    }
+
+    #[test]
+    fn an_item_longer_than_a_wrapping_flex_has_a_line_of_its_own() {
+        // The long item is still too long for any line, so the breaks fall
+        // where they did, and it shrinks to the length of its own line.
+        let layout = layout_boxes(
+            FlexStyle::horizontal()
+                .wrap(FlexWrap::Wrap)
+                .align_content(FlexAlignContent::Start),
+            &[FlexItem::new(), FlexItem::new(), FlexItem::new()],
+            Constraints::tight(Size::new(50.0, 60.0)),
+            &[
+                Size::new(30.0, 10.0),
+                Size::new(3000.0, 10.0),
+                Size::new(10.0, 10.0),
+            ],
+        );
+        assert_eq!(layout.lines.len(), 3);
+        assert_eq!(
+            layout
+                .items
+                .iter()
+                .map(|item| item.line)
+                .collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(widths(&layout), [30.0, 50.0, 10.0]);
+    }
+
+    #[test]
+    fn an_item_that_fills_what_it_is_offered_fills_the_flex() {
+        use super::{FlexMeasurePhase, flex_layout_with_probes};
+        // The first item takes all the room it is offered, so it has no
+        // size of its own to ask for: with no limit it reports no length, a
+        // stand-in, or one too long to be content. Its basis stays the room
+        // the flex may take, and it shrinks from that alongside the second.
+        let fill = |constraints: Constraints| Size::new(constraints.max.width, 10.0);
+        let stand_in = |constraints: Constraints| {
+            let width = constraints.max.width;
+            Size::new(if width.is_finite() { width } else { 120.0 }, 10.0)
+        };
+        let too_long = |constraints: Constraints| {
+            let width = constraints.max.width;
+            Size::new(
+                if width.is_finite() {
+                    width
+                } else {
+                    f32::MAX / 4.0
+                },
+                10.0,
+            )
+        };
+        for filler in [&fill as &dyn Fn(Constraints) -> Size, &stand_in, &too_long] {
+            let mut probes = Vec::new();
+            let layout = flex_layout_with_probes(
+                FlexStyle::horizontal(),
+                &[FlexItem::new(), FlexItem::new()],
+                Constraints::tight(Size::new(400.0, 20.0)),
+                |index, constraints, phase| {
+                    if index == 0 && phase == FlexMeasurePhase::Probe {
+                        probes.push(constraints.max.width);
+                    }
+                    if index == 0 {
+                        filler(constraints)
+                    } else {
+                        constraints.clamp(Size::new(200.0, 10.0))
+                    }
+                },
+            );
+            assert_eq!(probes, [400.0, f32::INFINITY]);
+            assert_approx_eq(layout.size.width, 400.0);
+            let shared = widths(&layout);
+            assert_approx_eq(shared[0], 266.67);
+            assert_approx_eq(shared[1], 133.33);
+        }
+
+        // A flex sized by its items takes all the room it may.
+        let layout = flex_layout(
+            FlexStyle::horizontal(),
+            &[FlexItem::new()],
+            Constraints::new(Size::ZERO, Size::new(400.0, 60.0)),
+            |_, constraints| fill(constraints),
+        );
+        assert_eq!(layout.size, Size::new(400.0, 10.0));
+        assert_eq!(widths(&layout), [400.0]);
     }
 
     #[test]

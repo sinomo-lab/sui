@@ -7198,6 +7198,49 @@ mod tests {
     }
 
     #[test]
+    fn flex_shrinks_long_labels_in_proportion_to_their_text() {
+        const SHORT: &str = "Provider verification status is shared.";
+        const LONG: &str = "Usage limits, quotas and billing details are shared across \
+            every node of the cluster and refreshed whenever a provider reports a change.";
+        let label_widths = |width: f32| {
+            let (output, _) = render_root(
+                SizedBox::new().width(width).child(
+                    Flex::horizontal()
+                        .align_items(Alignment::Start)
+                        .with_child(crate::Label::new(SHORT))
+                        .with_child(crate::Label::new(LONG)),
+                ),
+            );
+            [SHORT, LONG].map(|text| {
+                output
+                    .semantics
+                    .iter()
+                    .find(|node| {
+                        node.role == SemanticsRole::Text && node.name.as_deref() == Some(text)
+                    })
+                    .expect("flex label semantics present")
+                    .bounds
+                    .width()
+            })
+        };
+
+        // With room to spare each label is as wide as its text on one line.
+        let natural = label_widths(10_000.0);
+        assert!(natural[1] > 2.0 * natural[0], "{natural:?}");
+
+        // In a row too narrow for both, each gives up room in proportion to
+        // its width, so both keep the share of the row their text has.
+        let shrunk = label_widths(300.0);
+        let total = natural[0] + natural[1];
+        for (shrunk, natural) in shrunk.into_iter().zip(natural) {
+            assert!(
+                (shrunk - 300.0 * natural / total).abs() < 0.5,
+                "{shrunk} of 300 for a label {natural} of {total} wide"
+            );
+        }
+    }
+
+    #[test]
     fn flex_arranges_children_where_its_measure_put_them() {
         // One box grows from its own width and the other from nothing: they
         // share the 280 that is left over. Sharing it out a second time,

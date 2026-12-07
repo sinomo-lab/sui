@@ -8,7 +8,7 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Upgrading from 0.7.1
 
-`Flex` follows CSS flexbox more closely, and three of the changes move
+`Flex` follows CSS flexbox more closely, and four of the changes move
 existing layouts.
 
 - **Children stretch by default.** `align_items` defaults to
@@ -31,6 +31,14 @@ existing layouts.
   its `min_*` and `max_*`. Three `FlexItem::flex(1.0)` panes in a row 900
   wide are 300 each when one has `min_width(200.0)`. Before, the minimum gave
   that pane a head start of 200 over the others.
+- **Long content shrinks in proportion to its length.** An item sized by its
+  content, such as `FlexItem::new()`, takes the size its content asks for
+  with no limit as its basis, where before that size was capped at the length
+  of the flex. Two labels in a row too narrow for both used to share it
+  equally; now a label with three times the text takes three times the room.
+  To keep an item from shrinking below what it needs, give it a `min_width`
+  or `min_height`; to share a row equally, give the items
+  `FlexItem::flex(1.0)`.
 
 Widgets now choose the pointer cursor, which needs two things of Rust code.
 Code that builds a `WindowCursorState` as a struct literal needs the new
@@ -71,6 +79,13 @@ owns directly, rather than through a child pod, forwards `cursor_at` and
 - A `FlexItem` flexes from its basis, with `min_*` as a floor and `max_*` as
   a ceiling on the result. An item sized by its content takes that content
   size as its basis even where a limit holds the item to less or more.
+- The basis of a `Flex` item sized by its content is its max-content size,
+  the size its content asks for with no limit along the main axis, as in CSS.
+  Items that are too long for the flex shrink in proportion to that size, so
+  two long labels in a row keep the share of it that their texts have. A
+  child that takes all the room it is offered has the room the flex may take
+  as its basis, and a flex sized by its children is still no longer than its
+  parent allows.
 - A `Flex` arranged at the size it was measured at places its children where
   that measure put them. Before, it resolved their sizes a second time from
   the sizes the first pass gave, which moved children when an item that

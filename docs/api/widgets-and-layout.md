@@ -137,6 +137,15 @@ end up. Three `FlexItem::flex(1.0)` panes in a row 900 wide are 300 each even
 when one of them has `min_width(200.0)`. Give that pane `min_width(400.0)`
 and it takes 400, leaving 250 to each of the others.
 
+An item sized by its content, such as `FlexItem::new()`, takes as its basis
+the size its content asks for with no limit, as CSS takes the max-content
+size: a label's basis is its text on one line, however long. Two labels whose
+texts are 1000 and 3000 wide therefore share a row 400 wide as 100 and 300,
+each wrapping within its share. Unlike CSS, an item may shrink below what its
+content needs; give it a `min_width` or `min_height` to keep it from doing so.
+A child that takes all the room it is offered, without a size of its own, has
+as its basis the room the flex may take.
+
 A flex whose parent leaves its main size free is as long as its children's
 base sizes, with room for what growing items such as `FlexItem::flex(1.0)`
 hold. Give it a set size, or stretch it in its parent, to have growing items
