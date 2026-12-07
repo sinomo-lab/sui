@@ -16,7 +16,7 @@ use crate::frame::{
 };
 use crate::{
     ControlMetrics, DefaultTheme, Progress, SemanticTone, ThemeDensity, ThemeTextToken,
-    text_align::paint_text_line,
+    WidgetTheme, text_align::paint_text_line,
 };
 
 const SIGNAL_METER_PATTERN: [f32; 12] = [
@@ -32,8 +32,7 @@ pub enum ImageFit {
 }
 
 pub struct Image {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     image: ImageHandle,
     label: Option<String>,
     fit: ImageFit,
@@ -52,8 +51,7 @@ pub struct Image {
 impl Image {
     pub fn new(image: ImageHandle) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             image,
             label: None,
             fit: ImageFit::Contain,
@@ -71,8 +69,7 @@ impl Image {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -80,7 +77,7 @@ impl Image {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -172,10 +169,7 @@ impl Image {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_background(&self) -> Option<Color> {
@@ -193,11 +187,13 @@ impl Image {
 
 impl Widget for Image {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.resolved_source_size = self.effective_source_size(ctx);
         constraints.clamp(self.resolved_size())
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let bounds = ctx.bounds();
         let theme = self.resolved_theme();
         let corner_radius = self.resolved_corner_radius(&theme);
@@ -240,8 +236,7 @@ impl Widget for Image {
 }
 
 pub struct SignalMeter {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     description: Option<String>,
     active: bool,
@@ -258,8 +253,7 @@ pub struct SignalMeter {
 impl SignalMeter {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             description: None,
             active: false,
@@ -275,8 +269,7 @@ impl SignalMeter {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -284,7 +277,7 @@ impl SignalMeter {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -360,10 +353,7 @@ impl SignalMeter {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn is_active(&self) -> bool {
@@ -429,11 +419,13 @@ fn signal_meter_bar_layout(
 }
 
 impl Widget for SignalMeter {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         constraints.clamp(self.resolved_size())
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let bounds = ctx.bounds();
         let active = self.is_active();
@@ -493,8 +485,7 @@ impl Widget for SignalMeter {
 }
 
 pub struct ColorSwatch {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     color: Color,
     color_reader: Option<Box<dyn Fn() -> Color>>,
@@ -512,8 +503,7 @@ pub struct ColorSwatch {
 impl ColorSwatch {
     pub fn new(name: impl Into<String>, color: Color) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             color,
             color_reader: None,
@@ -530,8 +520,7 @@ impl ColorSwatch {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -539,7 +528,7 @@ impl ColorSwatch {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -589,10 +578,7 @@ impl ColorSwatch {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn activate(&mut self, ctx: &mut EventCtx) {
@@ -714,12 +700,14 @@ impl Widget for ColorSwatch {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         constraints.clamp(self.resolved_size(&theme))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
         let palette = theme.palette;
@@ -839,8 +827,7 @@ impl ColorPaletteSwatch {
 }
 
 pub struct ColorPalette {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     swatches: Vec<ColorPaletteSwatch>,
@@ -863,8 +850,7 @@ pub struct ColorPalette {
 impl ColorPalette {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             swatches: Vec::new(),
@@ -886,8 +872,7 @@ impl ColorPalette {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -895,7 +880,7 @@ impl ColorPalette {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1015,10 +1000,7 @@ impl ColorPalette {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn grid_columns(&self) -> usize {
@@ -1247,7 +1229,8 @@ impl Widget for ColorPalette {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let swatch_size = self.resolved_swatch_size(&theme);
         let gap = self.resolved_gap(&theme);
@@ -1260,6 +1243,7 @@ impl Widget for ColorPalette {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -1363,6 +1347,7 @@ impl Widget for ColorPalette {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -1475,8 +1460,7 @@ impl BrushPreviewSpec {
 }
 
 pub struct BrushPreview {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     kind: String,
     spec: BrushPreviewSpec,
@@ -1488,8 +1472,7 @@ impl BrushPreview {
     pub fn new(name: impl Into<String>) -> Self {
         let default_theme = DefaultTheme::default();
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             kind: "brush".to_string(),
             spec: BrushPreviewSpec::new(
@@ -1504,8 +1487,7 @@ impl BrushPreview {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1513,7 +1495,7 @@ impl BrushPreview {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1563,10 +1545,7 @@ impl BrushPreview {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn value_text(kind: &str, spec: BrushPreviewSpec) -> String {
@@ -1588,12 +1567,14 @@ impl BrushPreview {
 }
 
 impl Widget for BrushPreview {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         constraints.clamp(self.resolved_size(&theme))
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let bounds = ctx.bounds();
         let theme = self.resolved_theme();
         let palette = theme.palette;
@@ -2069,8 +2050,7 @@ impl ColorPickerColors {
 }
 
 pub struct ColorPicker {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     editing_space: ColorSpace,
@@ -2103,8 +2083,7 @@ struct ColorPickerResolvedState {
 }
 
 pub struct SimpleColorPicker {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     mode: SimpleColorPickerMode,
     editing_space: ColorSpace,
@@ -2147,8 +2126,7 @@ impl ColorPicker {
     pub fn from_color(name: impl Into<String>, color: Color) -> Self {
         let (hue, saturation, value) = rgb_to_hsv(color);
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             editing_space: color.space,
@@ -2170,8 +2148,7 @@ impl ColorPicker {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2179,7 +2156,7 @@ impl ColorPicker {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2292,12 +2269,7 @@ impl ColorPicker {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        let theme = self
-            .theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme);
-        self.appearance.apply(theme)
+        self.appearance.apply(self.theme.get())
     }
 
     fn layout_metrics_for(&self, theme: &DefaultTheme) -> ControlMetrics {
@@ -3017,8 +2989,7 @@ impl SimpleColorPicker {
     pub fn from_color(name: impl Into<String>, color: Color) -> Self {
         let values = ColorSliderValues::from_color(color);
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             mode: SimpleColorPickerMode::Hsv,
             editing_space: color.space,
@@ -3044,8 +3015,7 @@ impl SimpleColorPicker {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -3053,7 +3023,7 @@ impl SimpleColorPicker {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -3175,12 +3145,7 @@ impl SimpleColorPicker {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        let theme = self
-            .theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme);
-        self.appearance.apply(theme)
+        self.appearance.apply(self.theme.get())
     }
 
     fn layout_metrics_for(&self, theme: &DefaultTheme) -> ControlMetrics {
@@ -3648,12 +3613,14 @@ impl Widget for SimpleColorPicker {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_external_color();
         constraints.clamp(self.desired_size())
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let values = self.resolved_values();
         draw_surface(ctx, ctx.bounds(), &theme, self.focus_animation.get(ctx));
@@ -3665,6 +3632,7 @@ impl Widget for SimpleColorPicker {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let values = self.resolved_values();
         let mut node =
             SemanticsNode::new(ctx.widget_id(), SemanticsRole::ColorPicker, ctx.bounds());
@@ -3814,12 +3782,14 @@ impl Widget for ColorPicker {
         }
     }
 
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_external_color();
         constraints.clamp(self.desired_size())
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -3922,6 +3892,7 @@ impl Widget for ColorPicker {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -7178,5 +7149,93 @@ mod tests {
             Some("Display P3 editing space; HDR range available")
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{
+        BrushPreview, BrushPreviewShape, BrushPreviewSpec, ColorPalette, ColorPaletteSwatch,
+        ColorPicker, ColorSwatch, Image, SignalMeter, SimpleColorPicker,
+    };
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+    use sui_core::{Color, ImageHandle, Size};
+
+    #[test]
+    fn image_takes_the_theme_of_its_scope() {
+        // No image is registered for the handle, so the image paints its
+        // frame around an empty placeholder.
+        assert_follows_theme_scope(
+            || {
+                Image::new(ImageHandle::new(1))
+                    .size(Size::new(96.0, 64.0))
+                    .show_border(true)
+            },
+            Image::theme,
+        );
+    }
+
+    #[test]
+    fn signal_meter_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || SignalMeter::new("Input").active(true).level(0.6),
+            SignalMeter::theme,
+        );
+    }
+
+    #[test]
+    fn color_swatch_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || ColorSwatch::new("Fill", Color::rgba(0.2, 0.4, 0.8, 0.5)),
+            ColorSwatch::theme,
+        );
+    }
+
+    #[test]
+    fn color_palette_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                ColorPalette::new("Palette")
+                    .swatches([
+                        ColorPaletteSwatch::new("Red", Color::rgba(0.8, 0.2, 0.2, 1.0)),
+                        ColorPaletteSwatch::new("Green", Color::rgba(0.2, 0.7, 0.3, 1.0)),
+                        ColorPaletteSwatch::new("Blue", Color::rgba(0.2, 0.4, 0.8, 1.0)),
+                        ColorPaletteSwatch::new("Clear", Color::rgba(1.0, 1.0, 1.0, 0.3)),
+                    ])
+                    .selected(1)
+            },
+            ColorPalette::theme,
+        );
+    }
+
+    #[test]
+    fn brush_preview_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                BrushPreview::new("Brush").spec(BrushPreviewSpec::new(
+                    Color::rgba(0.8, 0.3, 0.2, 1.0),
+                    18.0,
+                    0.8,
+                    BrushPreviewShape::Round,
+                ))
+            },
+            BrushPreview::theme,
+        );
+    }
+
+    #[test]
+    fn color_picker_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || ColorPicker::from_color("Color", Color::rgba(0.8, 0.3, 0.2, 0.9)),
+            ColorPicker::theme,
+        );
+    }
+
+    #[test]
+    fn simple_color_picker_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || SimpleColorPicker::from_color("Color", Color::rgba(0.8, 0.3, 0.2, 0.9)),
+            SimpleColorPicker::theme,
+        );
     }
 }

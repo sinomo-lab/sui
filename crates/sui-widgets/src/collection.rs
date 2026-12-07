@@ -26,7 +26,7 @@ use sui_runtime::{
 use sui_scene::LayerCompositionMode;
 
 use crate::{
-    DefaultTheme,
+    DefaultTheme, WidgetTheme,
     containers::{
         ScrollAxes, ScrollBars, ScrollInvalidationCtx, ScrollState, ScrollWidgetCtx,
         request_scroll_bar_refresh,
@@ -1124,8 +1124,7 @@ type VirtualListContextEdge = Box<dyn FnMut(&mut EventCtx)>;
 /// hidden rows are retained in a bounded keyed cache; focused and explicitly
 /// pinned rows are never recycled.
 pub struct VirtualList<K, T> {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Rc<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     scroll_bar_theme: Rc<RefCell<DefaultTheme>>,
     name: String,
     source: Arc<dyn VirtualCollectionSource<K, T>>,
@@ -1145,6 +1144,8 @@ pub struct VirtualList<K, T> {
     semantic_ids: HashMap<K, WidgetId>,
     realized: HashMap<K, RealizedRow<T>>,
     extents: CollectionExtentIndex,
+    /// The row padding and estimated extent the extents were measured with.
+    extent_basis: Option<(Insets, f32)>,
     initialized: bool,
     source_revision: u64,
     offset_y: f32,
@@ -1179,11 +1180,9 @@ where
         F: Fn(&K, Signal<T>) -> W + 'static,
         W: Widget + 'static,
     {
-        let theme = DefaultTheme::default();
         Self {
-            theme: Box::new(theme),
-            theme_reader: None,
-            scroll_bar_theme: Rc::new(RefCell::new(theme)),
+            theme: WidgetTheme::default(),
+            scroll_bar_theme: Rc::new(RefCell::new(DefaultTheme::default())),
             name: name.into(),
             source: Arc::new(source),
             state: VirtualListState::new(),
@@ -1202,6 +1201,7 @@ where
             semantic_ids: HashMap::new(),
             realized: HashMap::new(),
             extents: CollectionExtentIndex::new(),
+            extent_basis: None,
             initialized: false,
             source_revision: 0,
             offset_y: 0.0,
@@ -1233,8 +1233,7 @@ where
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         *self.scroll_bar_theme.borrow_mut() = theme;
         self
     }
@@ -1243,7 +1242,7 @@ where
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Rc::new(reader));
+        self.theme.set_reader(reader);
         self
     }
 
@@ -1393,10 +1392,7 @@ where
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn sync_scroll_bar_theme(&self) -> DefaultTheme {
@@ -1754,6 +1750,21 @@ where
         }
         self.active_range = next_range;
         extent_changed
+    }
+
+    /// Every extent holds the theme's row padding, and a row not measured
+    /// yet the estimated extent. When a new theme changes either, the rows
+    /// go back to the estimate and are measured again as they show.
+    fn sync_extent_basis(&mut self) {
+        let basis = (self.resolved_row_padding(), self.estimated_extent());
+        if self
+            .extent_basis
+            .replace(basis)
+            .is_some_and(|previous| previous != basis)
+        {
+            self.extents
+                .rebuild(std::iter::repeat_n(basis.1, self.keys.len()));
+        }
     }
 
     fn sync_scroll_state<C>(&mut self, ctx: &mut C, viewport: Size)
@@ -2329,6 +2340,7 @@ where
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.sync_scroll_bar_theme();
         self.ensure_scroll_bars();
         let _ = ctx.observe_with(self.source.as_ref(), InvalidationKind::Measure);
@@ -2338,6 +2350,7 @@ where
         let was_following = self.state.is_following_end();
         let anchor = (!was_following).then(|| self.capture_anchor()).flatten();
         let source_changed = self.sync_source();
+        self.sync_extent_basis();
 
         let padding = self.resolved_padding();
         let estimated_height = self.content_height() + padding.top + padding.bottom;
@@ -2408,6 +2421,7 @@ where
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let theme = self.sync_scroll_bar_theme();
         let viewport = self.viewport_rect(bounds);
         let row_padding = self.resolved_row_padding();
@@ -2469,6 +2483,7 @@ where
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.sync_focused_row(ctx.focused_widget_id());
         self.sync_scroll_bar_theme();
         let theme = self.resolved_theme();
@@ -3437,5 +3452,28 @@ mod tests {
         assert_eq!(rows[0].height(), 20.0);
         assert_eq!(rows[1].height(), 40.0);
         assert_eq!(rows[2].height(), 30.0);
+    }
+
+    #[test]
+    fn virtual_list_takes_the_theme_of_its_scope() {
+        use crate::theme_scope_testing::assert_follows_theme_scope;
+
+        // More rows than the window shows, so that the list shows a scroll
+        // bar, and a selected row.
+        assert_follows_theme_scope(
+            || {
+                let model = VirtualCollectionModel::from_items(
+                    "rows",
+                    (0_u64..40).map(|index| (index, (index, 28.0))),
+                )
+                .unwrap();
+                let state = VirtualListState::new();
+                state.select(Some(2));
+                VirtualList::new("Rows", model, |_key, value| RowBox { value })
+                    .state(state)
+                    .estimated_row_height(28.0)
+            },
+            VirtualList::theme,
+        );
     }
 }

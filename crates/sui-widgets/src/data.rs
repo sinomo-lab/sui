@@ -29,7 +29,7 @@ use sui_text::{
 
 use crate::frame::{draw_control_shape, physical_pixels, snap_to_pixels, stroke_border};
 use crate::{
-    DefaultTheme, ThemeTextToken,
+    DefaultTheme, ThemeTextToken, WidgetTheme,
     collection::{
         CollectionAnchor, CollectionAnchorGravity, CollectionExtentIndex, CollectionWindow,
         ScrollAlignment, VirtualViewportSnapshot,
@@ -181,8 +181,7 @@ pub enum ListAppearance {
 }
 
 pub struct ListView {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     appearance: ListAppearance,
@@ -208,8 +207,7 @@ pub struct ListView {
 impl ListView {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             appearance: ListAppearance::Framed,
@@ -234,8 +232,7 @@ impl ListView {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -243,7 +240,7 @@ impl ListView {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -386,10 +383,7 @@ impl ListView {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_row_height(&self) -> f32 {
@@ -675,6 +669,7 @@ impl Widget for ListView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_selected();
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
@@ -790,6 +785,7 @@ impl Widget for ListView {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.sync_selected();
         let theme = self.resolved_theme();
         let viewport = self.viewport_rect(bounds);
@@ -826,6 +822,7 @@ impl Widget for ListView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -995,6 +992,7 @@ impl Widget for ListView {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -1246,8 +1244,7 @@ struct LayerListReorderDrag {
 type LayerListReorderCallback = Box<dyn FnMut(&mut EventCtx, LayerListReorderChange)>;
 
 pub struct LayerList {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     layers: Vec<LayerListItem>,
@@ -1274,8 +1271,7 @@ pub struct LayerList {
 impl LayerList {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             layers: Vec::new(),
@@ -1301,8 +1297,7 @@ impl LayerList {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -1310,7 +1305,7 @@ impl LayerList {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -1488,10 +1483,7 @@ impl LayerList {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn viewport_rect(&self, bounds: Rect) -> Rect {
@@ -2085,6 +2077,7 @@ impl Widget for LayerList {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_selected();
         let theme = self.resolved_theme();
         let text_style = theme.body_text_style();
@@ -2116,6 +2109,7 @@ impl Widget for LayerList {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -2177,6 +2171,7 @@ impl Widget for LayerList {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -2409,8 +2404,7 @@ impl TreeItem {
 }
 
 pub struct TreeView {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     items: Vec<TreeItem>,
@@ -2435,8 +2429,7 @@ pub struct TreeView {
 impl TreeView {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             items: Vec::new(),
@@ -2460,8 +2453,7 @@ impl TreeView {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2469,7 +2461,7 @@ impl TreeView {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2575,10 +2567,7 @@ impl TreeView {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_row_height(&self) -> f32 {
@@ -2990,6 +2979,7 @@ impl Widget for TreeView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         self.sync_visible_rows();
         let theme = self.resolved_theme();
         let metrics = theme.metrics;
@@ -3091,6 +3081,7 @@ impl Widget for TreeView {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         self.sync_visible_rows();
         let theme = self.resolved_theme();
         let viewport = self.viewport_rect(bounds);
@@ -3127,6 +3118,7 @@ impl Widget for TreeView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -3227,6 +3219,7 @@ impl Widget for TreeView {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -3438,8 +3431,7 @@ impl TableRow {
 
 #[doc(alias = "DataGrid")]
 pub struct Table {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     enabled: Binding<bool>,
     name: String,
     name_reader: Option<Box<dyn Fn() -> String>>,
@@ -3464,8 +3456,7 @@ pub struct Table {
 impl Table {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             enabled: Binding::new(true),
             name: name.into(),
             name_reader: None,
@@ -3489,8 +3480,7 @@ impl Table {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -3498,7 +3488,7 @@ impl Table {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -3613,10 +3603,7 @@ impl Table {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn name(&self) -> String {
@@ -3921,6 +3908,7 @@ impl Widget for Table {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let desired_width = if constraints.max.width.is_finite() {
             constraints.max.width
         } else {
@@ -3948,6 +3936,7 @@ impl Widget for Table {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -4075,6 +4064,7 @@ impl Widget for Table {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         self.enabled.observe(|source| {
             ctx.observe(source);
         });
@@ -4333,8 +4323,7 @@ struct VirtualTableColumnResize {
 }
 
 pub struct VirtualTable {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     columns: Vec<VirtualTableColumn>,
     state: Option<VirtualTableState>,
@@ -4382,8 +4371,7 @@ impl VirtualTable {
 
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             columns: Vec::new(),
             state: None,
@@ -4427,8 +4415,7 @@ impl VirtualTable {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -4436,7 +4423,7 @@ impl VirtualTable {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -4653,10 +4640,7 @@ impl VirtualTable {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn resolved_selected(&self) -> Option<usize> {
@@ -5481,6 +5465,7 @@ impl Widget for VirtualTable {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if let Some(state) = &self.state {
             let _ = ctx.observe(&state.revision);
         }
@@ -5513,6 +5498,7 @@ impl Widget for VirtualTable {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let body = self.body_rect(bounds);
         let previous = Vector::new(self.scroll_x, self.scroll_y);
         self.sync_retained_scroll_state(ctx, body);
@@ -5533,6 +5519,7 @@ impl Widget for VirtualTable {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let metrics = theme.metrics;
@@ -5640,6 +5627,7 @@ impl Widget for VirtualTable {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let window = self.normalized_window();
         let total_count = window.total_count;
         let described_count = total_count.unwrap_or(window.loaded_range.end);
@@ -5762,8 +5750,7 @@ impl BreadcrumbItem {
 
 #[doc(alias = "PathBar")]
 pub struct Breadcrumb {
-    theme: Box<DefaultTheme>,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     name_reader: Option<Box<dyn Fn() -> String>>,
     items: Vec<BreadcrumbItem>,
@@ -5788,8 +5775,7 @@ pub struct Breadcrumb {
 impl Breadcrumb {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            theme: Box::new(DefaultTheme::default()),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             name_reader: None,
             items: Vec::new(),
@@ -5813,8 +5799,7 @@ impl Breadcrumb {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = Box::new(theme);
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -5822,7 +5807,7 @@ impl Breadcrumb {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -5900,10 +5885,7 @@ impl Breadcrumb {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or_else(|| *self.theme)
+        self.theme.get()
     }
 
     fn activate(&mut self, ctx: &mut EventCtx, index: usize) {
@@ -6135,6 +6117,7 @@ impl Widget for Breadcrumb {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let text_style = theme.body_text_style();
         self.measured_widths = self
@@ -6165,6 +6148,7 @@ impl Widget for Breadcrumb {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
         let bounds = ctx.bounds();
@@ -6226,6 +6210,7 @@ impl Widget for Breadcrumb {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.theme.follow(ctx);
         let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::Breadcrumb, ctx.bounds());
         node.name = Some(self.name());
         node.state.focused = ctx.is_focused();
@@ -11606,6 +11591,116 @@ mod tests {
             (trailing.rect.max_x() - trailing_edge).abs() < 0.75,
             "selected trailing text max_x {} did not align to content edge {trailing_edge}",
             trailing.rect.max_x()
+        );
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{
+        Breadcrumb, BreadcrumbItem, LayerList, LayerListItem, ListItem, ListView, Table,
+        TableColumn, TableRow, TreeItem, TreeView, VirtualTable, VirtualTableColumn,
+    };
+    use crate::theme_scope_testing::assert_follows_theme_scope;
+    use sui_core::Color;
+
+    #[test]
+    fn list_view_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                ListView::new("Assets")
+                    .items([
+                        ListItem::new("Brushes").detail("12 items"),
+                        ListItem::new("Palettes"),
+                        ListItem::new("Textures").detail("3 items"),
+                    ])
+                    .selected(1)
+            },
+            ListView::theme,
+        );
+    }
+
+    #[test]
+    fn layer_list_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                LayerList::new("Layers")
+                    .layers([
+                        LayerListItem::new("Ink")
+                            .detail("Normal")
+                            .thumbnail(Color::rgba(0.2, 0.4, 0.8, 1.0)),
+                        LayerListItem::new("Paint").visible(false),
+                        LayerListItem::new("Paper"),
+                    ])
+                    .selected(0)
+            },
+            LayerList::theme,
+        );
+    }
+
+    #[test]
+    fn tree_view_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                TreeView::new("Scene")
+                    .items([
+                        TreeItem::new("Canvas")
+                            .expanded(true)
+                            .items([TreeItem::new("Background"), TreeItem::new("Sketch")]),
+                        TreeItem::new("Lighting").detail("2 lights"),
+                    ])
+                    .selected(1)
+            },
+            TreeView::theme,
+        );
+    }
+
+    #[test]
+    fn table_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                Table::new("Objects")
+                    .columns([TableColumn::new("Name"), TableColumn::new("Kind")])
+                    .rows([
+                        TableRow::new(["Canvas", "Layer"]),
+                        TableRow::new(["Lighting", "Group"]),
+                        TableRow::new(["Camera", "Object"]),
+                    ])
+                    .selected(1)
+            },
+            Table::theme,
+        );
+    }
+
+    #[test]
+    fn virtual_table_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                VirtualTable::new("Files")
+                    .columns([
+                        VirtualTableColumn::new("Name"),
+                        VirtualTableColumn::new("Size"),
+                    ])
+                    .row_count(40)
+                    .selected(1)
+            },
+            VirtualTable::theme,
+        );
+    }
+
+    #[test]
+    fn breadcrumb_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                Breadcrumb::new("Path")
+                    .items([
+                        BreadcrumbItem::new("Home"),
+                        BreadcrumbItem::new("Projects"),
+                        BreadcrumbItem::new("Sketches"),
+                    ])
+                    .current(1)
+            },
+            Breadcrumb::theme,
         );
     }
 }

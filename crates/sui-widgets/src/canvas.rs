@@ -19,7 +19,7 @@ use sui_scene::{ImageSampling, ImageSource, RegisteredImage, StrokeStyle};
 use sui_text::{FontFeature, TextAlign, TextMeasurement, TextStyle};
 
 use crate::frame::{physical_pixels, stroke_border};
-use crate::{DefaultTheme, text_align::paint_text};
+use crate::{DefaultTheme, WidgetTheme, text_align::paint_text};
 
 const AXIS_ALIGNED_EPSILON: f32 = 0.0001;
 const MIN_CANVAS_GRID_SCREEN_SPACING: f32 = 12.0;
@@ -424,8 +424,7 @@ impl CanvasSurface {
 }
 
 pub struct CanvasRuler {
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     axis: CanvasRulerAxis,
     name: String,
     document_size: Size,
@@ -439,8 +438,7 @@ pub struct CanvasRuler {
 impl CanvasRuler {
     pub fn new(axis: CanvasRulerAxis, name: impl Into<String>, document_size: Size) -> Self {
         Self {
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             axis,
             name: name.into(),
             document_size: Size::new(document_size.width.max(1.0), document_size.height.max(1.0)),
@@ -461,8 +459,7 @@ impl CanvasRuler {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -470,7 +467,7 @@ impl CanvasRuler {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -521,10 +518,7 @@ impl CanvasRuler {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     fn resolved_extent(&self, theme: &DefaultTheme) -> f32 {
@@ -535,7 +529,8 @@ impl CanvasRuler {
 }
 
 impl Widget for CanvasRuler {
-    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let extent = self.resolved_extent(&theme);
         let natural = match self.axis {
@@ -561,6 +556,7 @@ impl Widget for CanvasRuler {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let [background, border, tick, text] = self.appearance.resolve(&theme);
         let bounds = ctx.bounds();
@@ -685,8 +681,7 @@ struct CanvasPinch {
 }
 
 pub struct Canvas {
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     name: String,
     viewport: CanvasViewport,
     shapes: Vec<CanvasShape>,
@@ -708,8 +703,7 @@ impl Canvas {
     pub fn new(name: impl Into<String>) -> Self {
         let theme = DefaultTheme::default();
         Self {
-            theme,
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             name: name.into(),
             viewport: CanvasViewport::default(),
             shapes: Vec::new(),
@@ -729,8 +723,7 @@ impl Canvas {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -738,7 +731,7 @@ impl Canvas {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -983,10 +976,7 @@ impl Canvas {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 }
 
@@ -1148,6 +1138,7 @@ impl Widget for Canvas {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if let Some(content) = &mut self.content {
             content.measure(ctx, Constraints::tight(self.content_bounds.size));
         }
@@ -1195,6 +1186,7 @@ impl Widget for Canvas {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let [background, grid, axis_x, axis_y] = self.appearance.resolve(&theme);
         CanvasSurface::new(self.viewport)
@@ -2095,8 +2087,7 @@ impl Default for PixelCanvasState {
 }
 
 pub struct PixelCanvas {
-    theme: DefaultTheme,
-    theme_reader: Option<Box<dyn Fn() -> DefaultTheme>>,
+    theme: WidgetTheme,
     paper_color: Option<Color>,
     name: String,
     width: usize,
@@ -2123,8 +2114,7 @@ impl PixelCanvas {
         let width = width.max(1);
         let height = height.max(1);
         Self {
-            theme: DefaultTheme::default(),
-            theme_reader: None,
+            theme: WidgetTheme::default(),
             paper_color: None,
             name: name.into(),
             width,
@@ -2163,8 +2153,7 @@ impl PixelCanvas {
     }
 
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
-        self.theme = theme;
-        self.theme_reader = None;
+        self.theme.set(theme);
         self
     }
 
@@ -2172,7 +2161,7 @@ impl PixelCanvas {
     where
         F: Fn() -> DefaultTheme + 'static,
     {
-        self.theme_reader = Some(Box::new(theme));
+        self.theme.set_reader(theme);
         self
     }
 
@@ -2825,10 +2814,7 @@ impl PixelCanvas {
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
-        self.theme_reader
-            .as_ref()
-            .map(|theme| theme())
-            .unwrap_or(self.theme)
+        self.theme.get()
     }
 
     fn resolved_paper_color(&self, theme: &DefaultTheme) -> Color {
@@ -3087,6 +3073,7 @@ impl Widget for PixelCanvas {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.theme.follow(ctx);
         if self.apply_pending_history_commands() {
             ctx.request_paint();
             ctx.request_semantics();
@@ -3117,6 +3104,7 @@ impl Widget for PixelCanvas {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.theme.follow(ctx);
         let viewport_changed =
             self.apply_initial_fit(bounds) || self.apply_pending_viewport_commands(bounds);
         let state_changed = self.publish_viewport_state(bounds);
@@ -3127,6 +3115,7 @@ impl Widget for PixelCanvas {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
+        self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let [background, _, document_edge, shadow_near, shadow_far, grid] =
             self.appearance.resolve(&theme);
@@ -6040,5 +6029,136 @@ mod tests {
         assert_eq!(canvas.width(), 2);
         assert_eq!(canvas.height(), 2);
         assert_eq!(canvas.pixel_at(1, 1), Some(Color::rgba(1.0, 0.0, 0.0, 1.0)));
+    }
+}
+
+#[cfg(test)]
+mod theme_scope_tests {
+    use super::{Canvas, CanvasRuler, CanvasShape, CanvasViewport, PixelCanvas};
+    use crate::{
+        DefaultTheme, ThemeScope,
+        theme_scope_testing::{assert_follows_theme_scope, other_theme},
+    };
+    use sui_core::{Color, Event, Point, Rect, Size, WindowEvent, WindowId};
+    use sui_reactive::Signal;
+    use sui_runtime::{Application, Runtime, Widget, WindowBuilder};
+    use sui_scene::SceneCommand;
+
+    #[test]
+    fn canvas_ruler_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                CanvasRuler::horizontal("Ruler", Size::new(1200.0, 800.0))
+                    .viewport(CanvasViewport::default(), Size::new(640.0, 480.0))
+            },
+            CanvasRuler::theme,
+        );
+    }
+
+    #[test]
+    fn canvas_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(
+            || {
+                Canvas::new("Sketch").shapes([
+                    CanvasShape::rect(
+                        Rect::new(24.0, 24.0, 120.0, 80.0),
+                        Some(Color::rgba(0.2, 0.4, 0.8, 1.0)),
+                        None,
+                    ),
+                    CanvasShape::circle(Point::new(220.0, 120.0), 40.0, None, None),
+                ])
+            },
+            Canvas::theme,
+        );
+    }
+
+    fn pixels() -> PixelCanvas {
+        PixelCanvas::from_fn("Pixels", 16, 12, |x, y| {
+            if (x + y) % 3 == 0 {
+                Color::rgba(0.8, 0.3, 0.2, 1.0)
+            } else {
+                Color::TRANSPARENT
+            }
+        })
+    }
+
+    #[test]
+    #[ignore = "waits for assert_follows_theme_scope to compare widget images by content"]
+    fn pixel_canvas_takes_the_theme_of_its_scope() {
+        assert_follows_theme_scope(pixels, PixelCanvas::theme);
+    }
+
+    /// What the window paints, with the handles of widget images, which
+    /// differ from one window to the next, left out.
+    fn painted_without_image_handles(runtime: &mut Runtime, window_id: WindowId) -> Vec<String> {
+        let output = runtime.render(window_id).unwrap();
+        let mut commands = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            let line = match command {
+                SceneCommand::Layer(layer) => {
+                    let layer = &layer.descriptor;
+                    format!(
+                        "layer bounds {:?} content {:?} paint {:?} properties {:?}",
+                        layer.bounds, layer.content_bounds, layer.paint_bounds, layer.properties
+                    )
+                }
+                other => format!("{other:?}"),
+            };
+            let mut kept = String::with_capacity(line.len());
+            let mut rest = line.as_str();
+            while let Some(at) = rest.find("ImageHandle(") {
+                kept.push_str(&rest[..at + "ImageHandle(".len()]);
+                rest = rest[at + "ImageHandle(".len()..]
+                    .trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            kept.push_str(rest);
+            commands.push(kept);
+        });
+        commands
+    }
+
+    fn open(root: impl Widget + 'static) -> (Runtime, WindowId) {
+        let mut runtime = Application::new()
+            .window(WindowBuilder::new().title("Theme scope").root(root))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        runtime
+            .handle_event(
+                window_id,
+                Event::Window(WindowEvent::Resized(Size::new(640.0, 480.0))),
+            )
+            .unwrap();
+        (runtime, window_id)
+    }
+
+    fn paint(root: impl Widget + 'static) -> Vec<String> {
+        let (mut runtime, window_id) = open(root);
+        painted_without_image_handles(&mut runtime, window_id)
+    }
+
+    /// The check of `assert_follows_theme_scope`, with the pixel canvas's
+    /// image compared by what it paints rather than by its handle.
+    #[test]
+    fn pixel_canvas_paints_in_the_theme_of_its_scope() {
+        let default = DefaultTheme::default();
+        let plain = paint(ThemeScope::fixed(default, pixels()));
+        for other in [DefaultTheme::dark(), other_theme()] {
+            let expected = paint(ThemeScope::fixed(default, pixels().theme(other)));
+            assert_ne!(plain, expected);
+            assert_eq!(paint(ThemeScope::fixed(other, pixels())), expected);
+
+            let theme = Signal::new(default);
+            let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), pixels()));
+            assert_eq!(
+                painted_without_image_handles(&mut runtime, window_id),
+                plain
+            );
+            theme.set(other);
+            assert_eq!(
+                painted_without_image_handles(&mut runtime, window_id),
+                expected
+            );
+        }
     }
 }
