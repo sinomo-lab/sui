@@ -6,16 +6,17 @@ pub struct Label {
     single_line: bool,
     text_reader: Option<Box<dyn Fn() -> String>>,
     text_source: Option<Arc<dyn Observable<String>>>,
+    /// Text made from the label's theme.
+    themed_text: Option<Box<dyn Fn(&DefaultTheme) -> String>>,
     semantic_name: Option<String>,
-    /// The theme whose body style the label falls back on.
+    /// The theme whose body style the label falls back on, and which makes
+    /// the text, style and color set with a `_with_theme` setter.
     theme: WidgetTheme,
-    /// A complete style set on the label, which wins over the theme.
-    text_style: Option<TextStyle>,
-    style_reader: Option<Box<dyn Fn() -> TextStyle>>,
+    /// A complete style set on the label, which wins over the theme's.
+    text_style: Option<ThemedValue<TextStyle>>,
     font_size_override: Option<f32>,
     line_height_override: Option<f32>,
-    color_override: Option<Color>,
-    color_reader: Option<Box<dyn Fn() -> Color>>,
+    color: Option<ThemedValue<Color>>,
     layout: Option<PersistentTextLayout>,
     selection_scope: Option<SelectionScope>,
     clipboard_behavior: SelectionClipboardBehavior,
@@ -30,14 +31,13 @@ impl Label {
             single_line: false,
             text_reader: None,
             text_source: None,
+            themed_text: None,
             semantic_name: None,
             theme: WidgetTheme::default(),
             text_style: None,
-            style_reader: None,
             font_size_override: None,
             line_height_override: None,
-            color_override: None,
-            color_reader: None,
+            color: None,
             layout: None,
             selection_scope: None,
             clipboard_behavior: SelectionClipboardBehavior::AppManaged,
@@ -58,6 +58,27 @@ impl Label {
     {
         self.text_reader = Some(Box::new(reader));
         self.text_source = None;
+        self.themed_text = None;
+        self
+    }
+
+    /// Show the text `text` makes from the label's theme: the theme set on
+    /// the label, or else the one it inherits from a [`ThemeScope`] or its
+    /// window.
+    ///
+    /// `text` is a function of the theme. The label calls it when it is
+    /// measured, painted or described to assistive technology, and keeps
+    /// what it painted until the theme changes. For text that follows
+    /// other state, use [`Self::text_when`] or [`Self::text_from`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn text_with_theme<F>(mut self, text: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> String + 'static,
+    {
+        self.themed_text = Some(Box::new(text));
+        self.text_reader = None;
+        self.text_source = None;
         self
     }
 
@@ -71,6 +92,7 @@ impl Label {
     {
         self.text = source.get();
         self.text_reader = None;
+        self.themed_text = None;
         self.text_source = Some(Arc::new(source));
         self
     }
@@ -127,11 +149,11 @@ impl Label {
         self.text = text.into();
         self.text_reader = None;
         self.text_source = None;
+        self.themed_text = None;
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color_override = Some(color);
-        self.color_reader = None;
+        self.color = Some(ThemedValue::Fixed(color));
         self
     }
 
@@ -139,8 +161,29 @@ impl Label {
     where
         F: Fn() -> Color + 'static,
     {
-        self.color_override = None;
-        self.color_reader = Some(Box::new(color));
+        self.color = Some(ThemedValue::reader(color));
+        self
+    }
+
+    /// Draw the text in the color `color` makes from the label's theme: the
+    /// theme set on the label, or else the one it inherits from a
+    /// [`ThemeScope`] or its window.
+    ///
+    /// ```ignore
+    /// Label::new("Last saved a minute ago").color_with_theme(|theme| theme.palette.text_muted)
+    /// ```
+    ///
+    /// `color` is a function of the theme. The label calls it when it is
+    /// measured or painted, and keeps what it painted until the theme
+    /// changes. For a color that follows other state, use
+    /// [`Self::color_when`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn color_with_theme<F>(mut self, color: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        self.color = Some(ThemedValue::with_theme(color));
         self
     }
 
@@ -157,8 +200,7 @@ impl Label {
     /// Draw the label in `text_style`, in place of the theme's. A color, font
     /// size, or line height set on the label still layers over it.
     pub fn text_style(mut self, text_style: TextStyle) -> Self {
-        self.text_style = Some(text_style);
-        self.style_reader = None;
+        self.text_style = Some(ThemedValue::Fixed(text_style));
         self
     }
 
@@ -168,8 +210,34 @@ impl Label {
     where
         F: Fn() -> TextStyle + 'static,
     {
-        self.text_style = None;
-        self.style_reader = Some(Box::new(text_style));
+        self.text_style = Some(ThemedValue::reader(text_style));
+        self
+    }
+
+    /// Draw the label in the style `text_style` makes from the label's
+    /// theme, in place of the theme's body style: the theme set on the
+    /// label, or else the one it inherits from a [`ThemeScope`] or its
+    /// window. A color, font size, or line height set on the label still
+    /// layers over it.
+    ///
+    /// ```ignore
+    /// Label::new("Save").text_style_with_theme(DefaultTheme::button_text_style)
+    ///
+    /// Label::new("Updated a minute ago")
+    ///     .text_style_with_theme(|theme| theme.mono_text_style(theme.palette.text_muted))
+    /// ```
+    ///
+    /// `text_style` is a function of the theme. The label calls it when it
+    /// is measured or painted, and keeps what it painted until the theme
+    /// changes. For a style that follows other state, use
+    /// [`Self::text_style_when`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn text_style_with_theme<F>(mut self, text_style: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> TextStyle + 'static,
+    {
+        self.text_style = Some(ThemedValue::with_theme(text_style));
         self
     }
 
@@ -178,6 +246,11 @@ impl Label {
             .as_ref()
             .map(|source| source.get())
             .or_else(|| self.text_reader.as_ref().map(|reader| reader()))
+            .or_else(|| {
+                self.themed_text
+                    .as_ref()
+                    .map(|text| text(&self.theme.get()))
+            })
             .unwrap_or_else(|| self.text.clone())
     }
 
@@ -189,12 +262,9 @@ impl Label {
     }
 
     pub(super) fn resolved_style(&self) -> TextStyle {
-        let mut style = if let Some(reader) = &self.style_reader {
-            reader()
-        } else if let Some(style) = &self.text_style {
-            style.clone()
-        } else {
-            self.theme.get().body_text_style()
+        let mut style = match &self.text_style {
+            Some(style) => style.get(&self.theme),
+            None => self.theme.get().body_text_style(),
         };
         if let Some(font_size) = self.font_size_override {
             style.font_size = font_size;
@@ -202,11 +272,8 @@ impl Label {
         if let Some(line_height) = self.line_height_override {
             style.line_height = line_height;
         }
-        if let Some(color) = self.color_override {
-            style.color = color;
-        }
-        if let Some(color_reader) = &self.color_reader {
-            style.color = color_reader();
+        if let Some(color) = &self.color {
+            style.color = color.get(&self.theme);
         }
         style
     }
@@ -298,10 +365,13 @@ impl Label {
 
 impl Widget for Label {
     fn supports_output_reuse(&self) -> bool {
+        // What a reader returns can change with nothing telling the runtime.
+        // A style, a color or text made from the theme changes with the
+        // theme alone, which the label follows.
         self.text_reader.is_none()
             && !self.theme.has_reader()
-            && self.style_reader.is_none()
-            && self.color_reader.is_none()
+            && !self.text_style.as_ref().is_some_and(ThemedValue::is_reader)
+            && !self.color.as_ref().is_some_and(ThemedValue::is_reader)
             && self.selection_scope.is_none()
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {

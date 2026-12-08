@@ -110,7 +110,7 @@ pub(super) const STORIES: [Story; 12] = [
     Story {
         id: "theme-scope",
         title: "Theme scope",
-        api: "ThemeScope, Window::provide, ThemeContext::theme, WidgetTheme",
+        api: "ThemeScope, Window::provide, Label::text_style_with_theme, Background::from_theme, ThemeContext::theme, WidgetTheme",
         summary: "A theme given to everything under a scope, with none set on each widget.",
         keywords: "theme scope inherit dark light compact sidebar live switch",
         category: Category::Layout,
@@ -120,6 +120,27 @@ pub(super) const STORIES: [Story; 12] = [
 
 fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
     let theme = ctx.theme;
+    // A status line whose fill, icon color and text style are not a widget's
+    // defaults: each is made from the theme of the scope the line is under.
+    let status =
+        || {
+            Background::from_theme(
+                |theme| theme.palette.control,
+                Padding::all(
+                    8.0,
+                    Flex::horizontal()
+                        .gap(6.0)
+                        .align_items(Alignment::Center)
+                        .with_child(
+                            Icon::new(IconGlyph::History)
+                                .color_with_theme(|theme| theme.palette.text_muted),
+                        )
+                        .with_child(Label::new("Synced a minute ago").text_style_with_theme(
+                            |theme| theme.mono_text_style(theme.palette.text_muted),
+                        )),
+                ),
+            )
+        };
     // A small form whose widgets have no theme set on them: they take the
     // theme of the scope the form is put under.
     let form = |name: &'static str| {
@@ -137,7 +158,8 @@ fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
                         .gap(8.0)
                         .with_child(Button::primary("Save"))
                         .with_child(Button::new("Cancel")),
-                ),
+                )
+                .with_child(status()),
         )
         .padding(Insets::all(12.0))
     };

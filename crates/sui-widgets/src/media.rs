@@ -16,7 +16,7 @@ use crate::frame::{
 };
 use crate::{
     ControlMetrics, DefaultTheme, Progress, SemanticTone, ThemeDensity, ThemeTextToken,
-    WidgetTheme, text_align::paint_text_line,
+    ThemedValue, WidgetTheme, text_align::paint_text_line,
 };
 
 const SIGNAL_METER_PATTERN: [f32; 12] = [
@@ -41,8 +41,7 @@ pub struct Image {
     aspect_ratio: Option<f32>,
     source_rect: Option<Rect>,
     tint: Option<Color>,
-    background: Option<Color>,
-    background_reader: Option<Box<dyn Fn() -> Color>>,
+    background: Option<ThemedValue<Color>>,
     show_border: bool,
     corner_radius: Option<f32>,
     resolved_source_size: Size,
@@ -61,7 +60,6 @@ impl Image {
             source_rect: None,
             tint: None,
             background: None,
-            background_reader: None,
             show_border: true,
             corner_radius: None,
             resolved_source_size: Size::new(96.0, 96.0),
@@ -125,8 +123,7 @@ impl Image {
     }
 
     pub fn background(mut self, background: Color) -> Self {
-        self.background = Some(background);
-        self.background_reader = None;
+        self.background = Some(ThemedValue::Fixed(background));
         self
     }
 
@@ -134,7 +131,28 @@ impl Image {
     where
         F: Fn() -> Color + 'static,
     {
-        self.background_reader = Some(Box::new(background));
+        self.background = Some(ThemedValue::reader(background));
+        self
+    }
+
+    /// Fill behind the image with the color `background` makes from the
+    /// image's theme: the theme set on the image, or else the one it
+    /// inherits from a [`ThemeScope`] or its window.
+    ///
+    /// ```ignore
+    /// Image::new(avatar).background_with_theme(|theme| theme.palette.control)
+    /// ```
+    ///
+    /// `background` is a function of the theme, which the image calls when
+    /// it paints. For a color that follows other state, use
+    /// [`Self::background_when`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn background_with_theme<F>(mut self, background: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        self.background = Some(ThemedValue::with_theme(background));
         self
     }
 
@@ -173,10 +191,9 @@ impl Image {
     }
 
     fn resolved_background(&self) -> Option<Color> {
-        self.background_reader
+        self.background
             .as_ref()
-            .map(|background| background())
-            .or(self.background)
+            .map(|background| background.get(&self.theme))
     }
 
     fn resolved_corner_radius(&self, theme: &DefaultTheme) -> f32 {

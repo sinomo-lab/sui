@@ -113,8 +113,8 @@ pub use hdr_theme::{
     WidgetLuminanceRole, WidgetMaterialRole, resolve_effect_role, resolve_luminance_role,
     resolve_material_role, resolve_semantic_color, resolve_widget_hdr_style,
 };
-pub(crate) use inherit::Themed;
 pub use inherit::{Provide, ThemeContext, ThemeScope, WidgetTheme};
+pub(crate) use inherit::{Themed, ThemedValue};
 pub use layout_policy::{
     AspectRatio, AspectRatioFit, Grid, GridCell, LayoutTransition, SafeArea, SafeAreaEdges,
 };

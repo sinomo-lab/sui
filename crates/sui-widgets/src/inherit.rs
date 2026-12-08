@@ -404,6 +404,46 @@ impl WidgetTheme {
     }
 }
 
+/// A value set on a widget in one of the ways its setters offer: as it is
+/// (`color`), read each time it is needed (`color_when`), or made from the
+/// widget's theme (`color_with_theme`).
+pub(crate) enum ThemedValue<T> {
+    Fixed(T),
+    Reader(Box<dyn Fn() -> T>),
+    WithTheme(Box<dyn Fn(&DefaultTheme) -> T>),
+}
+
+impl<T: Clone> ThemedValue<T> {
+    pub(crate) fn reader(reader: impl Fn() -> T + 'static) -> Self {
+        Self::Reader(Box::new(reader))
+    }
+
+    pub(crate) fn with_theme(make: impl Fn(&DefaultTheme) -> T + 'static) -> Self {
+        Self::WithTheme(Box::new(make))
+    }
+
+    /// Whether a reader supplies the value. What such a widget paints can
+    /// change with nothing telling the runtime, so its output is not reused.
+    pub(crate) fn is_reader(&self) -> bool {
+        matches!(self, Self::Reader(_))
+    }
+
+    /// Whether the value is made from the widget's theme. A widget with
+    /// such a value follows the theme wherever it needs the value.
+    pub(crate) fn uses_theme(&self) -> bool {
+        matches!(self, Self::WithTheme(_))
+    }
+
+    /// The value as it is now, made from `theme` where the theme makes it.
+    pub(crate) fn get(&self, theme: &WidgetTheme) -> T {
+        match self {
+            Self::Fixed(value) => value.clone(),
+            Self::Reader(reader) => reader(),
+            Self::WithTheme(make) => make(&theme.get()),
+        }
+    }
+}
+
 /// A stock widget that a widget which builds it can hand its theme on to.
 pub(crate) trait Themed: Sized {
     fn with_theme(self, theme: DefaultTheme) -> Self;
@@ -765,6 +805,440 @@ mod tests {
         assert_eq!(
             seen.borrow().backgrounds,
             [DefaultTheme::dark().palette.surface]
+        );
+    }
+
+    /// The style and the color of the first text `root` paints.
+    fn painted_text_style(root: impl Widget + 'static) -> sui_text::TextStyle {
+        painted_text_style_in(WindowBuilder::new().root(root))
+    }
+
+    /// The style and the color of the first text `window` paints.
+    fn painted_text_style_in(window: WindowBuilder) -> sui_text::TextStyle {
+        let (mut runtime, window_id) = open(window);
+        let output = runtime.render(window_id).unwrap();
+        let registry = output.frame.text_layout_registry.as_ref();
+        let mut style = None;
+        output.frame.scene.visit_commands(&mut |command| {
+            if style.is_none()
+                && let sui_scene::SceneCommand::DrawShapedText(text) = command
+                && let Some(layout) = text.resolve(registry)
+            {
+                let mut painted = layout.style().clone();
+                if let Some(color) = text.color_override {
+                    painted.color = color;
+                }
+                style = Some(painted);
+            }
+        });
+        style.expect("the widget paints text")
+    }
+
+    /// The solid colors `root` fills with, in the order it paints them.
+    fn painted_fills(root: impl Widget + 'static) -> Vec<Color> {
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(root));
+        let output = runtime.render(window_id).unwrap();
+        let mut fills = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let sui_scene::SceneCommand::FillRect {
+                brush: sui_scene::Brush::Solid(color),
+                ..
+            }
+            | sui_scene::SceneCommand::FillPath {
+                brush: sui_scene::Brush::Solid(color),
+                ..
+            } = command
+            {
+                fills.push(*color);
+            }
+        });
+        fills
+    }
+
+    /// Every command `root` paints.
+    fn painted_commands(root: impl Widget + 'static) -> Vec<String> {
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(root));
+        let output = runtime.render(window_id).unwrap();
+        let mut commands = Vec::new();
+        output
+            .frame
+            .scene
+            .visit_commands(&mut |command| commands.push(format!("{command:?}")));
+        commands
+    }
+
+    fn block() -> crate::SizedBox {
+        crate::SizedBox::new().size(Size::new(40.0, 20.0))
+    }
+
+    #[test]
+    fn styles_fills_and_colors_made_from_the_theme_follow_the_scope() {
+        use crate::{
+            Background, Icon, IconGlyph, Image, Label,
+            theme_scope_testing::assert_follows_theme_scope,
+        };
+
+        assert_follows_theme_scope(
+            || {
+                Label::new("Several words of text")
+                    .text_style_with_theme(|theme| theme.mono_text_style(theme.palette.text_muted))
+            },
+            Label::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Label::new("One line")
+                    .single_line(true)
+                    .text_style_with_theme(DefaultTheme::button_text_style)
+            },
+            Label::theme,
+        );
+        assert_follows_theme_scope(
+            || Label::new("Muted").color_with_theme(|theme| theme.palette.text_muted),
+            Label::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Label::new("")
+                    .text_with_theme(|theme| format!("Rows are {} high", theme.metrics.min_height))
+            },
+            Label::theme,
+        );
+        assert_follows_theme_scope(
+            || Icon::new(IconGlyph::Search).color_with_theme(|theme| theme.palette.text_muted),
+            Icon::theme,
+        );
+        assert_follows_theme_scope(
+            || Background::from_theme(|theme| theme.palette.surface, block()),
+            Background::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Background::new(Color::TRANSPARENT, block())
+                    .brush_with_theme(|theme| theme.palette.control)
+            },
+            Background::theme,
+        );
+        assert_follows_theme_scope(
+            || {
+                Image::new(sui_core::ImageHandle::new(1))
+                    .size(Size::new(40.0, 20.0))
+                    .show_border(false)
+                    .background_with_theme(|theme| theme.palette.control)
+            },
+            Image::theme,
+        );
+    }
+
+    #[test]
+    fn value_made_from_the_theme_is_made_from_the_theme_the_widget_resolves() {
+        use crate::{Background, Icon, IconGlyph, Image, Label, theme_scope_testing::other_theme};
+
+        let default = DefaultTheme::default();
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let other = other_theme();
+        assert_ne!(light.palette.text_muted, dark.palette.text_muted);
+        assert_ne!(default.palette.surface, dark.palette.surface);
+
+        // A label's color: no theme anywhere, the window's, the scope's, the
+        // label's own, and its own reader, each winning over the one before.
+        let muted = || Label::new("Text").color_with_theme(|theme| theme.palette.text_muted);
+        assert_eq!(
+            painted_text_style(muted()).color,
+            default.palette.text_muted
+        );
+        assert_eq!(
+            painted_text_style_in(WindowBuilder::new().provide(light).root(muted())).color,
+            light.palette.text_muted
+        );
+        assert_eq!(
+            painted_text_style_in(
+                WindowBuilder::new()
+                    .provide(light)
+                    .root(ThemeScope::fixed(dark, muted()))
+            )
+            .color,
+            dark.palette.text_muted
+        );
+        assert_eq!(
+            painted_text_style(ThemeScope::fixed(dark, muted().theme(light))).color,
+            light.palette.text_muted
+        );
+        assert_eq!(
+            painted_text_style(ThemeScope::fixed(
+                dark,
+                muted().theme(light).theme_when(move || other)
+            ))
+            .color,
+            other.palette.text_muted
+        );
+
+        // A label's whole style, with what is set on the label over it.
+        let style = painted_text_style(ThemeScope::fixed(
+            other,
+            Label::new("Text")
+                .text_style_with_theme(|theme| theme.mono_text_style(theme.palette.text_muted))
+                .font_size(31.0),
+        ));
+        let expected = other.mono_text_style(other.palette.text_muted);
+        assert_eq!(style.font_families, expected.font_families);
+        assert_eq!(style.color, other.palette.text_muted);
+        assert_eq!(style.font_size, 31.0);
+
+        // A label's text, which is also its name for assistive technology.
+        let height = |theme: DefaultTheme| format!("{}", theme.metrics.min_height);
+        assert_ne!(height(other), height(default));
+        let theme = Signal::new(default);
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(ThemeScope::new(
+            theme.clone(),
+            Label::new("").text_with_theme(|theme| format!("{}", theme.metrics.min_height)),
+        )));
+        let output = runtime.render(window_id).unwrap();
+        assert_eq!(
+            output.semantics[0].name.as_deref(),
+            Some(height(default).as_str())
+        );
+        theme.set(other);
+        let output = runtime.render(window_id).unwrap();
+        assert_eq!(
+            output.semantics[0].name.as_deref(),
+            Some(height(other).as_str())
+        );
+
+        // An icon's color is the color of what it draws.
+        let icon = Icon::new(IconGlyph::Search).color_with_theme(|theme| theme.palette.text_muted);
+        assert_eq!(
+            painted_commands(ThemeScope::fixed(dark, icon)),
+            painted_commands(ThemeScope::fixed(
+                dark,
+                Icon::new(IconGlyph::Search).color(dark.palette.text_muted)
+            )),
+        );
+        assert_ne!(
+            painted_commands(Icon::new(IconGlyph::Search).color(dark.palette.text_muted)),
+            painted_commands(Icon::new(IconGlyph::Search).color(default.palette.text_muted)),
+        );
+
+        // A background's fill and an image's.
+        assert_eq!(
+            painted_fills(ThemeScope::fixed(
+                dark,
+                Background::from_theme(|theme| theme.palette.surface, block())
+            )),
+            [dark.palette.surface]
+        );
+        assert_eq!(
+            painted_fills(ThemeScope::fixed(
+                dark,
+                Background::from_theme(|theme| theme.palette.surface, block()).theme(light)
+            )),
+            [light.palette.surface]
+        );
+        assert_eq!(
+            painted_fills(ThemeScope::fixed(
+                dark,
+                Image::new(sui_core::ImageHandle::new(1))
+                    .size(Size::new(40.0, 20.0))
+                    .show_border(false)
+                    .corner_radius(0.0)
+                    .background_with_theme(|theme| theme.palette.control)
+            ))
+            .first(),
+            Some(&dark.palette.control)
+        );
+    }
+
+    #[test]
+    fn value_set_last_on_a_widget_wins() {
+        use crate::{Background, Label};
+
+        let dark = DefaultTheme::dark();
+        let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
+        let muted = |theme: &DefaultTheme| theme.palette.text_muted;
+        let color = |label: Label| painted_text_style(ThemeScope::fixed(dark, label)).color;
+
+        assert_eq!(
+            color(Label::new("Text").color(red).color_with_theme(muted)),
+            dark.palette.text_muted
+        );
+        assert_eq!(
+            color(
+                Label::new("Text")
+                    .color_when(move || red)
+                    .color_with_theme(muted)
+            ),
+            dark.palette.text_muted
+        );
+        assert_eq!(
+            color(Label::new("Text").color_with_theme(muted).color(red)),
+            red
+        );
+        assert_eq!(
+            color(
+                Label::new("Text")
+                    .color_with_theme(muted)
+                    .color_when(move || red)
+            ),
+            red
+        );
+
+        let fixed = DefaultTheme::light().mono_text_style(red);
+        let themed = |theme: &DefaultTheme| theme.text_style(theme.palette.text_muted);
+        let read = fixed.clone();
+        assert_eq!(
+            color(
+                Label::new("Text")
+                    .text_style(fixed.clone())
+                    .text_style_when(move || read.clone())
+                    .text_style_with_theme(themed)
+            ),
+            dark.palette.text_muted
+        );
+        assert_eq!(
+            color(
+                Label::new("Text")
+                    .text_style_with_theme(themed)
+                    .text_style(fixed)
+            ),
+            red
+        );
+
+        let label = Label::new("Fixed").text_with_theme(|_| "From the theme".to_string());
+        assert_eq!(painted_text_style(label).color, {
+            DefaultTheme::default().body_text_style().color
+        });
+        let mut label = Label::new("Fixed").text_with_theme(|_| "From the theme".to_string());
+        label.set_text("Set later");
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(label));
+        let output = runtime.render(window_id).unwrap();
+        assert_eq!(output.semantics[0].name.as_deref(), Some("Set later"));
+        let label = Label::new("Fixed")
+            .text_when(|| "Read".to_string())
+            .text_with_theme(|_| "From the theme".to_string());
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(label));
+        let output = runtime.render(window_id).unwrap();
+        assert_eq!(output.semantics[0].name.as_deref(), Some("From the theme"));
+
+        assert_eq!(
+            painted_fills(ThemeScope::fixed(
+                dark,
+                Background::from_theme(|theme| theme.palette.surface, block())
+                    .brush_when(move || red)
+            )),
+            [red]
+        );
+        assert_eq!(
+            painted_fills(ThemeScope::fixed(
+                dark,
+                Background::new(red, block())
+                    .brush_when(move || red)
+                    .brush_with_theme(|theme| theme.palette.surface)
+            )),
+            [dark.palette.surface]
+        );
+    }
+
+    #[test]
+    fn value_made_from_the_theme_is_made_again_only_when_the_theme_changes() {
+        use crate::{Background, Label};
+
+        // Counts the calls of the closures that make a label's style and a
+        // background's fill, next to a swatch that follows a value of its
+        // own. The runtime paints a window whole when half its widgets
+        // change, so the window holds enough widgets for one to be a few.
+        let window = |theme: &Signal<DefaultTheme>, density: &Signal<Density>| {
+            let styles = Rc::new(Cell::new(0_usize));
+            let fills = Rc::new(Cell::new(0_usize));
+            let (swatch, seen) = Swatch::new();
+            let style_calls = Rc::clone(&styles);
+            let fill_calls = Rc::clone(&fills);
+            let mut stack = Stack::vertical()
+                .with_child(Background::from_theme(
+                    move |theme| {
+                        fill_calls.set(fill_calls.get() + 1);
+                        theme.palette.surface
+                    },
+                    Label::new("Caption").text_style_with_theme(move |theme| {
+                        style_calls.set(style_calls.get() + 1);
+                        theme.text_style(theme.palette.text_muted)
+                    }),
+                ))
+                .with_child(Provide::from_source(density.clone(), swatch));
+            for _ in 0..16 {
+                stack = stack.with_child(block());
+            }
+            let (runtime, window_id) =
+                open(WindowBuilder::new().root(ThemeScope::new(theme.clone(), stack)));
+            (runtime, window_id, styles, fills, seen)
+        };
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let theme = Signal::new(light);
+        let density = Signal::new(Density(1.0));
+        let (mut runtime, window_id, styles, fills, seen) = window(&theme, &density);
+        assert!(styles.get() > 0);
+        assert_eq!(fills.get(), 1);
+        assert_eq!(seen.borrow().densities.len(), 1);
+
+        // Another widget paints again: the label and the background keep
+        // what they painted, and neither closure is called.
+        let (styles_before, fills_before) = (styles.get(), fills.get());
+        density.set(Density(2.0));
+        runtime.render(window_id).unwrap();
+        assert_eq!(seen.borrow().densities.last(), Some(&Some(Density(2.0))));
+        assert_eq!(styles.get(), styles_before);
+        assert_eq!(fills.get(), fills_before);
+
+        // The theme changes: both are made again from the new theme.
+        theme.set(dark);
+        let output = runtime.render(window_id).unwrap();
+        assert!(styles.get() > styles_before);
+        assert_eq!(fills.get(), fills_before + 1);
+        let mut fills_painted = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let sui_scene::SceneCommand::FillRect {
+                brush: sui_scene::Brush::Solid(color),
+                ..
+            } = command
+            {
+                fills_painted.push(*color);
+            }
+        });
+        assert!(fills_painted.contains(&dark.palette.surface));
+
+        // A reader is read on every paint, so its widget keeps nothing.
+        assert!(
+            Label::new("Caption")
+                .text_style_with_theme(DefaultTheme::body_text_style)
+                .color_with_theme(|theme| theme.palette.text_muted)
+                .text_with_theme(|_| String::new())
+                .supports_output_reuse()
+        );
+        assert!(
+            !Label::new("Caption")
+                .text_style_when(move || light.body_text_style())
+                .supports_output_reuse()
+        );
+        assert!(
+            !Label::new("Caption")
+                .text_style_with_theme(DefaultTheme::body_text_style)
+                .theme_when(move || light)
+                .supports_output_reuse()
+        );
+        assert!(
+            Background::from_theme(|theme| theme.palette.surface, block()).supports_output_reuse()
+        );
+        assert!(
+            !Background::from_theme(|theme| theme.palette.surface, block())
+                .theme_when(move || light)
+                .supports_output_reuse()
+        );
+        assert!(
+            !Background::new(Color::TRANSPARENT, block())
+                .brush_when(move || light.palette.surface)
+                .supports_output_reuse()
         );
     }
 }

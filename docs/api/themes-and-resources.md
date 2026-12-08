@@ -253,6 +253,62 @@ widgets under the scope follow. See the
 [Python](../../crates/sui-python/README.md) and
 [JavaScript](../../crates/sui-js/README.md) binding guides.
 
+## Styles and Colors From the Theme
+
+A caption, a panel fill, and a muted icon take values that come from the
+theme without being a widget's defaults. The `_with_theme` setters take a
+function of the theme for them:
+
+| Setter | What the function makes |
+| --- | --- |
+| `Label::text_style_with_theme` | The label's text style. |
+| `Label::color_with_theme` | The color of its text. |
+| `Label::text_with_theme` | Its text. |
+| `Icon::color_with_theme` | The icon's color. |
+| `Background::from_theme`, `Background::brush_with_theme` | The fill. |
+| `Image::background_with_theme` | The color behind the image. |
+
+```rust
+use sui::prelude::*;
+
+fn sync_status() -> impl Widget {
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
+        Padding::all(
+            12.0,
+            Flex::horizontal()
+                .gap(8.0)
+                .with_child(
+                    Icon::new(IconGlyph::History)
+                        .color_with_theme(|theme| theme.palette.text_muted),
+                )
+                .with_child(Label::new("Synced a minute ago").text_style_with_theme(
+                    |theme| theme.mono_text_style(theme.palette.text_muted),
+                )),
+        ),
+    )
+}
+```
+
+The function receives the theme the widget resolves, in the order above. The
+panel follows the scope it is put under, and a theme set on one of its
+widgets still wins for that widget. `Background` has `theme` and `theme_when`
+setters for this. A method of `DefaultTheme` can be passed by name:
+`Label::new("Save").text_style_with_theme(DefaultTheme::button_text_style)`.
+
+The value depends on the theme alone. `Label` and `Background` keep what they
+painted until their theme changes, so a function that also reads other state
+shows a stale value until something else invalidates the widget. For a value
+that follows other state, use the `_when` setter of the same name, such as
+`text_style_when`, `color_when`, or `brush_when`. Its closure is read each
+time the widget paints, and gets no theme.
+
+Of `color`, `color_when`, and `color_with_theme` on one widget, the one set
+last wins, and likewise for the other setters.
+
+`TextSurface::text_style_when`, `RichDocumentView::style`, and
+`Surface::shadow` take a function of the theme as well.
+
 ## Live Theme Switching
 
 Give the scope a `Signal<DefaultTheme>` to change the theme while the
@@ -290,10 +346,11 @@ fn theme_switcher() -> impl Widget {
 ```
 
 Setting the signal measures and paints again the widgets under the scope that
-read the theme, and no others. The retained tree stays in place: focus, text
-being edited, scroll positions, and open popups survive the change, and no
-invalidation request is needed. `Window::provide_from(theme)` and
-`WindowBuilder::provide_from(theme)` do the same for a whole window.
+read the theme, and no others. A widget whose style, fill, or color is set
+with a `_with_theme` setter is one of them. The retained tree stays in place:
+focus, text being edited, scroll positions, and open popups survive the
+change, and no invalidation request is needed. `Window::provide_from(theme)`
+and `WindowBuilder::provide_from(theme)` do the same for a whole window.
 
 `theme_when` reads a widget's theme from a closure each time the widget lays
 out or paints. Use it for a theme that only one widget follows, or one

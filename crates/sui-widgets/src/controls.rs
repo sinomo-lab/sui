@@ -5,8 +5,8 @@ use crate::draw::{inset_rect, measure_text, mix_color, rect_center};
 use crate::frame::draw_control_frame;
 use crate::{
     AnimationSpec, ControlMetrics, ControlPalette, DefaultTheme, GlowTone, HdrThemeMode,
-    Interpolate, Progress, ResolvedEffectStyle, ResolvedHdrStyle, SemanticTone, WidgetColorRole,
-    WidgetLuminanceRole, WidgetMaterialRole, WidgetTheme,
+    Interpolate, Progress, ResolvedEffectStyle, ResolvedHdrStyle, SemanticTone, ThemedValue,
+    WidgetColorRole, WidgetLuminanceRole, WidgetMaterialRole, WidgetTheme,
     editable_text::{
         CaretBlink, EditableTextController, EditableTextLineMode, TextChangeCallbacks,
         keyboard_text, single_line_text,
@@ -397,8 +397,7 @@ pub struct Icon {
     theme: WidgetTheme,
     glyph: IconGlyph,
     size: Option<f32>,
-    color: Option<Color>,
-    color_reader: Option<Box<dyn Fn() -> Color>>,
+    color: Option<ThemedValue<Color>>,
     label: Option<String>,
 }
 
@@ -409,7 +408,6 @@ impl Icon {
             glyph,
             size: None,
             color: None,
-            color_reader: None,
             label: None,
         }
     }
@@ -434,8 +432,7 @@ impl Icon {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self.color_reader = None;
+        self.color = Some(ThemedValue::Fixed(color));
         self
     }
 
@@ -443,7 +440,28 @@ impl Icon {
     where
         F: Fn() -> Color + 'static,
     {
-        self.color_reader = Some(Box::new(color));
+        self.color = Some(ThemedValue::reader(color));
+        self
+    }
+
+    /// Draw the icon in the color `color` makes from the icon's theme, in
+    /// place of the theme's text color: the theme set on the icon, or else
+    /// the one it inherits from a [`ThemeScope`] or its window.
+    ///
+    /// ```ignore
+    /// Icon::new(IconGlyph::Search).color_with_theme(|theme| theme.palette.text_muted)
+    /// ```
+    ///
+    /// `color` is a function of the theme, which the icon calls when it
+    /// paints. For a color that follows other state, use
+    /// [`Self::color_when`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn color_with_theme<F>(mut self, color: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        self.color = Some(ThemedValue::with_theme(color));
         self
     }
 
@@ -455,10 +473,9 @@ impl Icon {
     }
 
     fn resolved_color(&self) -> Color {
-        self.color_reader
+        self.color
             .as_ref()
-            .map(|reader| reader())
-            .or(self.color)
+            .map(|color| color.get(&self.theme))
             .unwrap_or_else(|| self.theme.get().palette.text)
     }
 

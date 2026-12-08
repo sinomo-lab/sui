@@ -21,7 +21,7 @@ use sui_runtime::{
 use sui_scene::{Brush, LayerCompositionMode};
 
 use crate::frame::{physical_pixels, snap_to_pixels, stroke_border};
-use crate::{DefaultTheme, Themed, WidgetTheme};
+use crate::{DefaultTheme, Themed, ThemedValue, WidgetTheme};
 
 pub struct Padding {
     insets: Insets,
@@ -330,9 +330,12 @@ impl Widget for Align {
     }
 }
 
+/// Fills its bounds with a brush behind its child.
 pub struct Background {
-    brush: Brush,
-    brush_reader: Option<Box<dyn Fn() -> Brush>>,
+    /// The theme a brush set with [`Background::brush_with_theme`] is made
+    /// from.
+    theme: WidgetTheme,
+    brush: ThemedValue<Brush>,
     child: SingleChild,
 }
 
@@ -342,10 +345,45 @@ impl Background {
         W: Widget + 'static,
     {
         Self {
-            brush: brush.into(),
-            brush_reader: None,
+            theme: WidgetTheme::default(),
+            brush: ThemedValue::Fixed(brush.into()),
             child: SingleChild::new(child),
         }
+    }
+
+    /// A background filled with the brush `brush` makes from its theme, as
+    /// [`Self::brush_with_theme`] sets it.
+    ///
+    /// ```ignore
+    /// Background::from_theme(|theme| theme.palette.surface, content)
+    /// ```
+    pub fn from_theme<F, B, W>(brush: F, child: W) -> Self
+    where
+        F: Fn(&DefaultTheme) -> B + 'static,
+        B: Into<Brush>,
+        W: Widget + 'static,
+    {
+        Self {
+            theme: WidgetTheme::default(),
+            brush: ThemedValue::with_theme(move |theme| brush(theme).into()),
+            child: SingleChild::new(child),
+        }
+    }
+
+    /// Make a brush set with [`Self::brush_with_theme`] from `theme`, in
+    /// place of the theme the background inherits.
+    pub fn theme(mut self, theme: DefaultTheme) -> Self {
+        self.theme.set(theme);
+        self
+    }
+
+    /// [`Self::theme`], reading the theme each time the background paints.
+    pub fn theme_when<F>(mut self, theme: F) -> Self
+    where
+        F: Fn() -> DefaultTheme + 'static,
+    {
+        self.theme.set_reader(theme);
+        self
     }
 
     pub fn brush_when<F, B>(mut self, brush: F) -> Self
@@ -353,7 +391,25 @@ impl Background {
         F: Fn() -> B + 'static,
         B: Into<Brush>,
     {
-        self.brush_reader = Some(Box::new(move || brush().into()));
+        self.brush = ThemedValue::reader(move || brush().into());
+        self
+    }
+
+    /// Fill with the brush `brush` makes from the background's theme: the
+    /// theme set on the background, or else the one it inherits from a
+    /// [`ThemeScope`] or its window.
+    ///
+    /// `brush` is a function of the theme. The background calls it when it
+    /// paints, and keeps what it painted until the theme changes. For a
+    /// brush that follows other state, use [`Self::brush_when`].
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn brush_with_theme<F, B>(mut self, brush: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> B + 'static,
+        B: Into<Brush>,
+    {
+        self.brush = ThemedValue::with_theme(move |theme| brush(theme).into());
         self
     }
 
@@ -368,7 +424,10 @@ impl Background {
 
 impl Widget for Background {
     fn supports_output_reuse(&self) -> bool {
-        self.brush_reader.is_none()
+        // What a reader returns can change with nothing telling the runtime.
+        // A brush made from the theme changes with the theme alone, which
+        // the background follows unless a reader supplies that too.
+        !self.brush.is_reader() && !(self.brush.uses_theme() && self.theme.has_reader())
     }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         self.child.measure_axis(ctx, constraints, axis)
@@ -391,12 +450,12 @@ impl Widget for Background {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let brush = self
-            .brush_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or_else(|| self.brush.clone());
-        ctx.fill_bounds(brush);
+        if self.brush.uses_theme() {
+            // Only a brush made from the theme has the background painted
+            // again when the theme changes.
+            self.theme.follow(ctx);
+        }
+        ctx.fill_bounds(self.brush.get(&self.theme));
         self.child.paint(ctx);
     }
 
