@@ -155,6 +155,9 @@ Baseline alignment adds to the layout types:
   context (`ThemeContext`). `WidgetTheme` gives it what the built-in widgets
   have: a theme or a reader set on the widget, and the inherited theme
   otherwise.
+- `Window::provide` and `Window::provide_from` give a value, such as a
+  theme, to every widget of a window built with the facade, as the
+  `WindowBuilder` methods do.
 - Python `theme_scope(child, theme)` and JavaScript `themeScope(child,
   theme)` give a `Theme` to a widget and everything under it, in place of the
   app's theme. Scopes nest and the nearest one wins. The widgets follow the

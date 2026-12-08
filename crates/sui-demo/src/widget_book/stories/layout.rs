@@ -110,7 +110,7 @@ pub(super) const STORIES: [Story; 12] = [
     Story {
         id: "theme-scope",
         title: "Theme scope",
-        api: "ThemeScope, WindowBuilder::provide, ThemeContext::theme, WidgetTheme",
+        api: "ThemeScope, Window::provide, ThemeContext::theme, WidgetTheme",
         summary: "A theme given to everything under a scope, with none set on each widget.",
         keywords: "theme scope inherit dark light compact sidebar live switch",
         category: Category::Layout,

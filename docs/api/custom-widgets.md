@@ -322,11 +322,12 @@ fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
 
 A value is found by its type, so give each kind of value a type of its own
 rather than providing a bare `f32`. A value provided nearer the reader hides
-one of the same type from further up. `WindowBuilder::provide` provides a
-value to a whole window.
+one of the same type from further up. `Window::provide` provides a value to
+a whole window, as `WindowBuilder::provide` does for a window built with the
+runtime's builder.
 
-Provide a value from a `Signal`, with `Provide::from_source` or
-`WindowBuilder::provide_from`, to change it later. A read in measure, arrange,
+Provide a value from a `Signal`, with `Provide::from_source` or the window's
+`provide_from`, to change it later. A read in measure, arrange,
 paint, or semantics follows the value: when the signal changes, the runtime
 runs that pass again for the widgets that read it, and for no others. A read
 in an event handler gets the value as it is.
@@ -340,8 +341,8 @@ widget itself as well as to what is under it.
 ### Reading the Theme
 
 The theme is one of the values a widget inherits. A `ThemeScope` provides it
-to a subtree and `WindowBuilder::provide(theme)` to a window, and a widget
-reads it from any of its contexts with `ctx.theme()`:
+to a subtree and `Window::provide(theme)` to a window, and a widget reads it
+from any of its contexts with `ctx.theme()`:
 
 ```rust,ignore
 fn paint(&self, ctx: &mut PaintCtx) {

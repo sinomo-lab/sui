@@ -195,10 +195,27 @@ fn dark_form() -> impl Widget {
 }
 ```
 
-`WindowBuilder::provide(theme)` gives a theme to a whole window. A scope
-inside another, or inside a themed window, gives its part of the interface a
-theme of its own: a dark sidebar in a light window, or a panel of compact
-controls.
+`Window::provide(theme)` gives a theme to a whole window, as
+`WindowBuilder::provide(theme)` does for a window built with the runtime's
+builder:
+
+```rust
+use sui::prelude::*;
+
+fn main() -> Result<()> {
+    App::new()
+        .window(
+            Window::new("Settings")
+                .provide(DefaultTheme::dark())
+                .root(Label::new("Ready")),
+        )
+        .run()
+}
+```
+
+A scope inside another, or inside a themed window, gives its part of the
+interface a theme of its own: a dark sidebar in a light window, or a panel of
+compact controls.
 
 ```rust
 use sui::prelude::*;
@@ -275,8 +292,8 @@ fn theme_switcher() -> impl Widget {
 Setting the signal measures and paints again the widgets under the scope that
 read the theme, and no others. The retained tree stays in place: focus, text
 being edited, scroll positions, and open popups survive the change, and no
-invalidation request is needed. `WindowBuilder::provide_from(theme)` does the
-same for a whole window.
+invalidation request is needed. `Window::provide_from(theme)` and
+`WindowBuilder::provide_from(theme)` do the same for a whole window.
 
 `theme_when` reads a widget's theme from a closure each time the widget lays
 out or paints. Use it for a theme that only one widget follows, or one

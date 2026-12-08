@@ -1,6 +1,6 @@
 use crate::{
     Application, CommandController, CommandCtx, CommandKey, EmbeddedSvgImageResource, FontHandle,
-    ImageHandle, RegisteredFont, RegisteredImage, Result, Runtime, UrlPolicy, Widget,
+    ImageHandle, Observable, RegisteredFont, RegisteredImage, Result, Runtime, UrlPolicy, Widget,
     WindowBuilder, WindowIcon, WindowRenderOptions,
 };
 
@@ -270,6 +270,47 @@ impl Window {
         W: Widget + 'static,
     {
         self.builder = self.builder.root(root);
+        self
+    }
+
+    /// Provide `value` to every widget of the window. A theme given this
+    /// way is the theme of the whole window:
+    ///
+    /// ```no_run
+    /// use sui::prelude::*;
+    ///
+    /// fn main() -> Result<()> {
+    ///     App::new()
+    ///         .window(
+    ///             Window::new("Settings")
+    ///                 .provide(DefaultTheme::dark())
+    ///                 .root(Label::new("Ready")),
+    ///         )
+    ///         .run()
+    /// }
+    /// ```
+    ///
+    /// A widget reads the value from its context, a theme with
+    /// `ctx.theme()` and a value of another type with `ctx.inherited::<T>()`,
+    /// unless a widget between it and the root provides a value of the same
+    /// type, as a [`ThemeScope`](crate::ThemeScope) does for the theme.
+    pub fn provide<T>(mut self, value: T) -> Self
+    where
+        T: Clone + 'static,
+    {
+        self.builder = self.builder.provide(value);
+        self
+    }
+
+    /// Provide a value that follows `source`, such as a
+    /// `Signal<DefaultTheme>`, to every widget of the window. The widgets
+    /// that read the value are measured or painted again when it changes.
+    pub fn provide_from<T, O>(mut self, source: O) -> Self
+    where
+        T: 'static,
+        O: Observable<T> + 'static,
+    {
+        self.builder = self.builder.provide_from(source);
         self
     }
 
@@ -579,6 +620,64 @@ mod tests {
             .build()?;
 
         assert_eq!(runtime.window_ids().len(), 1);
+        Ok(())
+    }
+
+    /// Notes the surface color of the theme it paints with.
+    struct ThemeProbe(std::rc::Rc<std::cell::Cell<Option<crate::Color>>>);
+
+    impl Widget for ThemeProbe {
+        fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            constraints.clamp(Size::new(32.0, 24.0))
+        }
+
+        fn paint(&self, ctx: &mut crate::PaintCtx) {
+            use crate::ThemeContext;
+            self.0.set(Some(ctx.theme().palette.surface));
+        }
+    }
+
+    fn painted_surface(
+        window: impl FnOnce(Window) -> Window,
+    ) -> Result<(Runtime, crate::WindowId, impl Fn() -> Option<crate::Color>)> {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let probe = ThemeProbe(std::rc::Rc::clone(&seen));
+        let mut runtime = App::new()
+            .window(window(Window::new("Theme")).root(probe))
+            .build()?;
+        let window_id = runtime.window_ids()[0];
+        runtime.handle_event(
+            window_id,
+            crate::Event::Window(crate::WindowEvent::Resized(Size::new(320.0, 180.0))),
+        )?;
+        runtime.render(window_id)?;
+        Ok((runtime, window_id, move || seen.get()))
+    }
+
+    #[test]
+    fn window_provides_a_theme_to_its_widgets() -> Result<()> {
+        use crate::{DefaultTheme, Signal};
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        assert_ne!(light.palette.surface, dark.palette.surface);
+
+        let (_runtime, _window_id, surface) = painted_surface(|window| window)?;
+        assert_eq!(surface(), Some(DefaultTheme::default().palette.surface));
+
+        let (_runtime, _window_id, surface) = painted_surface(|window| window.provide(dark))?;
+        assert_eq!(surface(), Some(dark.palette.surface));
+
+        // A theme that follows a signal has the widgets that read it painted
+        // again when it changes.
+        let theme = Signal::new(light);
+        let source = theme.clone();
+        let (mut runtime, window_id, surface) =
+            painted_surface(|window| window.provide_from(source))?;
+        assert_eq!(surface(), Some(light.palette.surface));
+        theme.set(dark);
+        runtime.render(window_id)?;
+        assert_eq!(surface(), Some(dark.palette.surface));
         Ok(())
     }
 }
