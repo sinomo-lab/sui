@@ -9,7 +9,7 @@ use sui::{
 };
 use sui_text::{PersistentTextLayout, TextDocument, TextLayoutRequest};
 
-use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(crate) const EDITORIAL_TAB_LABEL: &str = "Editorial engine";
@@ -317,14 +317,14 @@ fn editorial_text_style(
 
 /// The article scrolls when it is longer than the window, with its status
 /// line kept in view below it.
-pub(crate) fn build_editorial_demo_with_theme(theme: DevThemeReader) -> impl Widget {
+pub(crate) fn build_editorial_demo() -> impl Widget {
     let viewport = Rc::new(Cell::new(0.0));
     let status = Signal::named("Editorial status", String::new());
     let article = Editorial::new(Signal::named("Editorial motion", Motion::default()))
         .viewport_hint(Rc::clone(&viewport))
         .status(status.clone());
-    let footer = Background::new(
-        (theme)().surfaces.window_subtle,
+    let footer = Background::from_theme(
+        |theme| theme.surfaces.window_subtle,
         Padding::new(
             Insets {
                 left: 32.0,
@@ -332,12 +332,9 @@ pub(crate) fn build_editorial_demo_with_theme(theme: DevThemeReader) -> impl Wid
                 right: 32.0,
                 bottom: 8.0,
             },
-            demo_label(&theme, "", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(status),
+            demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(status),
         ),
-    )
-    .brush_when(dev_theme_color(&theme, |theme| {
-        theme.surfaces.window_subtle
-    }));
+    );
     Flex::vertical()
         .align_items(Alignment::Stretch)
         .with_item(
@@ -1325,9 +1322,11 @@ mod tests {
     fn the_whole_article_is_laid_out_and_scrolls_when_it_is_longer_than_the_view() -> sui::Result<()>
     {
         let mut runtime = Application::new()
-            .window(WindowBuilder::new().title("Editorial engine").root(
-                build_editorial_demo_with_theme(crate::app::default_dev_theme_reader()),
-            ))
+            .window(
+                WindowBuilder::new()
+                    .title("Editorial engine")
+                    .root(build_editorial_demo()),
+            )
             .build()?;
         let window = runtime.window_ids()[0];
         for width in [360.0, 800.0, 1280.0] {
@@ -1482,9 +1481,11 @@ mod tests {
 
         // The demo page scrolls, so each frame flows the whole article.
         let mut runtime = Application::new()
-            .window(WindowBuilder::new().title("Editorial engine").root(
-                build_editorial_demo_with_theme(crate::app::default_dev_theme_reader()),
-            ))
+            .window(
+                WindowBuilder::new()
+                    .title("Editorial engine")
+                    .root(build_editorial_demo()),
+            )
             .build()?;
         let window = runtime.window_ids()[0];
         // The first layout flows the whole article with cold caches.

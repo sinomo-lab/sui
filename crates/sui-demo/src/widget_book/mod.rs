@@ -10,7 +10,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use sui::prelude::*;
-use sui::{Application, Selector, Zip, combine};
+use sui::{Application, combine};
 
 use crate::live_performance::LivePerformanceRoot;
 
@@ -99,14 +99,6 @@ impl ThemeChoice {
     }
 }
 
-/// The theme the book shows: its own choice, resolved against the theme of
-/// the application that hosts it. The book's [`ThemeScope`] follows it.
-pub(crate) type BookTheme = Selector<
-    Zip<(Signal<ThemeChoice>, Signal<DefaultTheme>)>,
-    (ThemeChoice, DefaultTheme),
-    DefaultTheme,
->;
-
 /// The filter shared by the page, rail, and top bar.
 pub(crate) struct BookState {
     pub(crate) query: String,
@@ -162,15 +154,16 @@ pub fn build_widget_book_gallery_with_theme(
     build_book(application_theme, ThemeChoice::App, &ThemeChoice::EMBEDDED)
 }
 
-/// One story's block, as it appears on the page, in `theme`. Other demos use
-/// this to show real components; the theme editor previews with it.
+/// One story's block, as it appears on the page, in the theme of the scope
+/// it is put under. Other demos use this to show real components; the theme
+/// editor previews with it.
 ///
 /// # Panics
 ///
 /// If no story has the id `id`.
-pub(crate) fn story_preview(id: &str, theme: DefaultTheme) -> impl Widget + use<> {
+pub(crate) fn story_preview(id: &str) -> impl Widget + use<> {
     let story = registry::story(id).unwrap_or_else(|| panic!("no widget book story {id:?}"));
-    page::story_block(story, theme)
+    page::story_block(story)
 }
 
 /// The accessible name of a story's block, such as "Button story".
@@ -190,15 +183,14 @@ fn build_book(
         query: String::new(),
     }));
     let choice = Signal::new(initial);
-    let theme: BookTheme = combine(
+    // The theme the book shows: its own choice, resolved against the theme
+    // of the application that hosts it.
+    let theme = combine(
         (choice.clone(), application_theme),
         |(choice, application)| choice.resolve(*application),
     );
     // One scope themes the whole book: the rail, the top bar and every story.
-    ThemeScope::new(
-        theme.clone(),
-        shell::build_shell(state, choice, theme, choices),
-    )
+    ThemeScope::new(theme, shell::build_shell(state, choice, choices))
 }
 
 fn widget_book_demo_image_pixels() -> Vec<u8> {

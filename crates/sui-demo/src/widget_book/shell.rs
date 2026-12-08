@@ -8,7 +8,7 @@ use std::{
 
 use sui::prelude::*;
 use sui::{
-    InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, Observable, PointerButton,
+    InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, PointerButton,
     PointerEventKind, Rect, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
     Vector, WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line,
 };
@@ -18,10 +18,10 @@ use super::page::{
 };
 use super::registry::{Category, Story, stories, stories_in};
 use super::{
-    BookState, BookTheme, ThemeChoice, WIDGET_BOOK_NAV_NAME, WIDGET_BOOK_SEARCH_NAME,
-    WIDGET_BOOK_SHELL_NAME, WIDGET_BOOK_THEME_SWITCH_NAME,
+    BookState, ThemeChoice, WIDGET_BOOK_NAV_NAME, WIDGET_BOOK_SEARCH_NAME, WIDGET_BOOK_SHELL_NAME,
+    WIDGET_BOOK_THEME_SWITCH_NAME,
 };
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 use crate::demo_support::{DemoTextColor, demo_label};
 
 const RAIL_WIDTH: f32 = 236.0;
@@ -63,15 +63,8 @@ fn request_book_repaint(ctx: &mut EventCtx) {
 pub(crate) fn build_shell(
     state: Rc<RefCell<BookState>>,
     choice: Signal<ThemeChoice>,
-    theme: BookTheme,
     theme_choices: &'static [ThemeChoice],
 ) -> BookShell {
-    // Reads the book's theme for the text styles of its chrome, which the
-    // theme scope does not reach.
-    let theme_reader: DevThemeReader = {
-        let theme = theme.clone();
-        Rc::new(move || theme.get())
-    };
     let scroll_state = ScrollState::new();
     let nav = Rc::new(NavShared {
         state: Rc::clone(&state),
@@ -81,31 +74,18 @@ pub(crate) fn build_shell(
         jump_origin: Cell::new(None),
         entry_extents: RefCell::new(Vec::new()),
     });
-    let page = build_page(
-        Rc::clone(&state),
-        theme,
-        Rc::clone(&theme_reader),
-        scroll_state.clone(),
-    )
-    .on_offset_change_with_ctx({
+    let page = build_page(Rc::clone(&state), scroll_state.clone()).on_offset_change_with_ctx({
         let nav = Rc::clone(&nav);
         move |ctx, _| nav.follow_page(ctx)
     });
-    let top_bar = top_bar(
-        Rc::clone(&state),
-        choice,
-        Rc::clone(&theme_reader),
-        scroll_state,
-        theme_choices,
-    );
-    let rail = rail(&theme_reader, Rc::clone(&nav));
+    let top_bar = top_bar(Rc::clone(&state), choice, scroll_state, theme_choices);
+    let rail = rail(Rc::clone(&nav));
     BookShell::new(rail, Dock::new(page).top(TOP_BAR_HEIGHT, top_bar))
 }
 
 fn top_bar(
     state: Rc<RefCell<BookState>>,
     choice: Signal<ThemeChoice>,
-    theme_reader: DevThemeReader,
     scroll_state: ScrollState,
     theme_choices: &'static [ThemeChoice],
 ) -> impl Widget {
@@ -127,16 +107,11 @@ fn top_bar(
     };
     let select_choice = |choice: &Signal<ThemeChoice>| {
         let choice = choice.clone();
-        move |ctx: &mut EventCtx, index: usize| {
+        move |index: usize| {
             if let Some(next) = theme_choices.get(index) {
-                // The book's scope follows the choice, and with it every
-                // widget that takes its theme from the scope.
+                // The book's scope follows the choice, and with it
+                // everything the book shows.
                 choice.set(*next);
-                // The labels of the rail, the top bar, and the page intro
-                // take text styles from closures that read the theme. A
-                // scope does not follow what a closure reads, so the window
-                // is refreshed for those.
-                request_book_refresh(ctx);
             }
         }
     };
@@ -144,19 +119,14 @@ fn top_bar(
     let segmented = SegmentedControl::new(WIDGET_BOOK_THEME_SWITCH_NAME)
         .segments(theme_choices.iter().map(|choice| choice.label()))
         .selected_when(selected_index(&choice))
-        .on_change_with_ctx(move |ctx, index, _| on_segment(ctx, index));
+        .on_change(move |index, _| on_segment(index));
     let on_option = select_choice(&choice);
     let compact = Select::new(WIDGET_BOOK_THEME_SWITCH_NAME)
         .options(theme_choices.iter().map(|choice| choice.label()))
         .selected_when(selected_index(&choice))
-        .on_change_with_ctx(move |ctx, index, _| on_option(ctx, index));
-    let label = demo_label(
-        &theme_reader,
-        "Theme",
-        DemoTextRole::Supporting,
-        DemoTextColor::Muted,
-    )
-    .single_line(true);
+        .on_change(move |index, _| on_option(index));
+    let label =
+        demo_label("Theme", DemoTextRole::Supporting, DemoTextColor::Muted).single_line(true);
     Padding::new(
         Insets {
             left: 24.0,
@@ -300,7 +270,7 @@ impl Widget for ThemeSwitch {
     }
 }
 
-fn rail(theme_reader: &DevThemeReader, nav: Rc<NavShared>) -> impl Widget + use<> {
+fn rail(nav: Rc<NavShared>) -> impl Widget + use<> {
     let header = Padding::new(
         Insets {
             left: 20.0,
@@ -312,13 +282,11 @@ fn rail(theme_reader: &DevThemeReader, nav: Rc<NavShared>) -> impl Widget + use<
             .gap(2.0)
             .alignment(Alignment::Start)
             .with_child(demo_label(
-                theme_reader,
                 "SUI Widget Book",
                 DemoTextRole::CardTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                theme_reader,
                 format!("{} components", stories().len()),
                 DemoTextRole::Metadata,
                 DemoTextColor::Muted,

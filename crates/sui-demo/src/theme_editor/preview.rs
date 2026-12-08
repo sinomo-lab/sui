@@ -10,7 +10,7 @@ use super::contrast::{ContrastCheck, contrast_checks};
 use super::motion::MotionSample;
 use super::state::ThemeEditorState;
 use crate::app::{DemoTextRole, demo_text_style};
-use crate::demo_support::NamedSection;
+use crate::demo_support::{DemoTextColor, NamedSection, demo_label};
 use crate::widget_book::story_preview;
 
 /// Widget book stories in the preview: the controls and overlays whose
@@ -40,9 +40,11 @@ pub(super) const DECORATIVE_SPECIMEN_NAME: &str = "Decorative hues";
 const PAGE_PADDING: f32 = 28.0;
 const SECTION_GAP: f32 = 36.0;
 
-/// One entry in the preview's scroll view. Each rebuilds on its own when the
-/// theme changes, and only entries near the viewport are laid out, so a drag
-/// in the color picker repaints just what is on screen.
+/// One entry in the preview's scroll view. Every entry takes the edited
+/// theme from the preview's scope. An entry that shows values of the theme
+/// as its content is also built again when the theme changes. Only entries
+/// near the viewport are laid out, so a drag in the color picker repaints
+/// just what is on screen.
 #[derive(Debug, Clone, Copy)]
 enum PreviewItem {
     Header,
@@ -66,39 +68,47 @@ impl PreviewItem {
         .chain(PREVIEW_STORIES.into_iter().map(Self::Story))
     }
 
-    /// The item's widgets in `theme`, inset by `insets`.
-    fn build(self, theme: DefaultTheme, insets: Insets) -> WidgetPod {
+    /// The item's widgets, inset by `insets`. The contrast report, the
+    /// surface tiers and the decorative hues list values of `theme`, so
+    /// they are built again from it when it changes.
+    fn build(self, theme: &Signal<DefaultTheme>, insets: Insets) -> Padding {
+        fn from_theme<W>(
+            theme: &Signal<DefaultTheme>,
+            build: fn(DefaultTheme) -> W,
+        ) -> RebuildOnChange<DefaultTheme>
+        where
+            W: Widget + 'static,
+        {
+            RebuildOnChange::key_from(theme.clone(), move |theme| WidgetPod::new(build(*theme)))
+        }
         match self {
-            Self::Header => WidgetPod::new(Padding::new(insets, header(theme))),
-            Self::Contrast => WidgetPod::new(Padding::new(insets, contrast_report(theme))),
-            Self::Surfaces => WidgetPod::new(Padding::new(
+            Self::Header => Padding::new(insets, header()),
+            Self::Contrast => Padding::new(insets, from_theme(theme, contrast_report)),
+            Self::Surfaces => Padding::new(
                 insets,
                 section(
-                    theme,
                     "Surfaces and ink",
                     "Each surface tier with every text level and a field on it.",
-                    surfaces(theme),
+                    from_theme(theme, surfaces),
                 ),
-            )),
-            Self::Decorative => WidgetPod::new(Padding::new(
+            ),
+            Self::Decorative => Padding::new(
                 insets,
                 section(
-                    theme,
                     "Decorative hues",
                     "Tags on soft fills and solid swatches with large labels.",
-                    decorative(theme),
+                    from_theme(theme, decorative),
                 ),
-            )),
-            Self::Motion => WidgetPod::new(Padding::new(
+            ),
+            Self::Motion => Padding::new(
                 insets,
                 section(
-                    theme,
                     "Motion",
                     "Loops continuously so the speed setting is visible.",
                     MotionSample::new(),
                 ),
-            )),
-            Self::Story(id) => WidgetPod::new(Padding::new(insets, story_preview(id, theme))),
+            ),
+            Self::Story(id) => Padding::new(insets, story_preview(id)),
         }
     }
 }
@@ -126,9 +136,7 @@ pub(super) fn build_preview(state: ThemeEditorState) -> impl Widget {
                 right: 0.0,
                 bottom: if index == last { PAGE_PADDING } else { 0.0 },
             };
-            page.with_child(RebuildOnChange::key_from(theme.clone(), move |theme| {
-                item.build(*theme, insets)
-            }))
+            page.with_child(item.build(&theme, insets))
         },
     );
     // The preview shows the theme being edited, not the application's: a
@@ -136,49 +144,39 @@ pub(super) fn build_preview(state: ThemeEditorState) -> impl Widget {
     ThemeScope::new(theme, ThemeBackdrop::new(page))
 }
 
-fn header(theme: DefaultTheme) -> impl Widget {
+fn header() -> impl Widget {
     Stack::vertical()
         .gap(6.0)
         .alignment(Alignment::Stretch)
-        .with_child(Label::new("Preview").text_style(demo_text_style(
-            theme,
+        .with_child(demo_label(
+            "Preview",
             DemoTextRole::PageTitle,
-            theme.palette.text,
-        )))
-        .with_child(
-            Label::new(
-                "Every edit lands here immediately. Component stories come from the widget book.",
-            )
-            .text_style(demo_text_style(
-                theme,
-                DemoTextRole::Supporting,
-                theme.palette.text_muted,
-            )),
-        )
+            DemoTextColor::Text,
+        ))
+        .with_child(demo_label(
+            "Every edit lands here immediately. Component stories come from the widget book.",
+            DemoTextRole::Supporting,
+            DemoTextColor::Muted,
+        ))
 }
 
-fn section<W>(
-    theme: DefaultTheme,
-    title: &'static str,
-    summary: &'static str,
-    body: W,
-) -> impl Widget
+fn section<W>(title: &'static str, summary: &'static str, body: W) -> impl Widget
 where
     W: Widget + 'static,
 {
     Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
-        .with_child(Label::new(title).text_style(demo_text_style(
-            theme,
+        .with_child(demo_label(
+            title,
             DemoTextRole::Emphasis,
-            theme.palette.text,
-        )))
-        .with_child(Label::new(summary).text_style(demo_text_style(
-            theme,
+            DemoTextColor::Text,
+        ))
+        .with_child(demo_label(
+            summary,
             DemoTextRole::Supporting,
-            theme.palette.text_muted,
-        )))
+            DemoTextColor::Muted,
+        ))
         .with_child(SizedBox::new().height(4.0))
         .with_child(body)
 }

@@ -180,8 +180,12 @@ Baseline alignment adds to the layout types:
   root of the window follows the theme select, the widget book has one for
   its own theme switch, and the theme editor's preview and each HDR theme
   mode card have one for the theme they show. Its widgets set no theme, and
-  its own widgets read `ctx.theme()` or keep a `WidgetTheme`. A story sets a
-  theme on a widget only to show another one, such as a control size.
+  its own widgets read `ctx.theme()` or keep a `WidgetTheme`. Its pages make
+  the text styles, fills, and colors they take from the theme with the
+  `_with_theme` setters, so a theme change lays out and paints only what
+  follows the scope. A widget book story is built once and keeps what was
+  typed or chosen in it when the theme is switched. A story sets a theme on
+  a widget only to show another one, such as a control size.
 - A theme set on a `FloatingWorkspace` reaches the views added before it was
   set, their close buttons and scroll bars included.
 - A `VirtualList` measures its rows again when a new theme changes the row

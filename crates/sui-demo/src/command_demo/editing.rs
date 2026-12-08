@@ -9,7 +9,7 @@ use sui::{
 };
 
 use super::{code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(super) const TITLE_NAME: &str = "Title";
@@ -24,7 +24,7 @@ pub(super) const TOOLS: [(&str, TextCommand); 4] = [
 ];
 const EDIT_CODE: &str = "Button::new(\"Copy\")\n    .focus_on_press(false)\n    .on_press_with_ctx(move |ctx| {\n        if let Some(editor) = editors.last_focused() {\n            ctx.post_command(editor, TEXT_COMMAND, TextCommand::Copy);\n        }\n    })";
 
-pub(super) fn section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+pub(super) fn section() -> impl Widget + use<> {
     let editors = FocusScopeState::new();
     let (title, title_id) = Identified::new(TextInput::new(TITLE_NAME).value("Quarterly review"));
     let (body, body_id) = Identified::new(
@@ -61,13 +61,12 @@ pub(super) fn section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         },
     );
     toolbar = toolbar.with_child(
-        demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Muted)
+        demo_label("", DemoTextRole::Body, DemoTextColor::Muted)
             .semantic_name(ACTS_ON_NAME)
             .text_from(acts_on),
     );
 
     titled_section(
-        theme_reader,
         "Edit commands",
         "The toolbar acts on the editor you used last. Clicking a button leaves focus in the editor, so a selection survives Copy. From the keyboard, Tab reaches the buttons as usual, and the editor takes focus back when the command arrives.",
         Stack::vertical()
@@ -85,7 +84,6 @@ pub(super) fn section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 .state(editors),
             )
             .with_child(code_panel(
-                theme_reader,
                 EDIT_CODE_NAME,
                 sui::Signal::new(EDIT_CODE.to_string()),
             )),

@@ -19,9 +19,7 @@ use sui::{
 
 use self::export::ExportState;
 use self::routes::RouteState;
-use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
-#[cfg(test)]
-use crate::demo_support::default_theme_reader;
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, NamedSection, demo_label, demo_mono_label};
 
 #[cfg(test)]
@@ -60,18 +58,15 @@ pub(crate) fn install(app: App, window: Window, state: &CommandDemoState) -> App
     routes::application_listeners(app, state).window(window)
 }
 
-pub(crate) fn build_command_demo_with_theme(
-    state: CommandDemoState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
-    InWindow::new(move |window_id| page(&state, &theme_reader, window_id))
+pub(crate) fn build_command_demo(state: CommandDemoState) -> impl Widget {
+    InWindow::new(move |window_id| page(&state, window_id))
 }
 
 /// The page on its own, with its listeners, for tests.
 #[cfg(test)]
 pub(crate) fn build_command_application() -> Application {
     let state = CommandDemoState::new();
-    let page = build_command_demo_with_theme(state.clone(), default_theme_reader());
+    let page = build_command_demo(state.clone());
     install(
         App::new(),
         Window::new(COMMAND_DEMO_TAB_LABEL)
@@ -82,14 +77,10 @@ pub(crate) fn build_command_application() -> Application {
     .into_application()
 }
 
-fn page(
-    state: &CommandDemoState,
-    theme_reader: &DevThemeReader,
-    window_id: WindowId,
-) -> impl Widget + use<> {
+fn page(state: &CommandDemoState, window_id: WindowId) -> impl Widget + use<> {
     let history = window_command_dispatches_signal(window_id);
-    Background::new(
-        theme_reader().palette.surface,
+    Background::from_theme(
+        |theme| theme.palette.surface,
         ScrollView::vertical(Padding::all(
             24.0,
             Stack::vertical()
@@ -99,30 +90,27 @@ fn page(
                     Stack::vertical()
                         .gap(16.0)
                         .alignment(Alignment::Stretch)
-                        .with_child(header(theme_reader))
-                        .with_child(trace(theme_reader, &history)),
+                        .with_child(header())
+                        .with_child(trace(&history)),
                 )
-                .with_child(routes::section(theme_reader, state, &history))
-                .with_child(editing::section(theme_reader))
-                .with_child(export::section(theme_reader, state)),
+                .with_child(routes::section(state, &history))
+                .with_child(editing::section())
+                .with_child(export::section(state)),
         ))
         .name(COMMAND_DEMO_SCROLL_NAME),
     )
-    .brush_when(dev_theme_color(theme_reader, |theme| theme.palette.surface))
 }
 
-fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn header() -> impl Widget + use<> {
     Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             COMMAND_DEMO_TAB_LABEL,
             DemoTextRole::PageTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            theme_reader,
             SUMMARY,
             DemoTextRole::Supporting,
             DemoTextColor::Muted,
@@ -130,28 +118,23 @@ fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 /// The window's latest dispatches, straight from the runtime's record.
-fn trace(
-    theme_reader: &DevThemeReader,
-    history: &Signal<Vec<CommandDispatchSample>>,
-) -> impl Widget + use<> {
+fn trace(history: &Signal<Vec<CommandDispatchSample>>) -> impl Widget + use<> {
     Surface::field(
         Stack::vertical()
             .gap(6.0)
             .alignment(Alignment::Stretch)
             .with_child(demo_label(
-                theme_reader,
                 "Dispatch trace",
                 DemoTextRole::CardTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                theme_reader,
                 "What this window delivered, newest last, from window_command_dispatches_signal. Repeats are folded into one line.",
                 DemoTextRole::Metadata,
                 DemoTextColor::Muted,
             ))
             .with_child(
-                demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
+                demo_mono_label("", DemoTextRole::Metadata, |theme| {
                     theme.palette.text
                 })
                 .semantic_name(TRACE_NAME)
@@ -249,12 +232,7 @@ fn describe(sample: &CommandDispatchSample) -> String {
 }
 
 /// A titled part of the page.
-fn titled_section<W>(
-    theme_reader: &DevThemeReader,
-    title: &str,
-    summary: &str,
-    body: W,
-) -> impl Widget + use<W>
+fn titled_section<W>(title: &str, summary: &str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -264,13 +242,11 @@ where
             .gap(12.0)
             .alignment(Alignment::Stretch)
             .with_child(demo_label(
-                theme_reader,
                 title,
                 DemoTextRole::SectionTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                theme_reader,
                 summary,
                 DemoTextRole::Supporting,
                 DemoTextColor::Muted,
@@ -280,16 +256,14 @@ where
 }
 
 /// Code in a field, named `name` and following `code`.
-fn code_panel<O>(theme_reader: &DevThemeReader, name: &str, code: O) -> impl Widget + use<O>
+fn code_panel<O>(name: &str, code: O) -> impl Widget + use<O>
 where
     O: sui::Observable<String> + 'static,
 {
     Surface::field(
-        demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-            theme.palette.text
-        })
-        .semantic_name(name)
-        .text_from(code),
+        demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+            .semantic_name(name)
+            .text_from(code),
     )
     .padding(Insets::all(12.0))
     .fill_width(true)

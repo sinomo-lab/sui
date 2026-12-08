@@ -6,9 +6,7 @@ use sui::{
     Vector, WidgetId, prelude::*,
 };
 
-#[cfg(test)]
-use crate::app::default_dev_theme_reader;
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 pub(crate) const VECTOR_EDITOR_TAB_LABEL: &str = "Vector editor";
 const VECTOR_DOCUMENT_NAME: &str = "Wave mark.svg";
@@ -727,19 +725,15 @@ fn vector_distance_to_segment(point: Point, start: Point, end: Point) -> f32 {
     ((delta.x * delta.x) + (delta.y * delta.y)).sqrt()
 }
 
-pub(crate) fn build_vector_editor_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub(crate) fn build_vector_editor_demo() -> impl Widget {
     let state = VectorDemoState::new();
     let viewport_state = VectorCanvasViewportState::new();
-    Background::new(
-        Color::rgba(0.925, 0.940, 0.958, 1.0),
+    Background::from_theme(
+        |theme| theme.palette.surface,
         StatusBarHost::new(
             SplitView::horizontal(
-                build_vector_canvas_stage(
-                    state.clone(),
-                    viewport_state.clone(),
-                    Rc::clone(&theme_reader),
-                ),
-                build_vector_properties_panel(state.clone(), Rc::clone(&theme_reader)),
+                build_vector_canvas_stage(state.clone(), viewport_state.clone()),
+                build_vector_properties_panel(state.clone()),
             )
             .name("Vector workspace")
             .ratio(0.76)
@@ -749,7 +743,6 @@ pub(crate) fn build_vector_editor_demo_with_theme(theme_reader: DevThemeReader) 
             build_vector_status_bar(state, viewport_state),
         ),
     )
-    .brush_when(move || theme_reader().palette.surface)
 }
 
 fn vector_document_size() -> Size {
@@ -819,25 +812,21 @@ fn vector_zoom_status_text(state: &VectorCanvasViewportState) -> String {
 fn build_vector_canvas_stage(
     state: VectorDemoState,
     viewport_state: VectorCanvasViewportState,
-    theme_reader: DevThemeReader,
 ) -> impl Widget {
     let horizontal_ruler_state = viewport_state.clone();
     let vertical_ruler_state = viewport_state.clone();
-    Background::new(
-        Color::rgba(0.890, 0.905, 0.925, 1.0),
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
         Stack::vertical()
             .alignment(Alignment::Stretch)
-            .with_child(build_vector_document_bar(
-                viewport_state.clone(),
-                Rc::clone(&theme_reader),
-            ))
+            .with_child(build_vector_document_bar(viewport_state.clone()))
             .with_child(Padding::all(
                 12.0,
                 Stack::vertical()
                     .alignment(Alignment::Stretch)
                     .with_child(
                         Stack::horizontal()
-                            .with_child(vector_ruler_corner(Rc::clone(&theme_reader)))
+                            .with_child(vector_ruler_corner())
                             .with_child(
                                 CanvasRuler::horizontal(
                                     VECTOR_HORIZONTAL_RULER_NAME,
@@ -862,13 +851,9 @@ fn build_vector_canvas_stage(
                     ),
             )),
     )
-    .brush_when(move || theme_reader().palette.surface_raised)
 }
 
-fn build_vector_document_bar(
-    viewport_state: VectorCanvasViewportState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_vector_document_bar(viewport_state: VectorCanvasViewportState) -> impl Widget {
     let fit_state = viewport_state.clone();
     let actual_size_state = viewport_state.clone();
     let zoom_out_state = viewport_state.clone();
@@ -879,40 +864,27 @@ fn build_vector_document_bar(
         .extent(34.0)
         .padding(Insets::all(6.0))
         .gap(8.0)
-        .with_child(
-            Label::new(VECTOR_DOCUMENT_NAME).text_style_when(demo_text_style_when(
-                &theme_reader,
-                DemoTextRole::CardTitle,
-                |theme| theme.palette.text,
-            )),
-        )
+        .with_child(Label::new(VECTOR_DOCUMENT_NAME).text_style_with_theme(
+            demo_text_style_with_theme(DemoTextRole::CardTitle, |theme| theme.palette.text),
+        ))
         .with_child(Separator::vertical().length(18.0))
         .with_child(
             Label::new(format!(
                 "{:.0} x {:.0} px",
                 VECTOR_DOCUMENT_WIDTH, VECTOR_DOCUMENT_HEIGHT
             ))
-            .text_style_when(demo_text_style_when(
-                &theme_reader,
+            .text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::Metadata,
                 |theme| theme.palette.text_muted,
             )),
         )
-        .with_child(
-            Label::new("SVG / Display P3").text_style_when(demo_text_style_when(
-                &theme_reader,
-                DemoTextRole::Metadata,
-                |theme| theme.palette.text_muted,
-            )),
-        )
+        .with_child(Label::new("SVG / Display P3").text_style_with_theme(
+            demo_text_style_with_theme(DemoTextRole::Metadata, |theme| theme.palette.text_muted),
+        ))
         .with_child(Separator::vertical().length(18.0))
-        .with_child(
-            Label::new("1 artboard / 3 objects").text_style_when(demo_text_style_when(
-                &theme_reader,
-                DemoTextRole::Metadata,
-                |theme| theme.palette.text_muted,
-            )),
-        )
+        .with_child(Label::new("1 artboard / 3 objects").text_style_with_theme(
+            demo_text_style_with_theme(DemoTextRole::Metadata, |theme| theme.palette.text_muted),
+        ))
         .with_child(Separator::vertical().length(18.0))
         .with_child(
             vector_command_group("Vector view commands")
@@ -951,8 +923,7 @@ fn build_vector_document_bar(
                         Label::new("Zoom --")
                             .text_when(move || vector_zoom_status_text(&zoom_reader_state))
                             .semantic_name(VECTOR_ZOOM_READOUT_NAME)
-                            .text_style_when(demo_text_style_when(
-                                &theme_reader,
+                            .text_style_with_theme(demo_text_style_with_theme(
                                 DemoTextRole::Metadata,
                                 |theme| theme.palette.text,
                             )),
@@ -970,20 +941,16 @@ fn build_vector_document_bar(
         )
 }
 
-fn vector_ruler_corner(theme_reader: DevThemeReader) -> impl Widget {
-    Background::new(
-        Color::rgba(0.925, 0.936, 0.950, 1.0),
+fn vector_ruler_corner() -> impl Widget {
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
         SizedBox::new()
             .width(VECTOR_RULER_EXTENT)
             .height(VECTOR_RULER_EXTENT),
     )
-    .brush_when(move || theme_reader().palette.surface_raised)
 }
 
-fn build_vector_properties_panel(
-    state: VectorDemoState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_vector_properties_panel(state: VectorDemoState) -> impl Widget {
     DockPanel::new(
         VECTOR_PROPERTIES_NAME,
         ScrollView::vertical(Padding::all(
@@ -997,11 +964,11 @@ fn build_vector_properties_panel(
                 ))
                 .with_child(PanelSection::new(
                     VECTOR_TRANSFORM_NAME,
-                    build_vector_transform_panel(state.clone(), Rc::clone(&theme_reader)),
+                    build_vector_transform_panel(state.clone()),
                 ))
                 .with_child(PanelSection::new(
                     VECTOR_APPEARANCE_NAME,
-                    build_vector_appearance_panel(state.clone(), Rc::clone(&theme_reader)),
+                    build_vector_appearance_panel(state.clone()),
                 ))
                 .with_child(PanelSection::new(
                     VECTOR_ALIGNMENT_NAME,
@@ -1063,10 +1030,7 @@ fn vector_object_layer_item(state: &VectorDemoState, index: usize) -> LayerListI
         .locked_when(move || locked_state.object_locked(index))
 }
 
-fn build_vector_transform_panel(
-    state: VectorDemoState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_vector_transform_panel(state: VectorDemoState) -> impl Widget {
     let x_reader_state = state.clone();
     let x_change_state = state.clone();
     let x_label_state = state.clone();
@@ -1088,7 +1052,6 @@ fn build_vector_transform_panel(
         .gap(6.0)
         .alignment(Alignment::Stretch)
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_CENTER_X_NAME,
             Slider::new(VECTOR_CENTER_X_NAME)
                 .range(-360.0, 360.0)
@@ -1102,7 +1065,6 @@ fn build_vector_transform_panel(
             move || format!("{:.0}", x_label_state.selected_center_x()),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_CENTER_Y_NAME,
             Slider::new(VECTOR_CENTER_Y_NAME)
                 .range(-240.0, 240.0)
@@ -1116,7 +1078,6 @@ fn build_vector_transform_panel(
             move || format!("{:.0}", y_label_state.selected_center_y()),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_WIDTH_NAME,
             Slider::new(VECTOR_WIDTH_NAME)
                 .range(
@@ -1133,7 +1094,6 @@ fn build_vector_transform_panel(
             move || format!("{:.0}", width_label_state.selected_width()),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_HEIGHT_NAME,
             Slider::new(VECTOR_HEIGHT_NAME)
                 .range(
@@ -1150,7 +1110,6 @@ fn build_vector_transform_panel(
             move || format!("{:.0}", height_label_state.selected_height()),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_ROTATION_NAME,
             Slider::new(VECTOR_ROTATION_NAME)
                 .range(-180.0, 180.0)
@@ -1176,10 +1135,7 @@ fn build_vector_transform_panel(
         )
 }
 
-fn build_vector_appearance_panel(
-    state: VectorDemoState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_vector_appearance_panel(state: VectorDemoState) -> impl Widget {
     let color_state = state.clone();
     let stroke_reader_state = state.clone();
     let stroke_change_state = state.clone();
@@ -1205,7 +1161,6 @@ fn build_vector_appearance_panel(
                 .read_only(true),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_STROKE_WIDTH_NAME,
             Slider::new(VECTOR_STROKE_WIDTH_NAME)
                 .range(0.5, 24.0)
@@ -1219,7 +1174,6 @@ fn build_vector_appearance_panel(
             move || format!("{:.1}", stroke_label_state.stroke_width()),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_OPACITY_NAME,
             Slider::new(VECTOR_OPACITY_NAME)
                 .range(0.0, 1.0)
@@ -1233,7 +1187,6 @@ fn build_vector_appearance_panel(
             move || format!("{:.0}%", opacity_label_state.opacity() * 100.0),
         ))
         .with_child(vector_property_slider_row(
-            &theme_reader,
             VECTOR_CORNER_RADIUS_NAME,
             Slider::new(VECTOR_CORNER_RADIUS_NAME)
                 .range(0.0, 96.0)
@@ -1346,12 +1299,7 @@ where
     vector_property_row(label, control).control_width(width)
 }
 
-fn vector_property_slider_row<W, F>(
-    theme_reader: &DevThemeReader,
-    label: &'static str,
-    control: W,
-    value_reader: F,
-) -> PropertyRow
+fn vector_property_slider_row<W, F>(label: &'static str, control: W, value_reader: F) -> PropertyRow
 where
     W: Widget + 'static,
     F: Fn() -> String + 'static,
@@ -1366,8 +1314,7 @@ where
                 SizedBox::new().width(44.0).height(28.0).child(
                     Label::new("")
                         .text_when(value_reader)
-                        .text_style_when(demo_text_style_when(
-                            theme_reader,
+                        .text_style_with_theme(demo_text_style_with_theme(
                             DemoTextRole::Metadata,
                             |theme| theme.palette.text_muted,
                         )),
@@ -2707,9 +2654,11 @@ mod tests {
     }
 
     fn build_vector_editor_test_application() -> Application {
-        Application::new().window(WindowBuilder::new().title(VECTOR_EDITOR_TAB_LABEL).root(
-            build_vector_editor_demo_with_theme(default_dev_theme_reader()),
-        ))
+        Application::new().window(
+            WindowBuilder::new()
+                .title(VECTOR_EDITOR_TAB_LABEL)
+                .root(build_vector_editor_demo()),
+        )
     }
 
     fn build_vector_canvas_test_application() -> Application {

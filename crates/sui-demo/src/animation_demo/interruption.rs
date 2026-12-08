@@ -11,7 +11,7 @@ use sui::{
 };
 
 use super::{MotionDemoState, draw_text, hairline, paint_card, stroke_polyline};
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 pub(crate) const INTERRUPTION_COMPARISON_NAME: &str = "Interruption comparison";
 pub(crate) const FLING_PAD_NAME: &str = "Fling pad";
@@ -32,7 +32,7 @@ const FLING_SPRINGS: [(&str, SpringSpec); 3] = [
 const PUCK_RADIUS: f32 = 18.0;
 const FLING_TRAIL: usize = 18;
 
-pub(super) fn section(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn section(state: MotionDemoState) -> impl Widget {
     let spring_choice = Rc::new(Cell::new(2_usize));
     let selected = Rc::clone(&spring_choice);
     let change = Rc::clone(&spring_choice);
@@ -56,12 +56,10 @@ pub(super) fn section(state: MotionDemoState, theme_reader: DevThemeReader) -> i
                         .gap(10.0)
                         .align_items(Alignment::Center)
                         .with_item(
-                            Label::new("Drag the puck and let go").text_style_when(
-                                demo_text_style_when(
-                                    &theme_reader,
-                                    DemoTextRole::Supporting,
-                                    |theme| theme.palette.text_muted,
-                                ),
+                            Label::new("Drag the puck and let go").text_style_with_theme(
+                                demo_text_style_with_theme(DemoTextRole::Supporting, |theme| {
+                                    theme.palette.text_muted
+                                }),
                             ),
                             FlexItem::flex(1.0),
                         )

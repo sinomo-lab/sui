@@ -6,17 +6,16 @@ use sui::{Observable, Rect, Selector, Signal, prelude::*};
 use sui_nodes::{GraphSnapshot, NodeId, NodeSignal};
 
 use super::lab::{Evaluation, HEADER, LabNode, LabState, Op, ROW, Value, contrast_grade, hex, mix};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 type EvaluationSource =
     Selector<Signal<GraphSnapshot<LabNode, ()>>, GraphSnapshot<LabNode, ()>, Evaluation>;
 
-/// What every node widget reads: the theme, the graph's state to edit, and
-/// the lab's computed values.
+/// What every node widget reads: the graph's state to edit and the lab's
+/// computed values.
 #[derive(Clone)]
 pub(super) struct LabContext {
-    pub(super) theme_reader: DevThemeReader,
     pub(super) state: LabState,
     pub(super) evaluation: EvaluationSource,
 }
@@ -58,13 +57,12 @@ fn as_color(value: &Option<Value>) -> Option<Color> {
 }
 
 /// The node's title, in the row its output handle sits beside.
-fn header(lab: &LabContext, node: &NodeSignal<LabNode>, muted: bool) -> impl Widget + use<> {
+fn header(node: &NodeSignal<LabNode>, muted: bool) -> impl Widget + use<> {
     let title = node.select_named("Lab node title", |node| node.label.clone());
     SizedBox::new().height(HEADER).child(Align::new(
         Alignment::Start,
         Alignment::Center,
         demo_label(
-            &lab.theme_reader,
             "",
             DemoTextRole::CardTitle,
             if muted {
@@ -78,7 +76,7 @@ fn header(lab: &LabContext, node: &NodeSignal<LabNode>, muted: bool) -> impl Wid
 }
 
 /// A column of the header and `body`, inset from the node's frame.
-fn framed<W>(lab: &LabContext, node: &NodeSignal<LabNode>, body: W) -> impl Widget + use<W>
+fn framed<W>(node: &NodeSignal<LabNode>, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -87,13 +85,13 @@ where
         0.0,
         Stack::vertical()
             .alignment(Alignment::Stretch)
-            .with_child(header(lab, node, false))
+            .with_child(header(node, false))
             .with_child(body),
     )
 }
 
 /// A swatch and its hex code, from `value`.
-fn result<O>(lab: &LabContext, value: O) -> impl Widget + use<O>
+fn result<O>(value: O) -> impl Widget + use<O>
 where
     O: Observable<Option<Value>> + Clone + Send + Sync + 'static,
 {
@@ -108,10 +106,7 @@ where
             Some(Size::new(22.0, 22.0)),
         ))
         .with_child(
-            demo_mono_label(&lab.theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .text_from(text),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text).text_from(text),
         )
 }
 
@@ -157,12 +152,11 @@ pub(super) fn color_node(
             });
         });
     framed(
-        lab,
         &node,
         Stack::vertical()
             .gap(6.0)
             .alignment(Alignment::Stretch)
-            .with_child(result(lab, lab.output(id)))
+            .with_child(result(lab.output(id)))
             .with_child(hue),
     )
 }
@@ -195,16 +189,12 @@ pub(super) fn number_node(
         value.map_or_else(|| "—".to_string(), Value::text)
     });
     framed(
-        lab,
         &node,
         Stack::vertical()
             .gap(4.0)
             .alignment(Alignment::Stretch)
             .with_child(
-                demo_mono_label(&lab.theme_reader, "", DemoTextRole::Body, |theme| {
-                    theme.palette.text
-                })
-                .text_from(text),
+                demo_mono_label("", DemoTextRole::Body, |theme| theme.palette.text).text_from(text),
             )
             .with_child(value),
     )
@@ -217,7 +207,7 @@ pub(super) fn blend_node(
     lab: &LabContext,
 ) -> impl Widget + use<> {
     let rows = node.get().data.op.inputs().len();
-    framed(lab, &node, beside_inputs(rows, result(lab, lab.output(id))))
+    framed(&node, beside_inputs(rows, result(lab.output(id))))
 }
 
 pub(super) fn contrast_node(
@@ -242,7 +232,6 @@ pub(super) fn contrast_node(
         },
     );
     framed(
-        lab,
         &node,
         beside_inputs(
             2,
@@ -250,19 +239,11 @@ pub(super) fn contrast_node(
                 .gap(2.0)
                 .alignment(Alignment::End)
                 .with_child(
-                    demo_mono_label(&lab.theme_reader, "", DemoTextRole::Body, |theme| {
-                        theme.palette.text
-                    })
-                    .text_from(ratio),
+                    demo_mono_label("", DemoTextRole::Body, |theme| theme.palette.text)
+                        .text_from(ratio),
                 )
                 .with_child(
-                    demo_label(
-                        &lab.theme_reader,
-                        "",
-                        DemoTextRole::Metadata,
-                        DemoTextColor::Muted,
-                    )
-                    .text_from(grade),
+                    demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(grade),
                 ),
         ),
     )
@@ -278,7 +259,6 @@ pub(super) fn preview_node(
         value.map_or_else(|| "Connect a color".to_string(), Value::text)
     });
     framed(
-        lab,
         &node,
         Stack::vertical()
             .gap(6.0)
@@ -289,10 +269,8 @@ pub(super) fn preview_node(
                 Some(Size::new(156.0, 50.0)),
             ))
             .with_child(
-                demo_mono_label(&lab.theme_reader, "", DemoTextRole::Metadata, |theme| {
-                    theme.palette.text_muted
-                })
-                .text_from(text),
+                demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text_muted)
+                    .text_from(text),
             ),
     )
 }
@@ -313,7 +291,6 @@ pub(super) fn gradient_node(
         },
     );
     framed(
-        lab,
         &node,
         Stack::vertical()
             .alignment(Alignment::Stretch)
@@ -322,8 +299,8 @@ pub(super) fn gradient_node(
     )
 }
 
-pub(super) fn group_node(node: NodeSignal<LabNode>, lab: &LabContext) -> impl Widget + use<> {
-    Padding::symmetric(12.0, 0.0, header(lab, &node, true))
+pub(super) fn group_node(node: NodeSignal<LabNode>) -> impl Widget + use<> {
+    Padding::symmetric(12.0, 0.0, header(&node, true))
 }
 
 /// A rounded patch of a color, or an empty outline while there is none.

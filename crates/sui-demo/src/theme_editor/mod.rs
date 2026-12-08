@@ -16,14 +16,12 @@ mod tokens;
 #[cfg(test)]
 mod tests;
 
-use std::rc::Rc;
-
 use sui::prelude::*;
 
 use self::panel::build_panel;
 use self::preview::build_preview;
 use self::state::ThemeEditorState;
-use crate::app::{DevAppTheme, DevThemeReader, dev_theme_color};
+use crate::app::DevAppTheme;
 
 pub(crate) const THEME_EDITOR_TAB_LABEL: &str = "Theme editor";
 pub(crate) const THEME_EDITOR_CONTROLS_SCROLL_NAME: &str = "Theme editor tokens";
@@ -44,28 +42,17 @@ pub(crate) const THEME_USE_AS_APP_THEME_NAME: &str = "Use as app theme";
 
 /// The editor, styled by the shell theme. `app_theme` enables "Use as app
 /// theme"; without it the button is hidden.
-pub(crate) fn build_theme_editor_demo(
-    shell: DevThemeReader,
-    app_theme: Option<DevAppTheme>,
-) -> impl Widget {
-    build_theme_editor(ThemeEditorState::new(), shell, app_theme)
+pub(crate) fn build_theme_editor_demo(app_theme: Option<DevAppTheme>) -> impl Widget {
+    build_theme_editor(ThemeEditorState::new(), app_theme)
 }
 
-fn build_theme_editor(
-    state: ThemeEditorState,
-    shell: DevThemeReader,
-    app_theme: Option<DevAppTheme>,
-) -> impl Widget {
-    Background::new(
-        shell().palette.surface,
-        SplitView::horizontal(
-            build_panel(state.clone(), Rc::clone(&shell), app_theme),
-            build_preview(state),
-        )
-        .name("Theme editor workspace")
-        .ratio(0.36)
-        .min_first(400.0)
-        .min_second(520.0),
+fn build_theme_editor(state: ThemeEditorState, app_theme: Option<DevAppTheme>) -> impl Widget {
+    Background::from_theme(
+        |theme| theme.palette.surface,
+        SplitView::horizontal(build_panel(state.clone(), app_theme), build_preview(state))
+            .name("Theme editor workspace")
+            .ratio(0.36)
+            .min_first(400.0)
+            .min_second(520.0),
     )
-    .brush_when(dev_theme_color(&shell, |theme| theme.palette.surface))
 }

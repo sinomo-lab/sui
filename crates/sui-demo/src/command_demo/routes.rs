@@ -13,7 +13,7 @@ use sui::{
 
 use super::export::{EXPORT_FINISHED, ExportState};
 use super::{CommandDemoState, WAKE_NAME, code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 use crate::settings::controls::labeled_control;
 
@@ -593,7 +593,6 @@ pub(super) fn window_listeners(window: Window, state: &CommandDemoState) -> Wind
 }
 
 pub(super) fn section(
-    theme_reader: &DevThemeReader,
     state: &CommandDemoState,
     history: &Signal<Vec<CommandDispatchSample>>,
 ) -> impl Widget + use<> {
@@ -605,7 +604,6 @@ pub(super) fn section(
         .align_items(Alignment::Start)
         .with_item(
             lane_group(
-                theme_reader,
                 routes,
                 "Application listeners",
                 [Lane::Settings, Lane::Analytics],
@@ -614,7 +612,6 @@ pub(super) fn section(
         )
         .with_item(
             lane_group(
-                theme_reader,
                 routes,
                 "Window listeners",
                 [Lane::WindowController, Lane::StatusHandler],
@@ -622,16 +619,10 @@ pub(super) fn section(
             FlexItem::new().grow(1.0).basis(300.0).min_width(260.0),
         )
         .with_item(
-            lane_group(
-                theme_reader,
-                routes,
-                "Widgets",
-                [Lane::TargetCard, Lane::Notes],
-            ),
+            lane_group(routes, "Widgets", [Lane::TargetCard, Lane::Notes]),
             FlexItem::new().grow(1.0).basis(300.0).min_width(260.0),
         );
     titled_section(
-        theme_reader,
         "Route map",
         "Pick a route and send a ping. Each listener lights up with what it did, and the line under the map says whether the runtime delivered it at all.",
         Stack::vertical()
@@ -639,22 +630,15 @@ pub(super) fn section(
             .alignment(Alignment::Stretch)
             .with_child(controls(routes))
             .with_child(
-                demo_label(
-                    theme_reader,
-                    "",
-                    DemoTextRole::Supporting,
-                    DemoTextColor::Muted,
-                )
-                .text_from(
+                demo_label("", DemoTextRole::Supporting, DemoTextColor::Muted).text_from(
                     routes
                         .choice
                         .select(|choice| choice.route.hint().to_string()),
                 ),
             )
             .with_child(lanes)
-            .with_child(delivery(theme_reader, history))
+            .with_child(delivery(history))
             .with_child(code_panel(
-                theme_reader,
                 ROUTE_CODE_NAME,
                 routes.choice.select(route_code),
             )),
@@ -710,34 +694,25 @@ fn controls(routes: &RouteState) -> impl Widget + use<> {
 }
 
 /// A column of listeners that share a scope.
-fn lane_group(
-    theme_reader: &DevThemeReader,
-    routes: &RouteState,
-    title: &'static str,
-    lanes: [Lane; 2],
-) -> impl Widget + use<> {
+fn lane_group(routes: &RouteState, title: &'static str, lanes: [Lane; 2]) -> impl Widget + use<> {
     let mut group = Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             title,
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
         ));
     for lane in lanes {
-        group = group.with_child(LaneChip::new(theme_reader, routes, lane));
+        group = group.with_child(LaneChip::new(routes, lane));
     }
     group
 }
 
 /// Whether the latest ping was delivered, from the window's dispatch
 /// history.
-fn delivery(
-    theme_reader: &DevThemeReader,
-    history: &Signal<Vec<CommandDispatchSample>>,
-) -> impl Widget + use<> {
-    demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+fn delivery(history: &Signal<Vec<CommandDispatchSample>>) -> impl Widget + use<> {
+    demo_label("", DemoTextRole::Body, DemoTextColor::Text)
         .semantic_name(DELIVERY_NAME)
         .text_from(history.select(|samples| verdict(samples)))
 }
@@ -799,18 +774,13 @@ struct LaneChip {
 }
 
 impl LaneChip {
-    fn new(theme_reader: &DevThemeReader, routes: &RouteState, lane: Lane) -> Self {
+    fn new(routes: &RouteState, lane: Lane) -> Self {
         let view = routes.map.select(move |map| map.view(lane));
         let mut title = Flex::horizontal()
             .gap(8.0)
             .align_items(Alignment::Center)
             .with_item(
-                demo_label(
-                    theme_reader,
-                    lane.name(),
-                    DemoTextRole::CardTitle,
-                    DemoTextColor::Text,
-                ),
+                demo_label(lane.name(), DemoTextRole::CardTitle, DemoTextColor::Text),
                 FlexItem::flex(1.0),
             );
         if let Some(switch) = lane.switch() {
@@ -830,7 +800,6 @@ impl LaneChip {
             .alignment(Alignment::Stretch)
             .with_child(title)
             .with_child(demo_label(
-                theme_reader,
                 lane.kind(),
                 DemoTextRole::Metadata,
                 DemoTextColor::Muted,
@@ -844,10 +813,8 @@ impl LaneChip {
             );
         }
         content = content.with_child(
-            demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .text_from(routes.map.select(move |map| map.view(lane).status())),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+                .text_from(routes.map.select(move |map| map.view(lane).status())),
         );
         let seen = view.get();
         Self {

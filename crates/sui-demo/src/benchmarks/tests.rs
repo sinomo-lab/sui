@@ -45,7 +45,7 @@ fn retained_text_benchmark_scroll_bar_uses_themed_metrics() {
     let output = render_widget_with_size(
         RETAINED_TEXT_BENCHMARK_TITLE,
         Size::new(520.0, 360.0),
-        in_theme(theme, super::build_retained_text_benchmark_with_theme),
+        ThemeScope::fixed(theme, super::build_retained_text_benchmark()),
     );
     let scroll_bar = output
         .semantics

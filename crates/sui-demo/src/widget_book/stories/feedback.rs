@@ -71,8 +71,7 @@ pub(super) const STORIES: [Story; 7] = [
     },
 ];
 
-fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn progress_bar(_ctx: &StoryCtx) -> Vec<Section> {
     let values = [0.0, 35.0, 72.0, 100.0];
     let tones = [
         SemanticTone::Accent,
@@ -100,14 +99,8 @@ fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
         })
         .collect();
     vec![
-        grid(
-            theme,
-            "Tones and values",
-            &["0%", "35%", "72%", "100%"],
-            rows,
-        ),
+        grid("Tones and values", &["0%", "35%", "72%", "100%"], rows),
         strip(
-            theme,
             "Without value",
             vec![
                 (
@@ -134,10 +127,8 @@ fn progress_bar(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn spinner(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn spinner(_ctx: &StoryCtx) -> Vec<Section> {
     vec![strip(
-        theme,
         "",
         vec![
             ("Small", boxed(Spinner::new("Loading small").size(16.0))),
@@ -154,8 +145,7 @@ fn spinner(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn status_badge(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn status_badge(_ctx: &StoryCtx) -> Vec<Section> {
     let icons = [
         IconGlyph::Hourglass,
         IconGlyph::Sparkles,
@@ -178,18 +168,15 @@ fn status_badge(ctx: &StoryCtx) -> Vec<Section> {
         .collect();
     let columns: Vec<&str> = TONES.iter().map(|tone| tone_label(*tone)).collect();
     vec![grid(
-        theme,
         "Tones",
         &columns,
         vec![("Label", plain), ("Icon", with_icon)],
     )]
 }
 
-fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn placement_badge(_ctx: &StoryCtx) -> Vec<Section> {
     vec![
         strip(
-            theme,
             "Placement badge",
             vec![
                 (
@@ -214,7 +201,6 @@ fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "Coverage dots",
             vec![
                 (
@@ -238,8 +224,7 @@ fn placement_badge(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn signal_meter(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn signal_meter(_ctx: &StoryCtx) -> Vec<Section> {
     let meter = |name: &str, level: f32, tone: SemanticTone, active: bool| {
         SignalMeter::new(name)
             .level(level)
@@ -249,7 +234,6 @@ fn signal_meter(ctx: &StoryCtx) -> Vec<Section> {
             .size(Size::new(92.0, 30.0))
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -300,10 +284,8 @@ fn status_bar(_ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn empty_state(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn empty_state(_ctx: &StoryCtx) -> Vec<Section> {
     vec![strip(
-        theme,
         "",
         vec![
             (

@@ -8,11 +8,11 @@ use sui::prelude::*;
 use sui::{Rect, WidgetPodMutVisitor, WidgetPodVisitor};
 
 use super::registry::{Category, Story, StoryCtx, stories, stories_in};
-use super::specimen::{ColorDot, Section, Stage};
-use super::{BookState, BookTheme, GALLERY_SCROLL_NAME};
-use crate::app::{DemoTextRole, DevThemeReader, demo_mono_text_style, demo_text_style};
+use super::specimen::{Caption, ColorDot, Section, Stage};
+use super::{BookState, GALLERY_SCROLL_NAME};
+use crate::app::DemoTextRole;
 use crate::demo_support::{
-    CenteredContentWidth, DemoTextColor, MaximumWidth, NamedSection, demo_label,
+    CenteredContentWidth, DemoTextColor, MaximumWidth, NamedSection, demo_label, demo_mono_label,
 };
 
 /// Widest the page content grows before centering in wide windows.
@@ -70,10 +70,9 @@ pub(crate) fn matching_story_count(query: &str) -> usize {
         .count()
 }
 
+/// The page, built once: every item takes its theme from the book's scope.
 pub(crate) fn build_page(
     state: Rc<RefCell<BookState>>,
-    theme: BookTheme,
-    theme_reader: DevThemeReader,
     scroll_state: ScrollState,
 ) -> VirtualScrollView {
     let mut page = VirtualScrollView::new()
@@ -84,19 +83,13 @@ pub(crate) fn build_page(
         .gap(0.0);
     for item in page_items() {
         page = match item {
-            PageItem::Intro => page.with_child(Filtered::new(
-                || true,
-                32.0,
-                centered(intro(Rc::clone(&theme_reader))),
-            )),
+            PageItem::Intro => page.with_child(Filtered::new(|| true, 32.0, centered(intro()))),
             PageItem::Category(category) => {
                 let visible_state = Rc::clone(&state);
                 page.with_child(Filtered::new(
                     move || category_has_matches(category, &visible_state.borrow().query),
                     20.0,
-                    themed(&theme, move |theme| {
-                        centered(category_header(category, theme))
-                    }),
+                    centered(category_header(category)),
                 ))
             }
             PageItem::Story(story) => {
@@ -104,7 +97,7 @@ pub(crate) fn build_page(
                 page.with_child(Filtered::new(
                     move || story.matches(&visible_state.borrow().query),
                     44.0,
-                    themed(&theme, move |theme| centered(story_block(story, theme))),
+                    centered(story_block(story)),
                 ))
             }
             PageItem::NoResults => {
@@ -112,7 +105,7 @@ pub(crate) fn build_page(
                 page.with_child(Filtered::new(
                     move || matching_story_count(&visible_state.borrow().query) == 0,
                     0.0,
-                    centered(no_results(Rc::clone(&theme_reader))),
+                    centered(no_results()),
                 ))
             }
         };
@@ -127,26 +120,13 @@ where
     CenteredContentWidth::new(PAGE_MAX_WIDTH, child)
 }
 
-/// Rebuilds `build` whenever the book's theme changes. The widgets of a
-/// block take their theme from the book's scope; a block is built again for
-/// what it derives from the theme itself: its text styles and the colors it
-/// picks from the palette.
-fn themed<W, F>(theme: &BookTheme, build: F) -> RebuildOnChange<DefaultTheme>
-where
-    W: Widget + 'static,
-    F: Fn(DefaultTheme) -> W + 'static,
-{
-    RebuildOnChange::key_from(theme.clone(), move |theme| WidgetPod::new(build(*theme)))
-}
-
-fn intro(theme_reader: DevThemeReader) -> impl Widget {
+fn intro() -> impl Widget {
     let components = stories().len();
     let categories = Category::ALL.len();
     Stack::vertical()
         .gap(6.0)
         .alignment(Alignment::Start)
         .with_child(demo_label(
-            &theme_reader,
             "Widget Book",
             DemoTextRole::PageTitle,
             DemoTextColor::Text,
@@ -154,32 +134,28 @@ fn intro(theme_reader: DevThemeReader) -> impl Widget {
         .with_child(MaximumWidth::new(
             TEXT_MAX_WIDTH,
             demo_label(
-                &theme_reader,
                 "Every SUI component and its variations on one page. Jump from the sidebar, filter by name, and switch themes to compare.",
                 DemoTextRole::Body,
                 DemoTextColor::Muted,
             ),
         ))
         .with_child(demo_label(
-            &theme_reader,
             format!("{components} components in {categories} categories"),
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
         ))
 }
 
-fn no_results(theme_reader: DevThemeReader) -> impl Widget {
+fn no_results() -> impl Widget {
     Stack::vertical()
         .gap(6.0)
         .alignment(Alignment::Start)
         .with_child(demo_label(
-            &theme_reader,
             "No components match your filter",
             DemoTextRole::Emphasis,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            &theme_reader,
             "Try a component name like Button, or a concept like progress or color.",
             DemoTextRole::Supporting,
             DemoTextColor::Muted,
@@ -190,8 +166,7 @@ pub(crate) fn category_region_name(category: Category) -> String {
     format!("{} category", category.title())
 }
 
-fn category_header(category: Category, theme: DefaultTheme) -> impl Widget {
-    let hue = theme.decorative.get(category.hue()).solid;
+fn category_header(category: Category) -> impl Widget {
     let count = stories_in(category).count();
     let count_label = if count == 1 {
         "1 component".to_string()
@@ -207,29 +182,32 @@ fn category_header(category: Category, theme: DefaultTheme) -> impl Widget {
                 Stack::horizontal()
                     .gap(10.0)
                     .alignment(Alignment::Center)
-                    .with_child(ColorDot::new(10.0, move || hue))
-                    .with_child(Label::new(category.title()).text_style(demo_text_style(
-                        theme,
+                    .with_child(ColorDot::new(10.0, move |theme| {
+                        theme.decorative.get(category.hue()).solid
+                    }))
+                    .with_child(demo_label(
+                        category.title(),
                         DemoTextRole::SectionTitle,
-                        theme.palette.text,
-                    )))
-                    .with_child(Label::new(count_label).text_style(demo_text_style(
-                        theme,
+                        DemoTextColor::Text,
+                    ))
+                    .with_child(demo_label(
+                        count_label,
                         DemoTextRole::Metadata,
-                        theme.palette.text_muted,
-                    ))),
+                        DemoTextColor::Muted,
+                    )),
             )
-            .with_child(Label::new(category.summary()).text_style(demo_text_style(
-                theme,
+            .with_child(demo_label(
+                category.summary(),
                 DemoTextRole::Supporting,
-                theme.palette.text_muted,
-            )))
+                DemoTextColor::Muted,
+            ))
             .with_child(Separator::horizontal()),
     )
 }
 
-pub(crate) fn story_block(story: &'static Story, theme: DefaultTheme) -> impl Widget {
-    let sections = (story.build)(&StoryCtx::new(theme));
+/// A story's block, in the theme of the scope it is shown under.
+pub(crate) fn story_block(story: &'static Story) -> impl Widget {
+    let sections = (story.build)(&StoryCtx);
     NamedSection::new(
         story.region_name(),
         Stack::vertical()
@@ -241,41 +219,46 @@ pub(crate) fn story_block(story: &'static Story, theme: DefaultTheme) -> impl Wi
                     .gap(12.0)
                     .wrap(FlexWrap::Wrap)
                     .align_items(Alignment::Center)
-                    .with_child(Label::new(story.title).text_style(demo_text_style(
-                        theme,
+                    .with_child(demo_label(
+                        story.title,
                         DemoTextRole::Emphasis,
-                        theme.palette.text,
-                    )))
-                    .with_child(Label::new(story.api).text_style(demo_mono_text_style(
-                        theme,
+                        DemoTextColor::Text,
+                    ))
+                    .with_child(demo_mono_label(
+                        story.api,
                         DemoTextRole::Metadata,
-                        theme.palette.text_muted,
-                    ))),
+                        |theme| theme.palette.text_muted,
+                    )),
             )
             .with_child(MaximumWidth::new(
                 TEXT_MAX_WIDTH,
-                Label::new(story.summary).text_style(demo_text_style(
-                    theme,
+                demo_label(
+                    story.summary,
                     DemoTextRole::Supporting,
-                    theme.palette.text_muted,
-                )),
+                    DemoTextColor::Muted,
+                ),
             ))
             .with_child(SizedBox::new().height(4.0))
-            .with_child(Stage::new(section_stack(sections, theme))),
+            .with_child(Stage::new(section_stack(sections))),
     )
 }
 
-fn section_stack(sections: Vec<Section>, theme: DefaultTheme) -> Stack {
+fn section_stack(sections: Vec<Section>) -> Stack {
     sections.into_iter().fold(
         Stack::vertical().gap(24.0).alignment(Alignment::Start),
         |stack, section| {
             let mut column = Stack::vertical().gap(12.0).alignment(Alignment::Start);
             if let Some(caption) = section.caption {
-                column = column.with_child(Label::new(caption).text_style(demo_text_style(
-                    theme,
-                    DemoTextRole::CardTitle,
-                    theme.palette.text,
-                )));
+                let caption = match caption {
+                    Caption::Text(text) => {
+                        demo_label(text, DemoTextRole::CardTitle, DemoTextColor::Text)
+                    }
+                    Caption::FromTheme(text) => {
+                        demo_label("", DemoTextRole::CardTitle, DemoTextColor::Text)
+                            .text_with_theme(text)
+                    }
+                };
+                column = column.with_child(caption);
             }
             stack.with_child(column.with_child(BoxedChild::new(section.content)))
         },

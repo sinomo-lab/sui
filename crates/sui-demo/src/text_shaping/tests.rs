@@ -145,10 +145,10 @@ fn line_breaking_follows_the_width() -> Result<()> {
 }
 
 #[test]
-fn text_shaping_repaints_when_the_theme_reader_changes() -> Result<()> {
-    assert_widget_repaints_after_theme_change(
+fn text_shaping_follows_the_theme_of_its_scope() -> Result<()> {
+    assert_widget_follows_its_theme_scope(
         TEXT_SHAPING_VIEW_TITLE,
         Size::new(900.0, 700.0),
-        build_text_shaping_surface_with_theme,
+        build_text_shaping_surface(),
     )
 }

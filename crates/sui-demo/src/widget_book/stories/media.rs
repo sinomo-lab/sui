@@ -101,7 +101,6 @@ pub(super) const STORIES: [Story; 10] = [
 ];
 
 fn typography(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let roles = [
         ("Page title", DemoTextRole::PageTitle, "Widget Book"),
         (
@@ -135,14 +134,10 @@ fn typography(ctx: &StoryCtx) -> Vec<Section> {
             vec![boxed(ctx.mono("let pending = cache_hits + 1;"))],
         )))
         .collect();
-    vec![Section::new(
-        "Roles",
-        SpecimenGrid::new(theme, &[""], rows, false),
-    )]
+    vec![Section::new("Roles", SpecimenGrid::new(&[""], rows, false))]
 }
 
-fn icons(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn icons(_ctx: &StoryCtx) -> Vec<Section> {
     let names: Vec<String> = BUILTIN_ICON_GLYPHS
         .iter()
         .map(|glyph| format!("{glyph:?}"))
@@ -157,20 +152,18 @@ fn icons(ctx: &StoryCtx) -> Vec<Section> {
                     SizedBox::new().width(72.0).child(Align::center(
                         Icon::new(*glyph)
                             .size(20.0)
-                            .color(theme.palette.text)
+                            .color_with_theme(|theme| theme.palette.text)
                             .semantic_name(name),
                     )),
                 ),
             )
         })
         .collect();
-    vec![strip(theme, "", items)]
+    vec![strip("", items)]
 }
 
 fn link(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -195,23 +188,26 @@ fn link(ctx: &StoryCtx) -> Vec<Section> {
             ),
             (
                 "Rich text",
-                boxed(sized(
-                    300.0,
-                    RichText::from_plain_text(
-                        "Rich text wraps across lines and keeps its layout retained between frames.",
-                        TextStyle {
-                            color: theme.palette.text,
-                            ..theme.body_text_style()
-                        },
-                    ),
-                )),
+                // Rich text takes a fixed style, so it is built from the
+                // theme.
+                boxed(ctx.from_theme(|theme| {
+                    sized(
+                        300.0,
+                        RichText::from_plain_text(
+                            "Rich text wraps across lines and keeps its layout retained between frames.",
+                            TextStyle {
+                                color: theme.palette.text,
+                                ..theme.body_text_style()
+                            },
+                        ),
+                    )
+                })),
             ),
         ],
     )]
 }
 
-fn rich_document(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn rich_document(_ctx: &StoryCtx) -> Vec<Section> {
     let document = RichDocumentModel::from_markdown(
         r#"## Retained rich document
 
@@ -268,7 +264,6 @@ Watch the status until the stage reports **settled**.
                 .child(RichDocumentView::new(table)),
         ),
         strip(
-            theme,
             "Style",
             vec![
                 ("Article", styled(RichDocumentView::new(headed()))),
@@ -282,18 +277,21 @@ Watch the status until the stage reports **settled**.
 }
 
 fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let decorative = |hue| theme.decorative.get(hue).solid;
     let swatch =
         |name: &str, color: Color| ColorSwatch::new(name, color).size(Size::new(56.0, 32.0));
+    // A swatch and a palette show colors of the theme as their content, so
+    // they are built from it.
     vec![
         strip(
-            theme,
             "Swatches",
             vec![
                 (
                     "Opaque",
-                    boxed(swatch(COLOR_SWATCH_NAME, theme.colors.primary)),
+                    boxed(
+                        ctx.from_theme(move |theme| {
+                            swatch(COLOR_SWATCH_NAME, theme.colors.primary)
+                        }),
+                    ),
                 ),
                 (
                     "Translucent",
@@ -308,26 +306,28 @@ fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
                 ),
                 (
                     "Read only",
-                    boxed(swatch("Locked swatch", theme.colors.secondary).read_only(true)),
+                    boxed(ctx.from_theme(move |theme| {
+                        swatch("Locked swatch", theme.colors.secondary).read_only(true)
+                    })),
                 ),
             ],
         ),
         example(
             "Palette",
-            ColorPalette::new("Document palette")
-                .columns(9)
-                .swatch_size(28.0)
-                .swatches(
-                    DecorativeHue::ALL
-                        .map(|hue| ColorPaletteSwatch::new(format!("{hue:?}"), decorative(hue))),
-                )
-                .selected(6),
+            ctx.from_theme(|theme| {
+                ColorPalette::new("Document palette")
+                    .columns(9)
+                    .swatch_size(28.0)
+                    .swatches(DecorativeHue::ALL.map(|hue| {
+                        ColorPaletteSwatch::new(format!("{hue:?}"), theme.decorative.get(hue).solid)
+                    }))
+                    .selected(6)
+            }),
         ),
     ]
 }
 
-fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn color_picker(_ctx: &StoryCtx) -> Vec<Section> {
     vec![
         example(
             "HDR color picker",
@@ -340,7 +340,6 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
                 )),
         ),
         strip(
-            theme,
             "Simple color picker",
             vec![
                 (
@@ -395,22 +394,24 @@ fn color_picker(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let decorative = |hue| theme.decorative.get(hue).solid;
-    let brush = |name: &str, color: Color, size: f32, opacity: f32, shape| {
-        BrushPreview::new(name)
-            .spec(BrushPreviewSpec::new(color, size, opacity, shape))
-            .size(Size::new(240.0, 56.0))
+    // A brush is drawn in a decorative color of the theme, which its spec
+    // takes as a fixed color, so each preview is built from the theme.
+    let brush = |name: &'static str, hue: DecorativeHue, size: f32, opacity: f32, shape| {
+        ctx.from_theme(move |theme| {
+            let color = theme.decorative.get(hue).solid;
+            BrushPreview::new(name)
+                .spec(BrushPreviewSpec::new(color, size, opacity, shape))
+                .size(Size::new(240.0, 56.0))
+        })
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
                 "Round, opaque",
                 boxed(brush(
                     "Round brush",
-                    decorative(DecorativeHue::Blue),
+                    DecorativeHue::Blue,
                     24.0,
                     1.0,
                     BrushPreviewShape::Round,
@@ -420,7 +421,7 @@ fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
                 "Round, 40% opacity",
                 boxed(brush(
                     "Soft brush",
-                    decorative(DecorativeHue::Magenta),
+                    DecorativeHue::Magenta,
                     32.0,
                     0.4,
                     BrushPreviewShape::Round,
@@ -430,7 +431,7 @@ fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
                 "Square",
                 boxed(brush(
                     "Square brush",
-                    decorative(DecorativeHue::Green),
+                    DecorativeHue::Green,
                     16.0,
                     0.85,
                     BrushPreviewShape::Square,
@@ -440,18 +441,16 @@ fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn image(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn image(_ctx: &StoryCtx) -> Vec<Section> {
     let framed = |label: &str, fit: ImageFit| {
         Image::new(WIDGET_BOOK_IMAGE_HANDLE)
             .semantic_name(label)
             .fit(fit)
             .size(Size::new(120.0, 84.0))
-            .background(theme.palette.control)
+            .background_with_theme(|theme| theme.palette.control)
             .corner_radius(8.0)
     };
     vec![strip(
-        theme,
         "Fit",
         vec![
             (
@@ -466,9 +465,6 @@ fn image(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn canvas(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let blue = theme.decorative.get(DecorativeHue::Blue).solid;
-    let orange = theme.decorative.get(DecorativeHue::Orange).solid;
     // The document origin maps to the canvas center; pan so the drawing's
     // center (256, 146) lands there.
     let zoom = 0.9;
@@ -486,7 +482,11 @@ fn canvas(ctx: &StoryCtx) -> Vec<Section> {
                 CanvasRuler::horizontal("Canvas horizontal ruler", document)
                     .viewport(viewport, Size::new(440.0, 26.0)),
             ))
-            .with_child(
+            // The shapes are drawn in decorative colors of the theme, so the
+            // canvas is built from it.
+            .with_child(ctx.from_theme(move |theme| {
+                let blue = theme.decorative.get(DecorativeHue::Blue).solid;
+                let orange = theme.decorative.get(DecorativeHue::Orange).solid;
                 SizedBox::new().width(440.0).height(220.0).child(
                     Canvas::new("Vector canvas")
                         .desired_size(Size::new(440.0, 220.0))
@@ -506,24 +506,27 @@ fn canvas(ctx: &StoryCtx) -> Vec<Section> {
                             Rect::new(100.0, 96.0, 150.0, 40.0),
                             Button::new("Hosted widget"),
                         ),
-                ),
-            ),
+                )
+            })),
     )]
 }
 
 fn pixel_canvas(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let blue = theme.decorative.get(DecorativeHue::Blue).solid;
-    let amber = theme.decorative.get(DecorativeHue::Amber).solid;
     vec![example(
         "",
-        SizedBox::new().width(360.0).height(180.0).child(
-            PixelCanvas::from_fn("Pixel canvas", 16, 12, |x, y| {
-                if (x + y) % 2 == 0 { blue } else { amber }
-            })
-            .state(PixelCanvasState::new())
-            .desired_size(Size::new(360.0, 180.0))
-            .fit_on_first_layout(true),
-        ),
+        // The pixels are decorative colors of the theme, so the canvas is
+        // built from it.
+        ctx.from_theme(|theme| {
+            let blue = theme.decorative.get(DecorativeHue::Blue).solid;
+            let amber = theme.decorative.get(DecorativeHue::Amber).solid;
+            SizedBox::new().width(360.0).height(180.0).child(
+                PixelCanvas::from_fn("Pixel canvas", 16, 12, |x, y| {
+                    if (x + y) % 2 == 0 { blue } else { amber }
+                })
+                .state(PixelCanvasState::new())
+                .desired_size(Size::new(360.0, 180.0))
+                .fit_on_first_layout(true),
+            )
+        }),
     )]
 }

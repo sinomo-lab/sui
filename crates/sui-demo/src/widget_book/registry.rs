@@ -6,7 +6,8 @@ use sui::prelude::*;
 
 use super::specimen::Section;
 use super::stories;
-use crate::app::{DemoTextRole, demo_mono_text_style, demo_text_style};
+use crate::app::DemoTextRole;
+use crate::demo_support::{DemoTextColor, FromTheme, demo_label, demo_mono_label};
 
 /// Page sections, in page order. Each category owns one decorative hue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,49 +134,47 @@ pub(crate) fn story(id: &str) -> Option<&'static Story> {
     stories().iter().find(|story| story.id == id)
 }
 
-/// The theme and text helpers a story builds its specimens with. Story
-/// blocks are rebuilt when the book's theme changes, so specimens take the
-/// resolved theme directly.
-#[derive(Clone, Copy)]
-pub(crate) struct StoryCtx {
-    pub(crate) theme: DefaultTheme,
-}
+/// The helpers a story builds its specimens with. A story is built once.
+/// Its widgets take the theme of the scope the story is shown under, and its
+/// labels make their text styles from that theme.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StoryCtx;
 
 impl StoryCtx {
-    pub(crate) fn new(theme: DefaultTheme) -> Self {
-        Self { theme }
-    }
-
-    /// The theme resized to a control size preset.
-    pub(crate) fn sized(&self, size: ControlSize) -> DefaultTheme {
-        self.theme.with_size(size)
-    }
-
     pub(crate) fn text(&self, text: impl Into<String>) -> Label {
-        Label::new(text).text_style(demo_text_style(
-            self.theme,
-            DemoTextRole::Body,
-            self.theme.palette.text,
-        ))
+        demo_label(text, DemoTextRole::Body, DemoTextColor::Text)
     }
 
     pub(crate) fn muted(&self, text: impl Into<String>) -> Label {
-        Label::new(text).text_style(demo_text_style(
-            self.theme,
-            DemoTextRole::Supporting,
-            self.theme.palette.text_muted,
-        ))
+        demo_label(text, DemoTextRole::Supporting, DemoTextColor::Muted)
     }
 
     pub(crate) fn styled(&self, text: impl Into<String>, role: DemoTextRole) -> Label {
-        Label::new(text).text_style(demo_text_style(self.theme, role, self.theme.palette.text))
+        demo_label(text, role, DemoTextColor::Text)
     }
 
     pub(crate) fn mono(&self, text: impl Into<String>) -> Label {
-        Label::new(text).text_style(demo_mono_text_style(
-            self.theme,
-            DemoTextRole::Supporting,
-            self.theme.palette.text,
-        ))
+        demo_mono_label(text, DemoTextRole::Supporting, |theme| theme.palette.text)
+    }
+
+    /// The widget `make` builds from the story's theme, built again when
+    /// that theme changes. It is for a specimen that hands a color of the
+    /// theme to a setter that takes a fixed one.
+    pub(crate) fn from_theme<W, F>(&self, make: F) -> FromTheme
+    where
+        W: Widget + 'static,
+        F: Fn(DefaultTheme) -> W + 'static,
+    {
+        FromTheme::new(make)
+    }
+
+    /// The widget `make` builds from the story's theme resized to a control
+    /// size preset, built again when that theme changes.
+    pub(crate) fn sized<W, F>(&self, size: ControlSize, make: F) -> FromTheme
+    where
+        W: Widget + 'static,
+        F: Fn(DefaultTheme) -> W + 'static,
+    {
+        FromTheme::new(move |theme| make(theme.with_size(size)))
     }
 }

@@ -18,9 +18,7 @@ use sui::{
 
 use self::board::{Asset, AssetKind, Board, Card, Column, Nudge};
 use self::widgets::{CardFrame, CardHint, CardSlot, ZoneFrame};
-use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
-#[cfg(test)]
-use crate::demo_support::default_theme_reader;
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 pub(crate) const DRAG_DROP_TAB_LABEL: &str = "Drag and drop";
@@ -100,7 +98,6 @@ fn asset_icon(kind: AssetKind) -> IconGlyph {
 /// What the page's parts share: the board, the log, and the zones' state.
 #[derive(Clone)]
 struct Page {
-    theme_reader: DevThemeReader,
     scope: DragDropScope,
     board: Signal<Board>,
     log: Signal<Vec<String>>,
@@ -113,9 +110,8 @@ struct Page {
 }
 
 impl Page {
-    fn new(theme_reader: DevThemeReader) -> Self {
+    fn new() -> Self {
         Self {
-            theme_reader,
             scope: DragDropScope::new(),
             board: Signal::named("Board", Board::new()),
             log: Signal::named(EVENT_LOG_NAME, Vec::new()),
@@ -176,13 +172,12 @@ impl Page {
     }
 }
 
-pub(crate) fn build_drag_drop_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    let page = Page::new(theme_reader);
-    let theme_reader = &page.theme_reader;
+pub(crate) fn build_drag_drop_demo() -> impl Widget {
+    let page = Page::new();
     let content = Stack::vertical()
         .gap(24.0)
         .alignment(Alignment::Stretch)
-        .with_child(header(theme_reader))
+        .with_child(header())
         .with_child(event_log(&page))
         .with_child(
             Flex::horizontal()
@@ -197,11 +192,10 @@ pub(crate) fn build_drag_drop_demo_with_theme(theme_reader: DevThemeReader) -> i
                 ),
         )
         .with_child(zones(&page));
-    let scroll = Background::new(
-        theme_reader().palette.surface,
+    let scroll = Background::from_theme(
+        |theme| theme.palette.surface,
         ScrollView::vertical(Padding::all(24.0, content)).name(DRAG_DROP_DEMO_SCROLL_NAME),
-    )
-    .brush_when(dev_theme_color(theme_reader, |theme| theme.palette.surface));
+    );
     host(&page, scroll)
 }
 
@@ -209,10 +203,7 @@ pub(crate) fn build_drag_drop_demo_with_theme(theme_reader: DevThemeReader) -> i
 #[cfg(test)]
 pub(crate) fn build_drag_drop_application() -> Application {
     App::new()
-        .window(
-            Window::new(DRAG_DROP_TAB_LABEL)
-                .root(build_drag_drop_demo_with_theme(default_theme_reader())),
-        )
+        .window(Window::new(DRAG_DROP_TAB_LABEL).root(build_drag_drop_demo()))
         .into_application()
 }
 
@@ -260,7 +251,6 @@ where
 
 /// A lifted card or asset chip under the pointer; text keeps the label.
 fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
-    let theme_reader = &page.theme_reader;
     match dragged.payload.custom_kind() {
         Some(CARD_KIND) => {
             let id = dragged.payload.custom_data::<CardRef>()?.id;
@@ -271,14 +261,8 @@ fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
                         Stack::vertical()
                             .gap(4.0)
                             .alignment(Alignment::Stretch)
+                            .with_child(demo_label(title, DemoTextRole::Body, DemoTextColor::Text))
                             .with_child(demo_label(
-                                theme_reader,
-                                title,
-                                DemoTextRole::Body,
-                                DemoTextColor::Text,
-                            ))
-                            .with_child(demo_label(
-                                theme_reader,
                                 format!("Moves · hold {} to copy", copy_key()),
                                 DemoTextRole::Metadata,
                                 DemoTextColor::Muted,
@@ -294,15 +278,10 @@ fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
             let asset = *dragged.payload.custom_data::<Asset>()?;
             Some(Box::new(
                 SizedBox::new().width(200.0).child(
-                    Surface::panel(chip_row(
-                        theme_reader,
-                        asset_icon(asset.kind),
-                        asset.name,
-                        "Attach",
-                    ))
-                    .elevation(SurfaceElevation::Medium)
-                    .padding(Insets::all(10.0))
-                    .fill_width(true),
+                    Surface::panel(chip_row(asset_icon(asset.kind), asset.name, "Attach"))
+                        .elevation(SurfaceElevation::Medium)
+                        .padding(Insets::all(10.0))
+                        .fill_width(true),
                 ),
             ))
         }
@@ -310,24 +289,21 @@ fn drag_preview(page: &Page, dragged: &DragPreview) -> Option<Box<dyn Widget>> {
     }
 }
 
-fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn header() -> impl Widget + use<> {
     Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             DRAG_DROP_TAB_LABEL,
             DemoTextRole::PageTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            theme_reader,
             SUMMARY,
             DemoTextRole::Supporting,
             DemoTextColor::Muted,
         ))
         .with_child(demo_label(
-            theme_reader,
             format!(
                 "Hold {} while dragging to copy · Esc cancels a drag · Alt and an arrow key move a focused card · Delete trashes it",
                 copy_key()
@@ -338,30 +314,26 @@ fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 fn event_log(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     Surface::field(
         SizedBox::new().height(128.0).child(
             Stack::vertical()
                 .gap(6.0)
                 .alignment(Alignment::Stretch)
                 .with_child(demo_label(
-                    theme_reader,
                     "Event log",
                     DemoTextRole::CardTitle,
                     DemoTextColor::Text,
                 ))
                 .with_child(
-                    demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-                        theme.palette.text
-                    })
-                    .semantic_name(EVENT_LOG_NAME)
-                    .text_from(page.log.select(|lines| {
-                        if lines.is_empty() {
-                            "Start a drag and each step shows up here.".to_string()
-                        } else {
-                            lines.join("\n")
-                        }
-                    })),
+                    demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+                        .semantic_name(EVENT_LOG_NAME)
+                        .text_from(page.log.select(|lines| {
+                            if lines.is_empty() {
+                                "Start a drag and each step shows up here.".to_string()
+                            } else {
+                                lines.join("\n")
+                            }
+                        })),
                 ),
         ),
     )
@@ -370,22 +342,16 @@ fn event_log(page: &Page) -> impl Widget + use<> {
 }
 
 /// An icon, a name, and a badge in a row.
-fn chip_row(
-    theme_reader: &DevThemeReader,
-    icon: IconGlyph,
-    name: &str,
-    badge: &str,
-) -> impl Widget + use<> {
+fn chip_row(icon: IconGlyph, name: &str, badge: &str) -> impl Widget + use<> {
     Flex::horizontal()
         .gap(8.0)
         .align_items(Alignment::Center)
         .with_child(Icon::new(icon).size(16.0))
         .with_item(
-            demo_label(theme_reader, name, DemoTextRole::Body, DemoTextColor::Text),
+            demo_label(name, DemoTextRole::Body, DemoTextColor::Text),
             FlexItem::flex(1.0),
         )
         .with_child(demo_label(
-            theme_reader,
             badge,
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
@@ -393,8 +359,7 @@ fn chip_row(
 }
 
 /// A shelf item: a drag handle and its row, on a field surface.
-fn shelf_chip(theme_reader: &DevThemeReader, icon: IconGlyph, name: &str, badge: &str) -> Surface {
-    let muted = Rc::clone(theme_reader);
+fn shelf_chip(icon: IconGlyph, name: &str, badge: &str) -> Surface {
     Surface::field(
         Flex::horizontal()
             .gap(8.0)
@@ -402,12 +367,9 @@ fn shelf_chip(theme_reader: &DevThemeReader, icon: IconGlyph, name: &str, badge:
             .with_child(
                 Icon::new(IconGlyph::Move)
                     .size(14.0)
-                    .color_when(move || muted().palette.text_muted),
+                    .color_with_theme(|theme| theme.palette.text_muted),
             )
-            .with_item(
-                chip_row(theme_reader, icon, name, badge),
-                FlexItem::flex(1.0),
-            ),
+            .with_item(chip_row(icon, name, badge), FlexItem::flex(1.0)),
     )
     .name(format!("Shelf item {name}"))
     .padding(Insets::all(8.0))
@@ -415,18 +377,15 @@ fn shelf_chip(theme_reader: &DevThemeReader, icon: IconGlyph, name: &str, badge:
 }
 
 fn shelf(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let mut items = Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             SHELF_NAME,
             DemoTextRole::CardTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            theme_reader,
             "Drop an asset on a card to attach it.",
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
@@ -436,7 +395,6 @@ fn shelf(page: &Page) -> impl Widget + use<> {
         let end = page.clone();
         items.push(
             Draggable::new(shelf_chip(
-                theme_reader,
                 asset_icon(asset.kind),
                 asset.name,
                 asset.kind.name(),
@@ -450,7 +408,6 @@ fn shelf(page: &Page) -> impl Widget + use<> {
         );
     }
     items.push(demo_label(
-        theme_reader,
         "Drop a snippet on a card to add it to the note.",
         DemoTextRole::Metadata,
         DemoTextColor::Muted,
@@ -459,7 +416,7 @@ fn shelf(page: &Page) -> impl Widget + use<> {
         let start = page.clone();
         let end = page.clone();
         items.push(
-            Draggable::new(shelf_chip(theme_reader, IconGlyph::Type, snippet, "Text"))
+            Draggable::new(shelf_chip(IconGlyph::Type, snippet, "Text"))
                 .scope(page.scope.clone())
                 .payload(move || DragPayload::text(snippet))
                 .effect(DropEffect::Copy)
@@ -492,7 +449,6 @@ fn board_view(page: &Page) -> impl Widget + use<> {
 }
 
 fn column_view(page: &Page, column: Column) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let cards = page
         .board
         .select(move |board| board.column(column).to_vec());
@@ -509,23 +465,13 @@ fn column_view(page: &Page, column: Column) -> impl Widget + use<> {
                     .gap(8.0)
                     .align_items(Alignment::Center)
                     .with_item(
-                        demo_label(
-                            theme_reader,
-                            column.name(),
-                            DemoTextRole::CardTitle,
-                            DemoTextColor::Text,
-                        ),
+                        demo_label(column.name(), DemoTextRole::CardTitle, DemoTextColor::Text),
                         FlexItem::flex(1.0),
                     )
                     .with_child(
-                        demo_label(
-                            theme_reader,
-                            "",
-                            DemoTextRole::Metadata,
-                            DemoTextColor::Muted,
-                        )
-                        .semantic_name(format!("{} count", column.name()))
-                        .text_from(count),
+                        demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted)
+                            .semantic_name(format!("{} count", column.name()))
+                            .text_from(count),
                     ),
             )
             .with_child(KeyedStack::vertical(
@@ -706,7 +652,6 @@ fn delete_card(page: &Page, id: u32) {
 }
 
 fn card_content(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let title = card.select(|card| card.title.clone());
     let note = card.select(|card| {
         if card.note.is_empty() {
@@ -716,7 +661,6 @@ fn card_content(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
         }
     });
     let attachments = card.select(|card| card.attachments.clone());
-    let chips = Rc::clone(theme_reader);
     Padding::all(
         12.0,
         Stack::vertical()
@@ -727,35 +671,27 @@ fn card_content(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
                     .gap(6.0)
                     .align_items(Alignment::Start)
                     .with_item(
-                        demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
-                            .text_from(title),
+                        demo_label("", DemoTextRole::Body, DemoTextColor::Text).text_from(title),
                         FlexItem::flex(1.0),
                     )
                     .with_child(card_menu(page, card)),
             )
             .with_child(
-                demo_label(
-                    theme_reader,
-                    "",
-                    DemoTextRole::Metadata,
-                    DemoTextColor::Muted,
-                )
-                .text_from(note),
+                demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(note),
             )
             .with_child(RebuildOnChange::key_from(attachments, move |attachments| {
-                WidgetPod::new(attachment_chips(&chips, attachments))
+                WidgetPod::new(attachment_chips(attachments))
             })),
     )
 }
 
-fn attachment_chips(theme_reader: &DevThemeReader, attachments: &[Asset]) -> Flex {
+fn attachment_chips(attachments: &[Asset]) -> Flex {
     let mut chips = Flex::horizontal()
         .align_items(Alignment::Start)
         .align_content(FlexAlignContent::Start)
         .gap(6.0)
         .wrap(FlexWrap::Wrap);
     for asset in attachments {
-        let color = Rc::clone(theme_reader);
         chips.push(
             Surface::field(
                 Stack::horizontal()
@@ -764,10 +700,9 @@ fn attachment_chips(theme_reader: &DevThemeReader, attachments: &[Asset]) -> Fle
                     .with_child(
                         Icon::new(asset_icon(asset.kind))
                             .size(12.0)
-                            .color_when(move || color().palette.text_muted),
+                            .color_with_theme(|theme| theme.palette.text_muted),
                     )
                     .with_child(demo_label(
-                        theme_reader,
                         asset.name,
                         DemoTextRole::Metadata,
                         DemoTextColor::Text,
@@ -830,7 +765,6 @@ fn card_menu(page: &Page, card: &Signal<Card>) -> impl Widget + use<> {
 /// The zone below a column's cards: cards dropped here go last, and a
 /// snippet dropped here becomes a new card.
 fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let hover = Signal::new(DropHover::Idle);
     let label = hover.select(|hover| {
         match hover {
@@ -849,13 +783,7 @@ fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
             &hover,
             Align::center(Padding::all(
                 8.0,
-                demo_label(
-                    theme_reader,
-                    "",
-                    DemoTextRole::Metadata,
-                    DemoTextColor::Muted,
-                )
-                .text_from(label),
+                demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(label),
             )),
         )
         .min_height(48.0),
@@ -908,17 +836,12 @@ fn zones(page: &Page) -> impl Widget + use<> {
 }
 
 /// A zone's heading: an icon and a title.
-fn zone_heading(
-    theme_reader: &DevThemeReader,
-    icon: IconGlyph,
-    title: &str,
-) -> impl Widget + use<> {
+fn zone_heading(icon: IconGlyph, title: &str) -> impl Widget + use<> {
     Stack::horizontal()
         .gap(8.0)
         .alignment(Alignment::Center)
         .with_child(Icon::new(icon).size(16.0))
         .with_child(demo_label(
-            theme_reader,
             title,
             DemoTextRole::CardTitle,
             DemoTextColor::Text,
@@ -926,7 +849,6 @@ fn zone_heading(
 }
 
 fn trash(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let hover = Signal::new(DropHover::Idle);
     let holds = page.board.select(|board| match board.deleted() {
         Some(card) => format!("Holds “{}”", card.title),
@@ -946,15 +868,10 @@ fn trash(page: &Page) -> impl Widget + use<> {
                 Stack::vertical()
                     .gap(10.0)
                     .alignment(Alignment::Start)
-                    .with_child(zone_heading(theme_reader, IconGlyph::Trash, TRASH_NAME))
+                    .with_child(zone_heading(IconGlyph::Trash, TRASH_NAME))
                     .with_child(
-                        demo_label(
-                            theme_reader,
-                            "",
-                            DemoTextRole::Metadata,
-                            DemoTextColor::Muted,
-                        )
-                        .text_from(holds),
+                        demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted)
+                            .text_from(holds),
                     )
                     .with_child(
                         Button::new(UNDO_LABEL)
@@ -995,7 +912,6 @@ fn trash(page: &Page) -> impl Widget + use<> {
 }
 
 fn text_field(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let hover = Signal::new(DropHover::Idle);
     let contents = page.field_text.select(|texts| {
         if texts.is_empty() {
@@ -1024,19 +940,14 @@ fn text_field(page: &Page) -> impl Widget + use<> {
                 Stack::vertical()
                     .gap(10.0)
                     .alignment(Alignment::Stretch)
-                    .with_child(zone_heading(theme_reader, IconGlyph::Type, "Text field"))
+                    .with_child(zone_heading(IconGlyph::Type, "Text field"))
                     .with_child(
-                        demo_label(
-                            theme_reader,
-                            "",
-                            DemoTextRole::Metadata,
-                            DemoTextColor::Muted,
-                        )
-                        .semantic_name(format!("{TEXT_FIELD_NAME} status"))
-                        .text_from(status),
+                        demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted)
+                            .semantic_name(format!("{TEXT_FIELD_NAME} status"))
+                            .text_from(status),
                     )
                     .with_child(
-                        demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+                        demo_label("", DemoTextRole::Body, DemoTextColor::Text)
                             .semantic_name(format!("{TEXT_FIELD_NAME} contents"))
                             .text_from(contents),
                     ),
@@ -1070,7 +981,6 @@ fn text_field(page: &Page) -> impl Widget + use<> {
 /// A palette in a scope of its own: it can only be dropped in its well, and
 /// drags from the board pass over the well untouched.
 fn locked_palette(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let scope = DragDropScope::new();
     let hover = Signal::new(DropHover::Idle);
     let held = Signal::new(false);
@@ -1092,14 +1002,13 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
             Stack::horizontal()
                 .gap(4.0)
                 .alignment(Alignment::Center)
-                .with_child(swatch_dot(theme_reader, DecorativeHue::Violet))
-                .with_child(swatch_dot(theme_reader, DecorativeHue::Magenta))
-                .with_child(swatch_dot(theme_reader, DecorativeHue::Orange))
-                .with_child(swatch_dot(theme_reader, DecorativeHue::Amber))
+                .with_child(swatch_dot(DecorativeHue::Violet))
+                .with_child(swatch_dot(DecorativeHue::Magenta))
+                .with_child(swatch_dot(DecorativeHue::Orange))
+                .with_child(swatch_dot(DecorativeHue::Amber))
                 .with_child(Padding::all(
                     4.0,
                     demo_label(
-                        theme_reader,
                         LOCKED_SWATCH_NAME,
                         DemoTextRole::Metadata,
                         DemoTextColor::Text,
@@ -1121,13 +1030,7 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
             &hover,
             Align::center(Padding::all(
                 10.0,
-                demo_label(
-                    theme_reader,
-                    "",
-                    DemoTextRole::Metadata,
-                    DemoTextColor::Muted,
-                )
-                .text_from(well_text),
+                demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(well_text),
             )),
         )
         .min_height(52.0),
@@ -1155,13 +1058,8 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
             Stack::vertical()
                 .gap(10.0)
                 .alignment(Alignment::Stretch)
-                .with_child(zone_heading(
-                    theme_reader,
-                    IconGlyph::Lock,
-                    "Locked palette",
-                ))
+                .with_child(zone_heading(IconGlyph::Lock, "Locked palette"))
                 .with_child(demo_label(
-                    theme_reader,
                     "Its own scope: the palette can't leave, and board drags don't get in.",
                     DemoTextRole::Metadata,
                     DemoTextColor::Muted,
@@ -1174,18 +1072,14 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
     )
 }
 
-fn swatch_dot(theme_reader: &DevThemeReader, hue: DecorativeHue) -> impl Widget + use<> {
-    Background::new(
-        theme_reader().decorative.get(hue).solid,
+fn swatch_dot(hue: DecorativeHue) -> impl Widget + use<> {
+    Background::from_theme(
+        move |theme| theme.decorative.get(hue).solid,
         SizedBox::new().width(14.0).height(14.0),
     )
-    .brush_when(dev_theme_color(theme_reader, move |theme| {
-        theme.decorative.get(hue).solid
-    }))
 }
 
 fn desktop_files(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let note = if cfg!(target_arch = "wasm32") {
         "Dropping files from your desktop works in the desktop app."
     } else {
@@ -1199,9 +1093,8 @@ fn desktop_files(page: &Page) -> impl Widget + use<> {
             Stack::vertical()
                 .gap(10.0)
                 .alignment(Alignment::Stretch)
-                .with_child(zone_heading(theme_reader, IconGlyph::File, FILES_NAME))
+                .with_child(zone_heading(IconGlyph::File, FILES_NAME))
                 .with_child(demo_label(
-                    theme_reader,
                     note,
                     DemoTextRole::Metadata,
                     DemoTextColor::Muted,

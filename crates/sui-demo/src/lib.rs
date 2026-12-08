@@ -36,9 +36,7 @@ pub fn build_shrinkwrap_application() -> Application {
         sui::WindowBuilder::new()
             .title("Shrinkwrap desktop profile")
             .initial_size(sui::Size::new(1280.0, 720.0))
-            .root(shrinkwrap_demo::build_shrinkwrap_demo_with_theme(
-                std::rc::Rc::new(sui::DefaultTheme::default),
-            )),
+            .root(shrinkwrap_demo::build_shrinkwrap_demo()),
     )
 }
 

@@ -18,7 +18,7 @@ use sui::{
 };
 
 use super::{CommandDemoState, code_panel, titled_section};
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(super) const EXPORT_LABEL: &str = "Export 24 thumbnails";
@@ -196,10 +196,7 @@ fn run(job: ExportJob, ctx: &mut EventCtx) {
     ctx.post_command(meter, EXPORT_START, job);
 }
 
-pub(super) fn section(
-    theme_reader: &DevThemeReader,
-    state: &CommandDemoState,
-) -> impl Widget + use<> {
+pub(super) fn section(state: &CommandDemoState) -> impl Widget + use<> {
     let export = &state.export;
     let start = {
         let export = export.clone();
@@ -210,7 +207,6 @@ pub(super) fn section(
         Button::new(CANCEL_LABEL).on_press(move || export.cancel())
     };
     titled_section(
-        theme_reader,
         "Background work",
         "The export runs on a worker thread with a clone of the command sender. It reports each thumbnail to the progress bar's command() with send_widget, and tells the window's listeners it finished with send_window: the status handler takes it from there.",
         Stack::vertical()
@@ -229,13 +225,12 @@ pub(super) fn section(
                         FlexItem::new().grow(1.0).basis(240.0).min_width(160.0),
                     )
                     .with_child(
-                        demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+                        demo_label("", DemoTextRole::Body, DemoTextColor::Text)
                             .semantic_name(EXPORT_STATUS_NAME)
                             .text_from(export.status.select(|status| status.text())),
                     ),
             )
             .with_child(code_panel(
-                theme_reader,
                 "Export code",
                 Signal::new(EXPORT_CODE.to_string()),
             )),

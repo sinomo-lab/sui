@@ -17,7 +17,7 @@ use sui::{
 
 use super::curves::easing_label;
 use super::{draw_text, hairline, paint_card, refresh_page, stroke_polyline};
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 pub(crate) const STUDIO_EDITOR_NAME: &str = "Timeline editor";
 pub(crate) const STUDIO_PLAY_LABEL: &str = "Play";
@@ -639,16 +639,16 @@ impl StudioState {
     }
 }
 
-pub(super) fn section(theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn section() -> impl Widget {
     let state = StudioState::new();
     Stack::vertical()
         .gap(12.0)
         .alignment(Alignment::Stretch)
-        .with_child(toolbar(state.clone(), Rc::clone(&theme_reader)))
+        .with_child(toolbar(state.clone()))
         .with_child(StudioEditor::new(state))
 }
 
-fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
+fn toolbar(state: StudioState) -> impl Widget {
     let play = state.clone();
     let play_enabled = state.clone();
     let pause = state.clone();
@@ -813,8 +813,7 @@ fn toolbar(state: StudioState, theme_reader: DevThemeReader) -> impl Widget {
         .with_child(
             Label::new(summary.summary())
                 .text_when(move || summary.summary())
-                .text_style_when(demo_text_style_when(
-                    &theme_reader,
+                .text_style_with_theme(demo_text_style_with_theme(
                     DemoTextRole::Metadata,
                     |theme| theme.palette.text_muted,
                 )),

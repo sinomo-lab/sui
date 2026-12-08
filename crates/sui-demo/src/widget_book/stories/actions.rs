@@ -66,7 +66,6 @@ pub(super) const STORIES: [Story; 6] = [
 type ButtonStyle = (&'static str, fn() -> Button);
 
 fn button(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let styles: [ButtonStyle; 5] = [
         ("Primary", || Button::primary("Export")),
         ("Default", || Button::new("Export")),
@@ -117,28 +116,32 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
     let tone_columns: Vec<&str> = TONES.iter().map(|tone| tone_label(*tone)).collect();
 
     vec![
-        grid(theme, "Styles and states", &state_columns, state_rows),
-        grid(theme, "Appearances and tones", &tone_columns, tone_rows),
+        grid("Styles and states", &state_columns, state_rows),
+        grid("Appearances and tones", &tone_columns, tone_rows),
         strip(
-            theme,
             "Sizes",
             vec![
                 (
                     "Small",
-                    boxed(Button::primary("Export").theme(ctx.sized(ControlSize::Small))),
+                    boxed(ctx.sized(ControlSize::Small, |theme| {
+                        Button::primary("Export").theme(theme)
+                    })),
                 ),
                 (
                     "Medium",
-                    boxed(Button::primary("Export").theme(ctx.sized(ControlSize::Medium))),
+                    boxed(ctx.sized(ControlSize::Medium, |theme| {
+                        Button::primary("Export").theme(theme)
+                    })),
                 ),
                 (
                     "Large",
-                    boxed(Button::primary("Export").theme(ctx.sized(ControlSize::Large))),
+                    boxed(ctx.sized(ControlSize::Large, |theme| {
+                        Button::primary("Export").theme(theme)
+                    })),
                 ),
             ],
         ),
         strip(
-            theme,
             "Content",
             vec![
                 ("Label", boxed(Button::new("Share"))),
@@ -153,7 +156,6 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let styles: [(&str, ButtonAppearance, SemanticTone); 4] = [
         ("Tonal", ButtonAppearance::Tonal, SemanticTone::Neutral),
         ("Ghost", ButtonAppearance::Ghost, SemanticTone::Neutral),
@@ -189,31 +191,27 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
         IconGlyph::MoreHorizontal,
     ];
     vec![
-        grid(theme, "Styles and states", &columns, rows),
+        grid("Styles and states", &columns, rows),
         strip(
-            theme,
             "Sizes",
             vec![
                 (
                     "Small",
-                    boxed(
-                        IconButton::new(IconGlyph::Add, "Add small")
-                            .theme(ctx.sized(ControlSize::Small)),
-                    ),
+                    boxed(ctx.sized(ControlSize::Small, |theme| {
+                        IconButton::new(IconGlyph::Add, "Add small").theme(theme)
+                    })),
                 ),
                 (
                     "Medium",
-                    boxed(
-                        IconButton::new(IconGlyph::Add, "Add medium")
-                            .theme(ctx.sized(ControlSize::Medium)),
-                    ),
+                    boxed(ctx.sized(ControlSize::Medium, |theme| {
+                        IconButton::new(IconGlyph::Add, "Add medium").theme(theme)
+                    })),
                 ),
                 (
                     "Large",
-                    boxed(
-                        IconButton::new(IconGlyph::Add, "Add large")
-                            .theme(ctx.sized(ControlSize::Large)),
-                    ),
+                    boxed(ctx.sized(ControlSize::Large, |theme| {
+                        IconButton::new(IconGlyph::Add, "Add large").theme(theme)
+                    })),
                 ),
             ],
         ),
@@ -227,13 +225,11 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn action_card(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn action_card(_ctx: &StoryCtx) -> Vec<Section> {
     let card =
         |title: &str, description: &str| ActionCard::new(title, description).min_width(240.0);
     vec![
         strip(
-            theme,
             "Decorative hues",
             vec![
                 (
@@ -263,7 +259,6 @@ fn action_card(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "States",
             vec![
                 (
@@ -291,8 +286,7 @@ fn action_card(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn toolbar(_ctx: &StoryCtx) -> Vec<Section> {
     let icon = |glyph: IconGlyph, label: &str| IconButton::new(glyph, label);
     let document_toolbar = Toolbar::horizontal()
         .name("Document toolbar")
@@ -314,7 +308,6 @@ fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
             SizedBox::new().width(520.0).child(document_toolbar),
         ),
         strip(
-            theme,
             "Command groups",
             vec![
                 (
@@ -352,8 +345,7 @@ fn toolbar(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn tool_palette(_ctx: &StoryCtx) -> Vec<Section> {
     let tools = || {
         [
             ToolPaletteItem::new(IconGlyph::Hand, "Move"),
@@ -363,7 +355,6 @@ fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
         ]
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -399,9 +390,7 @@ fn tool_palette(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn preset_strip(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -422,12 +411,12 @@ fn preset_strip(ctx: &StoryCtx) -> Vec<Section> {
             ),
             (
                 "Small",
-                boxed(
+                boxed(ctx.sized(ControlSize::Small, |theme| {
                     PresetStrip::new("Small presets")
                         .presets(["1x", "2x", "3x"])
                         .selected(1)
-                        .theme(ctx.sized(ControlSize::Small)),
-                ),
+                        .theme(theme)
+                })),
             ),
         ],
     )]

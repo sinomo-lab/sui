@@ -34,7 +34,7 @@ pub(super) fn inspector(page: &Page) -> impl Widget + use<> {
             ([], []) => WidgetPod::new(nothing_selected(&page)),
             ([node], []) => WidgetPod::new(node_inspector(&page, node)),
             ([], [edge]) => WidgetPod::new(edge_inspector(&page, edge)),
-            (nodes, edges) => WidgetPod::new(many_selected(&page, nodes.len(), edges.len())),
+            (nodes, edges) => WidgetPod::new(many_selected(nodes.len(), edges.len())),
         }
     })
 }
@@ -54,22 +54,13 @@ fn nothing_selected(page: &Page) -> impl Widget + use<> {
         .alignment(Alignment::Stretch)
         .with_child(
             demo_label(
-                &page.theme_reader,
                 "Nothing selected. Click a node or an edge to edit it here.",
                 DemoTextRole::Supporting,
                 DemoTextColor::Muted,
             )
             .semantic_name(SELECTION_NAME),
         )
-        .with_child(
-            demo_label(
-                &page.theme_reader,
-                "",
-                DemoTextRole::Metadata,
-                DemoTextColor::Muted,
-            )
-            .text_from(summary),
-        )
+        .with_child(demo_label("", DemoTextRole::Metadata, DemoTextColor::Muted).text_from(summary))
 }
 
 fn node_inspector(page: &Page, id: &NodeId) -> impl Widget + use<> {
@@ -99,7 +90,6 @@ fn node_inspector(page: &Page, id: &NodeId) -> impl Widget + use<> {
         .alignment(Alignment::Stretch)
         .with_child(name)
         .with_child(demo_label(
-            &page.theme_reader,
             match node.data.op {
                 Op::Color { .. } => "Color: a hue and a lightness, set on the node",
                 Op::Number { .. } => "Number: a value from 0 to 1, set on the node",
@@ -114,11 +104,9 @@ fn node_inspector(page: &Page, id: &NodeId) -> impl Widget + use<> {
             DemoTextColor::Muted,
         ))
         .with_child(
-            demo_mono_label(&page.theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .semantic_name(INPUTS_NAME)
-            .text_from(inputs),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+                .semantic_name(INPUTS_NAME)
+                .text_from(inputs),
         )
 }
 
@@ -212,22 +200,16 @@ fn edge_inspector(page: &Page, id: &EdgeId) -> impl Widget + use<> {
         .gap(10.0)
         .alignment(Alignment::Stretch)
         .with_child(
-            demo_label(
-                &page.theme_reader,
-                "",
-                DemoTextRole::Body,
-                DemoTextColor::Text,
-            )
-            .semantic_name(SELECTION_NAME)
-            .text_from(title),
+            demo_label("", DemoTextRole::Body, DemoTextColor::Text)
+                .semantic_name(SELECTION_NAME)
+                .text_from(title),
         )
         .with_child(style)
         .with_child(animated)
 }
 
-fn many_selected(page: &Page, nodes: usize, edges: usize) -> impl Widget + use<> {
+fn many_selected(nodes: usize, edges: usize) -> impl Widget + use<> {
     demo_label(
-        &page.theme_reader,
         format!(
             "{} selected. The toolbar and the context menu act on all of them.",
             count_of(nodes, edges)

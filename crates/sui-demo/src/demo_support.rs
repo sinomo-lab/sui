@@ -3,22 +3,13 @@
 
 #![forbid(unsafe_code)]
 
-use std::rc::Rc;
-
 use sui::prelude::*;
 use sui::{
     Rect, SemanticsNode, SemanticsRole, TextStyle, ThemeTextToken, WidgetPodMutVisitor,
     WidgetPodVisitor, paint_text_line,
 };
 
-use crate::app::{
-    DemoTextRole, DevThemeReader, demo_mono_text_style_when, demo_text_style_when, dev_theme_color,
-};
-
-pub(crate) fn default_theme_reader() -> DevThemeReader {
-    let theme = DefaultTheme::default();
-    Rc::new(move || theme)
-}
+use crate::app::{DemoTextRole, demo_mono_text_style_with_theme, demo_text_style_with_theme};
 
 pub(crate) fn theme_mono_text_style(
     theme: DefaultTheme,
@@ -68,30 +59,93 @@ pub(crate) enum DemoTextColor {
     Muted,
 }
 
+/// A label in the text style of `role`, made from the theme of the scope the
+/// label is shown under.
 pub(crate) fn demo_label(
-    theme_reader: &DevThemeReader,
     text: impl Into<String>,
     role: DemoTextRole,
     color: DemoTextColor,
 ) -> Label {
-    Label::new(text).text_style_when(demo_text_style_when(theme_reader, role, move |theme| {
-        match color {
+    Label::new(text).text_style_with_theme(demo_text_style_with_theme(
+        role,
+        move |theme| match color {
             DemoTextColor::Text => theme.palette.text,
             DemoTextColor::Muted => theme.palette.text_muted,
-        }
-    }))
+        },
+    ))
 }
 
-pub(crate) fn demo_mono_label<F>(
-    theme_reader: &DevThemeReader,
-    text: impl Into<String>,
-    role: DemoTextRole,
-    color: F,
-) -> Label
+/// [`demo_label`] in the theme's monospace font and the color `color` picks
+/// from the theme.
+pub(crate) fn demo_mono_label<F>(text: impl Into<String>, role: DemoTextRole, color: F) -> Label
 where
-    F: Fn(DefaultTheme) -> Color + 'static,
+    F: Fn(&DefaultTheme) -> Color + 'static,
 {
-    Label::new(text).text_style_when(demo_mono_text_style_when(theme_reader, role, color))
+    Label::new(text).text_style_with_theme(demo_mono_text_style_with_theme(role, color))
+}
+
+/// Builds its child from the theme it inherits, and builds it again when
+/// that theme changes.
+///
+/// It is for what a widget is given once and cannot make from its theme
+/// itself: a theme derived from the inherited one, such as a size preset of
+/// it, or a palette color handed to a setter that takes a fixed color. A
+/// style, fill, or color a widget can make from its theme goes to its
+/// `_with_theme` setter instead, which keeps the widget and its state.
+pub(crate) struct FromTheme {
+    build: Box<dyn Fn(DefaultTheme) -> WidgetPod>,
+    built_for: DefaultTheme,
+    child: WidgetPod,
+}
+
+impl FromTheme {
+    pub(crate) fn new<W, F>(build: F) -> Self
+    where
+        W: Widget + 'static,
+        F: Fn(DefaultTheme) -> W + 'static,
+    {
+        let build = move |theme| WidgetPod::new(build(theme));
+        let built_for = DefaultTheme::default();
+        Self {
+            child: build(built_for),
+            build: Box::new(build),
+            built_for,
+        }
+    }
+}
+
+impl Widget for FromTheme {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        // Reading the theme here has the widget measured again when the
+        // theme changes.
+        let theme = ctx.theme();
+        if theme != self.built_for {
+            self.child = (self.build)(theme);
+            self.built_for = theme;
+            ctx.record_rebuild(std::any::type_name::<Self>(), "inherited theme changed");
+        }
+        self.child.measure(ctx, constraints)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.child.paint(ctx);
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        visitor.visit(&self.child);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        visitor.visit(&mut self.child);
+    }
 }
 
 pub(crate) struct MinimumWidth {
@@ -521,22 +575,10 @@ pub(crate) fn panel<W>(title: &str, subtitle: &str, body: W) -> impl Widget
 where
     W: Widget + 'static,
 {
-    panel_with_theme(default_theme_reader(), title, subtitle, body)
-}
-
-pub(crate) fn panel_with_theme<W>(
-    theme_reader: DevThemeReader,
-    title: &str,
-    subtitle: &str,
-    body: W,
-) -> impl Widget
-where
-    W: Widget + 'static,
-{
     CenteredContentWidth::new(
         GALLERY_CONTENT_MAX_WIDTH,
-        Background::new(
-            theme_reader().palette.surface,
+        Background::from_theme(
+            |theme| theme.palette.surface,
             Padding::all(
                 18.0,
                 Stack::vertical()
@@ -544,28 +586,15 @@ where
                     .alignment(Alignment::Stretch)
                     .with_child(MaximumWidth::new(
                         GALLERY_TEXT_MAX_WIDTH,
-                        demo_label(
-                            &theme_reader,
-                            title,
-                            DemoTextRole::SectionTitle,
-                            DemoTextColor::Text,
-                        ),
+                        demo_label(title, DemoTextRole::SectionTitle, DemoTextColor::Text),
                     ))
                     .with_child(MaximumWidth::new(
                         GALLERY_TEXT_MAX_WIDTH,
-                        demo_label(
-                            &theme_reader,
-                            subtitle,
-                            DemoTextRole::Supporting,
-                            DemoTextColor::Muted,
-                        ),
+                        demo_label(subtitle, DemoTextRole::Supporting, DemoTextColor::Muted),
                     ))
                     .with_child(body),
             ),
-        )
-        .brush_when(dev_theme_color(&theme_reader, |theme| {
-            theme.palette.surface
-        })),
+        ),
     )
 }
 

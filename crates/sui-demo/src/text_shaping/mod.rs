@@ -14,7 +14,7 @@ use sui::Application;
 use sui::prelude::*;
 use sui::{Rect, SemanticsNode, SemanticsRole, WidgetPodMutVisitor, WidgetPodVisitor};
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style};
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use probes::{BidiProbe, MetricsProbe, SCRIPTS, ScriptTable};
@@ -37,15 +37,15 @@ const BIDI_TEXT: &str = "Order 42 from שלום ships to مرحبا today.";
 const BREAKING_TEXT: &str = "中文没有空格，可以在任意两个字之间换行。日本語も同じです。English breaks between words, and a long address like https://example.com/docs/text/shaping/line-breaking only breaks when nothing else fits.";
 const BREAKING_WIDTHS: (f64, f64) = (140.0, 620.0);
 
-pub fn build_text_shaping_surface_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub fn build_text_shaping_surface() -> impl Widget {
     let passed = Rc::new(Cell::new((0, SCRIPTS.len())));
     let content = Stack::vertical()
         .gap(18.0)
         .alignment(Alignment::Stretch)
-        .with_child(scripts_section(&theme_reader, passed))
-        .with_child(bidi_section(&theme_reader))
-        .with_child(breaking_section(&theme_reader))
-        .with_child(metrics_section(&theme_reader));
+        .with_child(scripts_section(passed))
+        .with_child(bidi_section())
+        .with_child(breaking_section())
+        .with_child(metrics_section());
     ScrollView::vertical(Padding::all(24.0, content)).name(TEXT_SHAPING_SCROLL_NAME)
 }
 
@@ -54,49 +54,37 @@ pub fn build_text_shaping_application() -> Application {
         .window(Window::new(TEXT_SHAPING_VIEW_TITLE).root(LivePerformanceRoot::new(
             TEXT_SHAPING_VIEW_TITLE,
             "Script samples that check themselves on this system, mixed-direction text, line breaking, and vertical metrics.",
-            build_text_shaping_surface_with_theme(default_theme_reader()),
+            build_text_shaping_surface(),
         )))
         .into_application()
 }
 
-fn section<W>(
-    theme_reader: &DevThemeReader,
-    name: &'static str,
-    subtitle: &'static str,
-    body: W,
-) -> impl Widget + use<W>
+fn section<W>(name: &'static str, subtitle: &'static str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
-    NamedSection::new(
-        name,
-        panel_with_theme(Rc::clone(theme_reader), name, subtitle, body),
-    )
+    NamedSection::new(name, panel(name, subtitle, body))
 }
 
 fn body() -> Stack {
     Stack::vertical().gap(12.0).alignment(Alignment::Stretch)
 }
 
-fn note(theme_reader: &DevThemeReader, text: &'static str) -> impl Widget + use<> {
+fn note(text: &'static str) -> impl Widget + use<> {
     MaximumWidth::new(
         GALLERY_TEXT_MAX_WIDTH,
-        demo_label(theme_reader, text, DemoTextRole::Body, DemoTextColor::Muted),
+        demo_label(text, DemoTextRole::Body, DemoTextColor::Muted),
     )
 }
 
-fn scripts_section(
-    theme_reader: &DevThemeReader,
-    passed: Rc<Cell<(usize, usize)>>,
-) -> impl Widget + use<> {
+fn scripts_section(passed: Rc<Cell<(usize, usize)>>) -> impl Widget + use<> {
     let summary = Rc::clone(&passed);
     section(
-        theme_reader,
         SCRIPTS_SECTION_NAME,
         "Each sample is laid out with the fonts this system has. A sample passes when no glyph is missing and its script shapes as it must: letters join, marks attach, conjuncts form, and emoji sequences stay together.",
         body()
             .with_child(
-                demo_label(theme_reader, "", DemoTextRole::Emphasis, DemoTextColor::Text)
+                demo_label("", DemoTextRole::Emphasis, DemoTextColor::Text)
                     .semantic_name(SCRIPTS_SUMMARY_NAME)
                     .text_when(move || {
                         let (passed, total) = summary.get();
@@ -113,26 +101,23 @@ fn scripts_section(
     )
 }
 
-fn bidi_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn bidi_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         BIDI_SECTION_NAME,
         "The same sentence mixes English, Hebrew, Arabic, and numbers. Blue underlines mark left-to-right runs and orange ones right-to-left runs.",
         body()
             .with_child(BidiProbe::new(BIDI_PROBE_NAME, BIDI_TEXT))
             .with_child(note(
-                theme_reader,
                 "Hebrew and Arabic read right to left, and numbers stay left to right inside them. The base direction only decides where the sentence starts and how its runs are ordered: at the left edge with English first, or at the right edge with the runs reversed.",
             )),
     )
 }
 
-fn breaking_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn breaking_section() -> impl Widget + use<> {
     let width = Signal::named(BREAKING_WIDTH_NAME, 320.0_f32);
     let read = width.clone();
     let write = width.clone();
     section(
-        theme_reader,
         BREAKING_SECTION_NAME,
         "Text wrapped to the width you choose. The box shows the width.",
         body()
@@ -152,21 +137,18 @@ fn breaking_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             )
             .with_child(WrapProbe::new(BREAKING_PROBE_NAME, width))
             .with_child(note(
-                theme_reader,
                 "Chinese and Japanese break between any two characters, and punctuation never starts a line. English breaks between words. The address breaks only when it is wider than the box on its own.",
             )),
     )
 }
 
-fn metrics_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn metrics_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         METRICS_SECTION_NAME,
         "A large sample with the font's vertical metrics drawn through it.",
         body()
             .with_child(MetricsProbe::new(METRICS_PROBE_NAME))
             .with_child(note(
-                theme_reader,
                 "Capital letters reach the cap height, and accents above them reach toward the ascent. Descenders such as g stop at the descent. The line box, the space a line takes, can be taller than both, and text is placed within it by its baseline.",
             )),
     )

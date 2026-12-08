@@ -99,7 +99,6 @@ where
 const FIELD_WIDTH: f32 = 180.0;
 
 fn text_input(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let make = |value: &'static str, placeholder: &'static str, icon: bool, read_only: bool| {
         move |preview, enabled: bool| {
             let mut input = TextInput::new("Layer name")
@@ -118,7 +117,6 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         grid(
-            theme,
             "Content and states",
             &field_columns(),
             field_rows(vec![
@@ -139,8 +137,7 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn password_input(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn password_input(_ctx: &StoryCtx) -> Vec<Section> {
     let make = |value: &'static str| {
         move |preview, enabled: bool| {
             sized(
@@ -154,15 +151,13 @@ fn password_input(ctx: &StoryCtx) -> Vec<Section> {
         }
     };
     vec![grid(
-        theme,
         "",
         &field_columns(),
         field_rows(vec![("Empty", make("")), ("Filled", make("sui-demo"))]),
     )]
 }
 
-fn date_time_input(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn date_time_input(_ctx: &StoryCtx) -> Vec<Section> {
     let make = |value: &'static str| {
         move |preview, enabled: bool| {
             sized(
@@ -175,7 +170,6 @@ fn date_time_input(ctx: &StoryCtx) -> Vec<Section> {
         }
     };
     vec![grid(
-        theme,
         "",
         &field_columns(),
         field_rows(vec![
@@ -186,7 +180,6 @@ fn date_time_input(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn number_input(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let make = |precision: usize, value: f64| {
         move |preview, enabled: bool| {
             sized(
@@ -226,7 +219,7 @@ fn number_input(ctx: &StoryCtx) -> Vec<Section> {
         .chain(["Disabled"])
         .collect();
     vec![
-        grid(theme, "Precision and states", &columns, rows),
+        grid("Precision and states", &columns, rows),
         size_strip(ctx, |size_theme| {
             sized(
                 140.0,
@@ -239,8 +232,7 @@ fn number_input(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn text_area(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn text_area(_ctx: &StoryCtx) -> Vec<Section> {
     let make = |value: &'static str| {
         move |preview, enabled: bool| {
             SizedBox::new().width(200.0).height(88.0).child(
@@ -253,7 +245,6 @@ fn text_area(ctx: &StoryCtx) -> Vec<Section> {
         }
     };
     vec![grid(
-        theme,
         "",
         &field_columns(),
         field_rows(vec![
@@ -264,7 +255,6 @@ fn text_area(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn select(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let modes = ["Normal", "Multiply", "Screen", "Overlay"];
     let make = |selected: Option<usize>| {
         move |preview, enabled: bool| {
@@ -307,7 +297,7 @@ fn select(ctx: &StoryCtx) -> Vec<Section> {
         .chain(["Disabled"])
         .collect();
     vec![
-        grid(theme, "Content and states", &columns, rows),
+        grid("Content and states", &columns, rows),
         example(
             "Open",
             sized(
@@ -318,7 +308,7 @@ fn select(ctx: &StoryCtx) -> Vec<Section> {
                     .show_inline(),
             ),
         ),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, move |size_theme| {
             sized(
                 FIELD_WIDTH,
                 Select::new("Sized blend mode")

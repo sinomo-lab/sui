@@ -8,7 +8,7 @@ use sui::{PointerEventKind, Rect, SemanticsNode, SemanticsRole, SemanticsValue, 
 use sui_runtime::{LayerOptions, PaintBoundaryMode};
 use sui_scene::{LayerCompositionMode, LayerProperties};
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 use crate::demo_support::*;
 
 pub const RETAINED_TEXT_BENCHMARK_TITLE: &str = "SUI Retained Text Scroll Benchmark";
@@ -657,10 +657,6 @@ pub fn build_animation_benchmark_application() -> Application {
 }
 
 pub fn build_retained_text_benchmark() -> impl Widget {
-    build_retained_text_benchmark_with_theme(default_theme_reader())
-}
-
-pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) -> impl Widget {
     const SECTION_COUNT: usize = 72;
     const PARAGRAPHS_PER_SECTION: usize = 4;
 
@@ -679,8 +675,7 @@ pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) ->
                     Label::new(
                         "The outer scroll view stays retained, the visible content stays dominated by wrapped labels, and the benchmark scrolls through enough sections to keep retained packet rebuilds focused on atlas text payloads.",
                     )
-                    .text_style_when(demo_text_style_when(
-                        &theme_reader,
+                    .text_style_with_theme(demo_text_style_with_theme(
                         DemoTextRole::Body,
                         |_| Color::rgba(0.38, 0.46, 0.56, 1.0),
                     )),
@@ -691,8 +686,7 @@ pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) ->
                     Label::new(
                         "Each section deliberately uses several long paragraphs so the per-frame upload delta is shaped by text submission rather than button chrome, icons, or image content.",
                     )
-                    .text_style_when(demo_text_style_when(
-                        &theme_reader,
+                    .text_style_with_theme(demo_text_style_with_theme(
                         DemoTextRole::Body,
                         |_| Color::rgba(0.42, 0.49, 0.58, 1.0),
                     )),
@@ -711,11 +705,9 @@ pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) ->
                         section_index,
                         paragraph_index,
                     ))
-                    .text_style_when(demo_text_style_when(
-                        &theme_reader,
-                        DemoTextRole::Body,
-                        |_| Color::rgba(0.36, 0.44, 0.53, 1.0),
-                    )),
+                    .text_style_with_theme(demo_text_style_with_theme(DemoTextRole::Body, |_| {
+                        Color::rgba(0.36, 0.44, 0.53, 1.0)
+                    })),
                 ),
             );
         }
@@ -727,16 +719,16 @@ pub fn build_retained_text_benchmark_with_theme(theme_reader: DevThemeReader) ->
                 Stack::vertical()
                     .gap(10.0)
                     .alignment(Alignment::Stretch)
-                    .with_child(Label::new(title).text_style_when(demo_text_style_when(
-                        &theme_reader,
-                        DemoTextRole::SectionTitle,
-                        |_| Color::rgba(0.11, 0.15, 0.21, 1.0),
-                    )))
-                    .with_child(Label::new(subtitle).text_style_when(demo_text_style_when(
-                        &theme_reader,
-                        DemoTextRole::Body,
-                        |_| Color::rgba(0.44, 0.51, 0.60, 1.0),
-                    )))
+                    .with_child(Label::new(title).text_style_with_theme(
+                        demo_text_style_with_theme(DemoTextRole::SectionTitle, |_| {
+                            Color::rgba(0.11, 0.15, 0.21, 1.0)
+                        }),
+                    ))
+                    .with_child(Label::new(subtitle).text_style_with_theme(
+                        demo_text_style_with_theme(DemoTextRole::Body, |_| {
+                            Color::rgba(0.44, 0.51, 0.60, 1.0)
+                        }),
+                    ))
                     .with_child(body),
             ),
         ));

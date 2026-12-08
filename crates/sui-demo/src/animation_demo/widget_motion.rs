@@ -2,19 +2,17 @@
 //! that times it. They follow the page's motion controls like every widget
 //! in the app.
 
-use std::rc::Rc;
-
 use sui::prelude::*;
 
 use super::millis;
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 const CARD_WIDTH: f32 = 280.0;
 
 /// What a card says about its motion, from the live theme.
 pub(super) type TokenLine = fn(&DefaultTheme) -> String;
 
-pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn gallery() -> impl Widget {
     let tile = FlexItem::new()
         .basis_gap_aware_fraction(1.0 / 3.0)
         .min_width(CARD_WIDTH);
@@ -25,7 +23,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         .align_items(Alignment::Stretch)
         .with_item(
             card(
-                &theme_reader,
                 "Buttons",
                 |theme| {
                     format!(
@@ -43,7 +40,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Choices",
                 |theme| {
                     format!(
@@ -61,7 +57,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Segmented control",
                 |theme| {
                     format!(
@@ -75,7 +70,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Tabs",
                 |theme| {
                     format!(
@@ -89,7 +83,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Tooltip",
                 |theme| {
                     format!(
@@ -107,7 +100,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Popover",
                 |theme| {
                     format!(
@@ -126,7 +118,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Select",
                 |theme| {
                     format!(
@@ -145,7 +136,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Text field",
                 |theme| {
                     format!(
@@ -161,7 +151,6 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
         .with_item(
             card(
-                &theme_reader,
                 "Slider",
                 |theme| {
                     format!(
@@ -177,30 +166,24 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         )
 }
 
-pub(super) fn card<W>(
-    theme_reader: &DevThemeReader,
-    title: &str,
-    token_line: TokenLine,
-    widget: W,
-) -> impl Widget + use<W>
+pub(super) fn card<W>(title: &str, token_line: TokenLine, widget: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
-    let token_theme = Rc::clone(theme_reader);
     Surface::panel(
         Stack::vertical()
             .gap(6.0)
             .alignment(Alignment::Stretch)
-            .with_child(Label::new(title).text_style_when(demo_text_style_when(
-                theme_reader,
-                DemoTextRole::CardTitle,
-                |theme| theme.palette.text,
-            )))
             .with_child(
-                Label::new(token_line(&theme_reader()))
-                    .text_when(move || token_line(&token_theme()))
-                    .text_style_when(demo_text_style_when(
-                        theme_reader,
+                Label::new(title).text_style_with_theme(demo_text_style_with_theme(
+                    DemoTextRole::CardTitle,
+                    |theme| theme.palette.text,
+                )),
+            )
+            .with_child(
+                Label::new("")
+                    .text_with_theme(token_line)
+                    .text_style_with_theme(demo_text_style_with_theme(
                         DemoTextRole::Metadata,
                         |theme| theme.palette.text_muted,
                     )),

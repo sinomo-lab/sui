@@ -11,7 +11,7 @@ use crate::settings::{
 };
 use crate::text_editor::build_text_editor_surface;
 use crate::text_rendering::build_text_rendering_page;
-use crate::text_shaping::build_text_shaping_surface_with_theme;
+use crate::text_shaping::build_text_shaping_surface;
 #[cfg(test)]
 use crate::widget_book::build_widget_book_gallery;
 use crate::widget_book::{build_widget_book_gallery_with_theme, register_widget_book_images};
@@ -33,20 +33,18 @@ use crate::animation_demo::{
     STUDIO_PLAY_LABEL, STUDIO_SECTION_NAME, UNDER_THE_HOOD_SECTION_NAME,
     WIDGET_MOTION_SECTION_NAME,
 };
-use crate::animation_demo::{ANIMATION_DEMO_TAB_LABEL, build_animation_demo_with_theme};
-use crate::command_demo::{
-    self, COMMAND_DEMO_TAB_LABEL, CommandDemoState, build_command_demo_with_theme,
-};
+use crate::animation_demo::{ANIMATION_DEMO_TAB_LABEL, build_animation_demo};
+use crate::command_demo::{self, COMMAND_DEMO_TAB_LABEL, CommandDemoState, build_command_demo};
 #[cfg(test)]
 use crate::command_demo::{COMMAND_DEMO_SCROLL_NAME, SEND_LABEL};
 #[cfg(test)]
 use crate::drag_drop_demo::DRAG_DROP_DEMO_SCROLL_NAME;
-use crate::drag_drop_demo::{DRAG_DROP_TAB_LABEL, build_drag_drop_demo_with_theme};
-use crate::editorial_demo::{EDITORIAL_TAB_LABEL, build_editorial_demo_with_theme};
+use crate::drag_drop_demo::{DRAG_DROP_TAB_LABEL, build_drag_drop_demo};
+use crate::editorial_demo::{EDITORIAL_TAB_LABEL, build_editorial_demo};
 #[cfg(test)]
 use crate::layout_demo::LAYOUT_DEMO_SCROLL_NAME;
-use crate::layout_demo::{LAYOUT_TAB_LABEL, build_layout_demo_with_theme};
-use crate::markdown_demo::build_markdown_render_demo_with_theme;
+use crate::layout_demo::{LAYOUT_TAB_LABEL, build_layout_demo};
+use crate::markdown_demo::build_markdown_render_demo;
 #[cfg(test)]
 use crate::markdown_demo::{
     MARKDOWN_RENDER_COOLDOWN_SECONDS, MARKDOWN_RENDER_DEMO_NAME, MARKDOWN_RENDER_SCROLL_NAME,
@@ -58,9 +56,9 @@ use crate::nodes_demo::{
     NODES_MAIN_GRAPH_NAME, NODES_MINIMAP_NAME,
 };
 #[cfg(feature = "nodes")]
-use crate::nodes_demo::{NODES_TAB_LABEL, build_nodes_demo_with_theme};
-use crate::paint_demo::{PAINT_TAB_LABEL, build_paint_demo_with_theme};
-use crate::shrinkwrap_demo::{SHRINKWRAP_TAB_LABEL, build_shrinkwrap_demo_with_theme};
+use crate::nodes_demo::{NODES_TAB_LABEL, build_nodes_demo};
+use crate::paint_demo::{PAINT_TAB_LABEL, build_paint_demo};
+use crate::shrinkwrap_demo::{SHRINKWRAP_TAB_LABEL, build_shrinkwrap_demo};
 #[cfg(test)]
 use crate::theme_editor::{
     THEME_EDITOR_CONTROLS_SCROLL_NAME, THEME_EDITOR_PREVIEW_SCROLL_NAME, THEME_SPACING_NAME,
@@ -71,7 +69,7 @@ use crate::vector_demo::{
     VECTOR_DOCUMENT_WIDTH, VECTOR_FILL_RULE_NAME, VECTOR_MIN_OBJECT_SIZE, VECTOR_OPACITY_NAME,
     VECTOR_ROTATION_NAME, VECTOR_STROKE_WIDTH_NAME, VECTOR_WIDTH_NAME,
 };
-use crate::vector_demo::{VECTOR_EDITOR_TAB_LABEL, build_vector_editor_demo_with_theme};
+use crate::vector_demo::{VECTOR_EDITOR_TAB_LABEL, build_vector_editor_demo};
 
 const WINDOW_TITLE: &str = "SUI Demo";
 const WINDOW_DESCRIPTION: &str =
@@ -128,12 +126,6 @@ pub enum DesktopAutomationMode {
     WidgetBookScroll,
 }
 
-/// Reads the theme of the scope a page is shown under. Widgets take their
-/// theme from the scope itself; a page uses the reader for what a scope does
-/// not reach: the text styles, brushes, and colors it derives from theme
-/// tokens and hands to a widget as a closure.
-pub(crate) type DevThemeReader = Rc<dyn Fn() -> DefaultTheme>;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DemoTextRole {
     Metadata,
@@ -165,23 +157,6 @@ impl DemoTextRole {
         };
         FontWeight::new(weight)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn default_dev_theme_reader() -> DevThemeReader {
-    let theme = DefaultTheme::default();
-    Rc::new(move || theme)
-}
-
-pub(crate) fn dev_theme_color<F>(
-    theme_reader: &DevThemeReader,
-    color: F,
-) -> impl Fn() -> Color + 'static
-where
-    F: Fn(DefaultTheme) -> Color + 'static,
-{
-    let theme_reader = Rc::clone(theme_reader);
-    move || color(theme_reader())
 }
 
 pub(crate) fn dev_text_style(
@@ -217,34 +192,28 @@ pub(crate) fn demo_mono_text_style(
     }
 }
 
-pub(crate) fn demo_text_style_when<F>(
-    theme_reader: &DevThemeReader,
+/// The text style of `role` in the color `color` picks from the theme, for
+/// `Label::text_style_with_theme`: the label makes it from the theme of the
+/// scope it is shown under.
+pub(crate) fn demo_text_style_with_theme<F>(
     role: DemoTextRole,
     color: F,
-) -> impl Fn() -> TextStyle + 'static
+) -> impl Fn(&DefaultTheme) -> TextStyle + 'static
 where
-    F: Fn(DefaultTheme) -> Color + 'static,
+    F: Fn(&DefaultTheme) -> Color + 'static,
 {
-    let theme_reader = Rc::clone(theme_reader);
-    move || {
-        let theme = theme_reader();
-        demo_text_style(theme, role, color(theme))
-    }
+    move |theme| demo_text_style(*theme, role, color(theme))
 }
 
-pub(crate) fn demo_mono_text_style_when<F>(
-    theme_reader: &DevThemeReader,
+/// [`demo_text_style_with_theme`] in the theme's monospace font.
+pub(crate) fn demo_mono_text_style_with_theme<F>(
     role: DemoTextRole,
     color: F,
-) -> impl Fn() -> TextStyle + 'static
+) -> impl Fn(&DefaultTheme) -> TextStyle + 'static
 where
-    F: Fn(DefaultTheme) -> Color + 'static,
+    F: Fn(&DefaultTheme) -> Color + 'static,
 {
-    let theme_reader = Rc::clone(theme_reader);
-    move || {
-        let theme = theme_reader();
-        demo_mono_text_style(theme, role, color(theme))
-    }
+    move |theme| demo_mono_text_style(*theme, role, color(theme))
 }
 
 /// A built-in theme offered by the dev shell's theme select.
@@ -300,8 +269,16 @@ pub(crate) struct DevAppTheme {
 
 impl DevAppTheme {
     pub(crate) fn apply(&self, ctx: &mut EventCtx, theme: DefaultTheme) {
+        // The window's scope follows the theme. The theme select reads its
+        // choice from a closure, so the window is painted again for it to
+        // show "Custom", also when the theme itself is the one in use.
         self.state.use_custom_theme(theme);
-        request_theme_refresh(ctx);
+        for kind in [InvalidationKind::Paint, InvalidationKind::Semantics] {
+            ctx.request(InvalidationRequest::new(
+                InvalidationTarget::Window(ctx.window_id()),
+                kind,
+            ));
+        }
     }
 }
 
@@ -350,11 +327,6 @@ impl DevShellState {
 
     fn theme_signal(&self) -> Signal<DefaultTheme> {
         self.theme.clone()
-    }
-
-    fn theme_reader(&self) -> DevThemeReader {
-        let theme = self.theme.clone();
-        Rc::new(move || theme.get())
     }
 
     fn performance_overlay_reader(&self) -> Rc<dyn Fn() -> bool> {
@@ -531,12 +503,10 @@ impl DevBrowserShell {
         let state = DevShellState::new();
         let tab_scroll_state = ScrollState::new();
         let tab_scroll_to_end = Rc::new(Cell::new(false));
-        let theme_reader = state.theme_reader();
         let command_demo_state = CommandDemoState::new();
         // Settings and the HDR validation page edit the same options.
         let options = RenderOptions::shared(render_options);
         let demos = build_dev_demo_entries(
-            Rc::clone(&theme_reader),
             command_demo_state.clone(),
             DevAppTheme {
                 state: state.clone(),
@@ -698,10 +668,11 @@ impl DevBrowserShell {
                     .iter()
                     .position(|choice| *choice == current)
             })
-            .on_change_with_ctx(move |ctx, index, _| {
+            .on_change(move |index, _| {
                 if let Some(choice) = DevThemeChoice::ALL.get(index) {
+                    // The window's scope follows the signal, and with it
+                    // everything the window shows.
                     change_state.choose_theme(*choice);
-                    request_theme_refresh(ctx);
                 }
             })
     }
@@ -1333,18 +1304,10 @@ impl Widget for SuiLogoButton {
 }
 
 fn build_dev_demo_entries(
-    theme_reader: DevThemeReader,
     command_demo_state: CommandDemoState,
     app_theme: DevAppTheme,
     options: RenderOptions,
 ) -> Vec<DevDemo> {
-    macro_rules! themed_demo {
-        ($title:expr, $description:expr, $icon:expr, $accent:expr, |$theme:ident| $child:expr) => {{
-            let $theme = Rc::clone(&theme_reader);
-            DevDemo::lazy($title, $description, $icon, $accent, move || $child)
-        }};
-    }
-
     let text_options = options.clone();
     vec![
         {
@@ -1359,33 +1322,33 @@ fn build_dev_demo_entries(
                 move || build_widget_book_gallery_with_theme(theme),
             )
         },
-        themed_demo!(
+        DevDemo::lazy(
             THEME_EDITOR_TAB_LABEL,
             "Edit a theme's colors and tokens and preview every change live.",
             IconGlyph::Palette,
             DecorativeHue::Magenta,
-            |theme| build_theme_editor_demo(theme, Some(app_theme.clone()))
+            move || build_theme_editor_demo(Some(app_theme.clone())),
         ),
-        themed_demo!(
+        DevDemo::lazy(
             ANIMATION_DEMO_TAB_LABEL,
             "Curves, springs, interruption, a timeline editor, and render cost.",
             IconGlyph::Sparkles,
             DecorativeHue::Cyan,
-            |theme| build_animation_demo_with_theme(theme)
+            build_animation_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             TEXT_RENDERING_TAB_LABEL,
             "Text settings and render policies, compared under a magnifier.",
             IconGlyph::Type,
             DecorativeHue::Violet,
-            |theme| build_text_rendering_page(theme, text_options)
+            move || build_text_rendering_page(text_options),
         ),
-        themed_demo!(
+        DevDemo::lazy(
             TEXT_SHAPING_TAB_LABEL,
             "Every script checked on this system, mixed directions, and line breaks.",
             IconGlyph::Languages,
             DecorativeHue::Red,
-            |theme| build_text_shaping_surface_with_theme(theme)
+            build_text_shaping_surface,
         ),
         // The editor takes everything it draws from the window's theme
         // scope, so it is handed no theme.
@@ -1396,80 +1359,77 @@ fn build_dev_demo_entries(
             DecorativeHue::Teal,
             build_text_editor_surface,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             MARKDOWN_RENDER_TAB_LABEL,
             "Incremental Markdown, cross-block selection, code, attachments, and results.",
             IconGlyph::FileText,
             DecorativeHue::Green,
-            |theme| build_markdown_render_demo_with_theme(theme)
+            build_markdown_render_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             SHRINKWRAP_TAB_LABEL,
             "Animated container width, text wrapping, and tightly fitted chat bubbles.",
             IconGlyph::Chat,
             DecorativeHue::Blue,
-            |theme| build_shrinkwrap_demo_with_theme(theme)
+            build_shrinkwrap_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             EDITORIAL_TAB_LABEL,
             "Responsive columns and text flowing around moving, draggable obstacles.",
             IconGlyph::Newspaper,
             DecorativeHue::Amber,
-            |theme| build_editorial_demo_with_theme(theme)
+            build_editorial_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             HDR_VALIDATION_TAB_LABEL,
             "Headroom, highlight fitting, wide gamut, and banding, with capture.",
             IconGlyph::Sun,
             DecorativeHue::Orange,
-            |theme| build_hdr_validation_surface(theme, options)
+            move || build_hdr_validation_surface(options),
         ),
-        themed_demo!(
+        DevDemo::lazy(
             LAYOUT_TAB_LABEL,
             "Flex, grid, container queries, panes, and safe areas, in frames you can resize.",
             IconGlyph::LayoutDashboard,
             DecorativeHue::Teal,
-            |theme| build_layout_demo_with_theme(theme)
+            build_layout_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             DRAG_DROP_TAB_LABEL,
             "A board of cards, assets to attach, drop zones that refuse, and a log of each drag.",
             IconGlyph::Move,
             DecorativeHue::Cyan,
-            |theme| build_drag_drop_demo_with_theme(theme)
+            build_drag_drop_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             PAINT_TAB_LABEL,
             "A pixel canvas painting workspace with editor-style panels.",
             IconGlyph::Brush,
             DecorativeHue::Magenta,
-            |theme| build_paint_demo_with_theme(theme)
+            build_paint_demo,
         ),
-        themed_demo!(
+        DevDemo::lazy(
             VECTOR_EDITOR_TAB_LABEL,
             "Shapes and paths on an artboard, with layers and properties.",
             IconGlyph::PenTool,
             DecorativeHue::Violet,
-            |theme| build_vector_editor_demo_with_theme(theme)
+            build_vector_editor_demo,
         ),
         #[cfg(feature = "nodes")]
-        themed_demo!(
+        DevDemo::lazy(
             NODES_TAB_LABEL,
             "A color lab: typed ports, live values, undo, copy and paste, and menus.",
             IconGlyph::Workflow,
             DecorativeHue::Green,
-            |theme| build_nodes_demo_with_theme(theme)
+            build_nodes_demo,
         ),
-        {
-            let theme = Rc::clone(&theme_reader);
-            DevDemo::lazy(
-                COMMAND_DEMO_TAB_LABEL,
-                "Routes traced live, a toolbar that leaves focus alone, and worker progress.",
-                IconGlyph::Send,
-                DecorativeHue::Red,
-                move || build_command_demo_with_theme(command_demo_state, theme),
-            )
-        },
+        DevDemo::lazy(
+            COMMAND_DEMO_TAB_LABEL,
+            "Routes traced live, a toolbar that leaves focus alone, and worker progress.",
+            IconGlyph::Send,
+            DecorativeHue::Red,
+            move || build_command_demo(command_demo_state),
+        ),
     ]
 }
 
@@ -1524,18 +1484,6 @@ pub(crate) fn request_window_refresh(ctx: &mut EventCtx, include_ordering: bool)
         InvalidationTarget::Window(ctx.window_id()),
         InvalidationKind::Semantics,
     ));
-}
-
-/// Lays out and paints the window again after its theme changed.
-///
-/// Setting the theme restyles every widget that takes it from the window's
-/// [`ThemeScope`], with no request. The pages also derive text styles, fills,
-/// colors, and a line of text from the theme and hand them to widgets as
-/// closures: `Label::text_style_when`, `Background::brush_when`,
-/// `Icon::color_when`, and `Label::text_when`. A scope does not follow what a
-/// closure reads, so the window is refreshed for those.
-fn request_theme_refresh(ctx: &mut EventCtx) {
-    request_window_refresh(ctx, true);
 }
 
 fn scroll_dev_tab_strip(state: &ScrollState, direction: f32, ctx: &mut EventCtx) {
@@ -5871,6 +5819,70 @@ final_max_luminance={final_max_luminance}
             light_pixel, dark_pixel,
             "expected the settings number input surface to repaint after the theme changes"
         );
+        Ok(())
+    }
+
+    /// A page shows the same after the window's scope switches to a theme
+    /// as when it is built in that theme. The scope alone restyles it: the
+    /// styles, fills and colors a page makes from the theme follow it, and
+    /// nothing asks for the window to be laid out again.
+    #[test]
+    fn dev_shell_page_switched_to_a_theme_matches_one_built_in_it() -> Result<()> {
+        // Tall enough for the widget book to show the size presets of its
+        // first stories, which are built from the theme.
+        const SIZE: Size = Size::new(1200.0, 1800.0);
+        let open = |title: &'static str, dark_from_the_start: bool| -> Result<_> {
+            let shell = DevBrowserShell::with_initial_demo(default_render_options(), Some(title));
+            let state = shell.state.clone();
+            if dark_from_the_start {
+                state.choose_theme(DevThemeChoice::Dark);
+            }
+            let app = TestApp::from_runtime(finish_dev_application(shell.into_root()).build()?)?;
+            let window = app.main_window()?;
+            window.dispatch_event_now(Event::Window(WindowEvent::Resized(SIZE)))?;
+            window.run_until_idle()?;
+            Ok((app, state))
+        };
+        for title in [
+            WIDGET_BOOK_TAB_LABEL,
+            THEME_EDITOR_TAB_LABEL,
+            TEXT_RENDERING_TAB_LABEL,
+            LAYOUT_TAB_LABEL,
+            DRAG_DROP_TAB_LABEL,
+            PAINT_TAB_LABEL,
+            VECTOR_EDITOR_TAB_LABEL,
+            COMMAND_DEMO_TAB_LABEL,
+        ] {
+            let switched = {
+                let (app, state) = open(title, false)?;
+                let window = app.main_window()?;
+                // The page is painted in the light theme first.
+                let _ = window.capture_screenshot()?;
+                state.choose_theme(DevThemeChoice::Dark);
+                window.run_until_idle()?;
+                window.capture_screenshot()?
+            };
+            let built = {
+                let (app, _) = open(title, true)?;
+                app.main_window()?.capture_screenshot()?
+            };
+            assert_eq!(
+                (switched.width(), switched.height()),
+                (built.width(), built.height())
+            );
+            // Two windows may round a blended channel one step apart, as the
+            // screenshot comparisons of `sui_testing` allow.
+            let differing = switched
+                .pixels()
+                .iter()
+                .zip(built.pixels())
+                .filter(|(switched, built)| switched.abs_diff(**built) > 1)
+                .count();
+            assert_eq!(
+                differing, 0,
+                "{title} differs after a live switch to the dark theme from the page built in it"
+            );
+        }
         Ok(())
     }
 

@@ -32,7 +32,7 @@ use probes::{
     RAMPS_NAME,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use crate::settings::{RenderOptions, RenderOptionsScope, controls};
@@ -54,11 +54,7 @@ const CONTROL_WIDTH: f32 = 220.0;
 /// The page for a window of its own: its output options start as the
 /// window's.
 pub fn build_color_validation_surface() -> impl Widget {
-    build_color_validation_surface_with_theme(default_theme_reader())
-}
-
-pub fn build_color_validation_surface_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    build_hdr_validation_surface(theme_reader, RenderOptions::from_window())
+    build_hdr_validation_surface(RenderOptions::from_window())
 }
 
 pub fn build_color_validation_application() -> Application {
@@ -74,10 +70,7 @@ pub fn build_color_validation_application() -> Application {
 }
 
 /// The page, editing `options`.
-pub(crate) fn build_hdr_validation_surface(
-    theme_reader: DevThemeReader,
-    options: RenderOptions,
-) -> impl Widget {
+pub(crate) fn build_hdr_validation_surface(options: RenderOptions) -> impl Widget {
     let scroll_state = ScrollState::new();
     let content = MinimumWidth::new(
         PAGE_MIN_WIDTH,
@@ -86,13 +79,13 @@ pub(crate) fn build_hdr_validation_surface(
             Stack::vertical()
                 .gap(18.0)
                 .alignment(Alignment::Stretch)
-                .with_child(output_section(&theme_reader, &options))
-                .with_child(headroom_section(&theme_reader))
-                .with_child(highlight_section(&theme_reader))
-                .with_child(gamut_section(&theme_reader))
-                .with_child(ramps_section(&theme_reader))
-                .with_child(ui_modes_section(&theme_reader))
-                .with_child(capture_section(&theme_reader)),
+                .with_child(output_section(&options))
+                .with_child(headroom_section())
+                .with_child(highlight_section())
+                .with_child(gamut_section())
+                .with_child(ramps_section())
+                .with_child(ui_modes_section())
+                .with_child(capture_section()),
         ),
     );
 
@@ -113,19 +106,11 @@ pub(crate) fn build_hdr_validation_surface(
     )
 }
 
-fn section<W>(
-    theme_reader: &DevThemeReader,
-    name: &'static str,
-    subtitle: &'static str,
-    body: W,
-) -> impl Widget + use<W>
+fn section<W>(name: &'static str, subtitle: &'static str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
-    NamedSection::new(
-        name,
-        panel_with_theme(std::rc::Rc::clone(theme_reader), name, subtitle, body),
-    )
+    NamedSection::new(name, panel(name, subtitle, body))
 }
 
 fn body() -> Stack {
@@ -171,7 +156,7 @@ where
     controls::labeled_control(label, CONTROL_WIDTH, control)
 }
 
-fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> impl Widget + use<> {
+fn output_section(options: &RenderOptions) -> impl Widget + use<> {
     let controls = Grid::new([GridTrack::Fraction(1.0), GridTrack::Fraction(1.0)])
         .rows([
             GridTrack::Auto,
@@ -211,7 +196,6 @@ fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> imp
         ));
 
     section(
-        theme_reader,
         OUTPUT_SECTION_NAME,
         "What this window's output does with light above SDR white and with colors outside sRGB. These controls change it for this window, and the HDR theme mode widgets preview; Settings edits the same options.",
         body()
@@ -236,7 +220,7 @@ fn output_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> imp
     )
 }
 
-fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn headroom_section() -> impl Widget + use<> {
     let mut ladder = probes::SwatchStrip::new(HEADROOM_LADDER_NAME);
     for multiple in [1.0_f32, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0] {
         ladder = ladder.swatch(
@@ -254,7 +238,6 @@ fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         );
     }
     section(
-        theme_reader,
         "Brightness headroom",
         "White from a quarter of SDR white to 16 times it. HDR output shows more of the ramp as distinct steps, up to the display's peak; SDR output shows everything past SDR white as the same white.",
         body()
@@ -266,9 +249,8 @@ fn headroom_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn highlight_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn highlight_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         "Highlight fitting",
         "How colors brighter than SDR white fit an output that cannot show them. Clamp keeps each highlight's hue at full brightness; Reinhard turns brighter highlights toward white so they still read brighter. HDR output sends them as they are. Tone mapping in the Output controls switches between them.",
         body()
@@ -278,9 +260,8 @@ fn highlight_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn gamut_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn gamut_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         "Wide gamut",
         "Display P3 colors outside sRGB. Each tile's left half is the color clipped to sRGB and its right half is the color itself, so the two only differ where the output reaches past sRGB.",
         Stack::horizontal()
@@ -295,9 +276,8 @@ fn gamut_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn ramps_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn ramps_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         "Gradients and banding",
         "Smooth ramps should show no steps. Faint steps in the shadow ramp are normal on 8-bit SDR output; strong steps elsewhere mean precision is lost on the way to the display.",
         body()
@@ -307,9 +287,8 @@ fn ramps_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn ui_modes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn ui_modes_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         "HDR in UI",
         "The same controls, and the glow live signals wear, under each HDR theme mode. The theme mode decides how far accents and glows may rise above SDR white; the output decides whether the display shows it.",
         body()
@@ -319,9 +298,8 @@ fn ui_modes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn capture_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn capture_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         "Capture and report",
         "Record what the renderer produced, independent of the display: the scene before output conversion and the final output as linear EXR, with luminance, headroom, and clip maps. Copy the report into bug reports; it names the requested options, what the display reported, and the strategy in use.",
         capture::CapturePanel::new(COLOR_VALIDATION_VIEW_TITLE),

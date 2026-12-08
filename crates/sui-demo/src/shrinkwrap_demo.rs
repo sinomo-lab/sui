@@ -3,7 +3,7 @@ use sui::{
 };
 use sui_text::{PersistentTextLayout, TextDocument, TextLayoutRequest};
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style, demo_text_style_when};
+use crate::app::{DemoTextRole, demo_text_style, demo_text_style_with_theme};
 
 pub(crate) const SHRINKWRAP_TAB_LABEL: &str = "Shrinkwrap";
 const CHAT_NAME: &str = "Animated shrinkwrap conversation";
@@ -73,11 +73,11 @@ impl Motion {
     }
 }
 
-pub(crate) fn build_shrinkwrap_demo_with_theme(theme: DevThemeReader) -> impl Widget {
-    build_demo(Signal::named("Shrinkwrap motion", Motion::default()), theme)
+pub(crate) fn build_shrinkwrap_demo() -> impl Widget {
+    build_demo(Signal::named("Shrinkwrap motion", Motion::default()))
 }
 
-fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
+fn build_demo(state: Signal<Motion>) -> impl Widget {
     let play = state.clone();
     let pause = state.clone();
     let reset = state.clone();
@@ -86,24 +86,21 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
     let readout = state.select_named("Shrinkwrap width readout", |state| {
         format!("{:.0} px", state.width)
     });
-    Background::new(
-        theme().palette.surface,
+    Background::from_theme(
+        |theme| theme.palette.surface,
         ScrollView::vertical(Padding::all(
             24.0,
             Stack::vertical()
                 .gap(16.0)
                 .alignment(Alignment::Stretch)
-                .with_child(Label::new("Shrinkwrap conversation").text_style_when(
-                    demo_text_style_when(&theme, DemoTextRole::PageTitle, |theme| {
-                        theme.palette.text
-                    }),
+                .with_child(Label::new("Shrinkwrap conversation").text_style_with_theme(
+                    demo_text_style_with_theme(DemoTextRole::PageTitle, |theme| theme.palette.text),
                 ))
                 .with_child(
                     Label::new(
                         "A changing container. Real text reflow. Bubbles that fit their words.",
                     )
-                    .text_style_when(demo_text_style_when(
-                        &theme,
+                    .text_style_with_theme(demo_text_style_with_theme(
                         DemoTextRole::Supporting,
                         |theme| theme.palette.text_muted,
                     )),
@@ -150,8 +147,8 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                             FlexItem::new().basis_fraction(0.8).min_width(120.0),
                         )
                         .with_item(
-                            Label::new("").text_from(readout).text_style_when(
-                                demo_text_style_when(&theme, DemoTextRole::Metadata, |theme| {
+                            Label::new("").text_from(readout).text_style_with_theme(
+                                demo_text_style_with_theme(DemoTextRole::Metadata, |theme| {
                                     theme.palette.text_muted
                                 }),
                             ),
@@ -163,8 +160,7 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
                     Label::new(
                         "Drag the width slider to pause. Play resumes from the current width.",
                     )
-                    .text_style_when(demo_text_style_when(
-                        &theme,
+                    .text_style_with_theme(demo_text_style_with_theme(
                         DemoTextRole::Supporting,
                         |theme| theme.palette.text_muted,
                     )),
@@ -172,7 +168,6 @@ fn build_demo(state: Signal<Motion>, theme: DevThemeReader) -> impl Widget {
         ))
         .name("Shrinkwrap demo scroll"),
     )
-    .brush_when(move || theme().palette.surface)
 }
 
 struct Chat {
@@ -427,7 +422,7 @@ mod tests {
             .window(
                 WindowBuilder::new()
                     .title("Shrinkwrap benchmark")
-                    .root(build_demo(state, crate::app::default_dev_theme_reader())),
+                    .root(build_demo(state)),
             )
             .build()?;
         let window = runtime.window_ids()[0];
@@ -441,17 +436,13 @@ mod tests {
     #[test]
     fn shrinkwrap_restyles_bubbles_when_theme_changes_while_paused() -> sui::Result<()> {
         let theme = Signal::new(DefaultTheme::default());
-        let reader = theme.clone();
         let mut runtime = Application::new()
             .window(WindowBuilder::new().root(ThemeScope::new(
                 theme.clone(),
-                build_demo(
-                    Signal::new(Motion {
-                        playing: false,
-                        ..Motion::default()
-                    }),
-                    std::rc::Rc::new(move || reader.get()),
-                ),
+                build_demo(Signal::new(Motion {
+                    playing: false,
+                    ..Motion::default()
+                })),
             )))
             .build()?;
         let window = runtime.window_ids()[0];

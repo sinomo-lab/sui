@@ -2,9 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use sui::prelude::*;
 
-#[cfg(test)]
-use crate::app::default_dev_theme_reader;
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when, request_window_refresh};
+use crate::app::{DemoTextRole, demo_text_style_with_theme, request_window_refresh};
 
 pub(crate) const PAINT_TAB_LABEL: &str = "Paint";
 pub(crate) const PAINT_DOCUMENT_WIDTH: usize = 1920;
@@ -261,40 +259,28 @@ impl PaintDemoState {
     }
 }
 
-pub(crate) fn build_paint_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    let paint_state = PixelCanvasState::new();
-    build_paint_demo_with_state_and_theme(paint_state, theme_reader)
+pub(crate) fn build_paint_demo() -> impl Widget {
+    build_paint_demo_with_state(PixelCanvasState::new())
 }
 
-#[cfg(test)]
 pub(crate) fn build_paint_demo_with_state(paint_state: PixelCanvasState) -> impl Widget {
-    build_paint_demo_with_state_and_theme(paint_state, default_dev_theme_reader())
-}
-
-fn build_paint_demo_with_state_and_theme(
-    paint_state: PixelCanvasState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
     let demo_state = PaintDemoState::new();
     paint_state.set_brush_color(Color::rgba(0.08, 0.22, 0.78, 1.0));
     paint_state.set_brush_size(PAINT_INITIAL_BRUSH_SIZE);
     demo_state.sync_canvas_editable(&paint_state);
     demo_state.sync_canvas_layers(&paint_state);
 
-    Background::new(
-        Color::rgba(0.925, 0.94, 0.96, 1.0),
+    Background::from_theme(
+        |theme| theme.palette.surface,
         StatusBarHost::new(
             Stack::vertical()
                 .alignment(Alignment::Stretch)
-                .with_child(build_paint_toolbar(
-                    paint_state.clone(),
-                    Rc::clone(&theme_reader),
-                ))
+                .with_child(build_paint_toolbar(paint_state.clone()))
                 .with_child(
                     SplitView::horizontal(
                         build_paint_tool_rail(paint_state.clone()),
                         SplitView::horizontal(
-                            build_paint_canvas_stage(paint_state.clone(), Rc::clone(&theme_reader)),
+                            build_paint_canvas_stage(paint_state.clone()),
                             build_paint_properties_panel(paint_state.clone(), demo_state.clone()),
                         )
                         .name("Canvas and properties")
@@ -310,10 +296,9 @@ fn build_paint_demo_with_state_and_theme(
             build_paint_status_bar(paint_state, demo_state),
         ),
     )
-    .brush_when(move || theme_reader().palette.surface)
 }
 
-fn build_paint_toolbar(paint_state: PixelCanvasState, theme_reader: DevThemeReader) -> impl Widget {
+fn build_paint_toolbar(paint_state: PixelCanvasState) -> impl Widget {
     let undo_state = paint_state.clone();
     let undo_enabled_state = paint_state.clone();
     let redo_state = paint_state.clone();
@@ -329,8 +314,7 @@ fn build_paint_toolbar(paint_state: PixelCanvasState, theme_reader: DevThemeRead
         .padding(Insets::all(6.0))
         .gap(8.0)
         .with_child(
-            Label::new("SUI Paint").text_style_when(demo_text_style_when(
-                &theme_reader,
+            Label::new("SUI Paint").text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::CardTitle,
                 |theme| theme.palette.text,
             )),
@@ -540,28 +524,22 @@ fn paint_layer_opacity_text(opacity: f32) -> String {
     format!("{:.0}%", opacity.clamp(0.0, 1.0) * 100.0)
 }
 
-fn build_paint_canvas_stage(
-    paint_state: PixelCanvasState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_paint_canvas_stage(paint_state: PixelCanvasState) -> impl Widget {
     let horizontal_ruler_state = paint_state.clone();
     let vertical_ruler_state = paint_state.clone();
     let document_size = paint_document_size();
-    Background::new(
-        Color::rgba(0.89, 0.905, 0.925, 1.0),
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
         Stack::vertical()
             .alignment(Alignment::Stretch)
-            .with_child(build_paint_document_bar(
-                paint_state.clone(),
-                Rc::clone(&theme_reader),
-            ))
+            .with_child(build_paint_document_bar(paint_state.clone()))
             .with_child(Padding::all(
                 12.0,
                 Stack::vertical()
                     .alignment(Alignment::Stretch)
                     .with_child(
                         Stack::horizontal()
-                            .with_child(paint_ruler_corner(Rc::clone(&theme_reader)))
+                            .with_child(paint_ruler_corner())
                             .with_child(
                                 CanvasRuler::horizontal(PAINT_HORIZONTAL_RULER_NAME, document_size)
                                     .extent(PAINT_RULER_EXTENT)
@@ -600,27 +578,22 @@ fn build_paint_canvas_stage(
                     ),
             )),
     )
-    .brush_when(move || theme_reader().palette.surface_raised)
 }
 
 fn paint_document_size() -> Size {
     Size::new(PAINT_DOCUMENT_WIDTH as f32, PAINT_DOCUMENT_HEIGHT as f32)
 }
 
-fn paint_ruler_corner(theme_reader: DevThemeReader) -> impl Widget {
-    Background::new(
-        Color::rgba(0.925, 0.936, 0.950, 1.0),
+fn paint_ruler_corner() -> impl Widget {
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
         SizedBox::new()
             .width(PAINT_RULER_EXTENT)
             .height(PAINT_RULER_EXTENT),
     )
-    .brush_when(move || theme_reader().palette.surface_raised)
 }
 
-fn build_paint_document_bar(
-    paint_state: PixelCanvasState,
-    theme_reader: DevThemeReader,
-) -> impl Widget {
+fn build_paint_document_bar(paint_state: PixelCanvasState) -> impl Widget {
     let zoom_out_state = paint_state.clone();
     let zoom_state = paint_state.clone();
     let zoom_in_state = paint_state;
@@ -629,28 +602,22 @@ fn build_paint_document_bar(
         .extent(34.0)
         .padding(Insets::all(6.0))
         .gap(8.0)
-        .with_child(
-            Label::new(PAINT_DOCUMENT_NAME).text_style_when(demo_text_style_when(
-                &theme_reader,
-                DemoTextRole::CardTitle,
-                |theme| theme.palette.text,
-            )),
-        )
+        .with_child(Label::new(PAINT_DOCUMENT_NAME).text_style_with_theme(
+            demo_text_style_with_theme(DemoTextRole::CardTitle, |theme| theme.palette.text),
+        ))
         .with_child(Separator::vertical().length(18.0))
         .with_child(
             Label::new(format!(
                 "{} x {} px",
                 PAINT_DOCUMENT_WIDTH, PAINT_DOCUMENT_HEIGHT
             ))
-            .text_style_when(demo_text_style_when(
-                &theme_reader,
+            .text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::Metadata,
                 |theme| theme.palette.text_muted,
             )),
         )
         .with_child(
-            Label::new("RGB / 8-bit").text_style_when(demo_text_style_when(
-                &theme_reader,
+            Label::new("RGB / 8-bit").text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::Metadata,
                 |theme| theme.palette.text_muted,
             )),
@@ -674,8 +641,7 @@ fn build_paint_document_bar(
                         Label::new("Zoom --")
                             .text_when(move || paint_zoom_status_text(&zoom_state))
                             .semantic_name(PAINT_ZOOM_READOUT_NAME)
-                            .text_style_when(demo_text_style_when(
-                                &theme_reader,
+                            .text_style_with_theme(demo_text_style_with_theme(
                                 DemoTextRole::Metadata,
                                 |theme| theme.palette.text,
                             )),

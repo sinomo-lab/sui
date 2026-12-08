@@ -16,7 +16,6 @@ use sui::{
 
 use super::widget_motion::card;
 use super::{fill_width, millis, refresh_page};
-use crate::app::DevThemeReader;
 
 pub(crate) const KEYED_LIST_NAME: &str = "Animated task list";
 pub(crate) const ADD_TASK_LABEL: &str = "Add";
@@ -48,7 +47,7 @@ const STAGGER_ORIGINS: [(StaggerOrigin, &str); 3] = [
     (StaggerOrigin::Last, "Last"),
 ];
 
-pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
+pub(super) fn gallery() -> impl Widget {
     let tile = FlexItem::new()
         .basis_gap_aware_fraction(1.0 / 2.0)
         .min_width(320.0);
@@ -57,10 +56,10 @@ pub(super) fn gallery(theme_reader: DevThemeReader) -> impl Widget {
         .gap(14.0)
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::Stretch)
-        .with_item(task_list_card(&theme_reader), tile)
-        .with_item(stagger_card(&theme_reader), tile)
-        .with_item(presence_card(&theme_reader), tile)
-        .with_item(tabs_and_notifications_card(&theme_reader), tile)
+        .with_item(task_list_card(), tile)
+        .with_item(stagger_card(), tile)
+        .with_item(presence_card(), tile)
+        .with_item(tabs_and_notifications_card(), tile)
 }
 
 /// A task in the keyed list.
@@ -139,7 +138,7 @@ impl TaskList {
     }
 }
 
-fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn task_list_card() -> impl Widget + use<> {
     let list = TaskList::new();
     let row_list = list.clone();
     let tasks = KeyedStack::vertical(
@@ -151,7 +150,6 @@ fn task_list_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     let (add, add_three, remove, shuffle) = (list.clone(), list.clone(), list.clone(), list);
 
     card(
-        theme_reader,
         "Keyed list",
         |theme| {
             format!(
@@ -218,12 +216,11 @@ fn task_row(id: u32, task: Signal<Task>, list: TaskList) -> impl Widget {
     })
 }
 
-fn stagger_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn stagger_card() -> impl Widget + use<> {
     let origin = Rc::new(Cell::new(StaggerOrigin::First));
     let replays = Signal::named("Stagger replays", 0_u32);
     let (chosen, set_origin, replay) = (Rc::clone(&origin), Rc::clone(&origin), replays.clone());
     card(
-        theme_reader,
         "Stagger",
         |theme| {
             let stagger = theme.motion.stagger();
@@ -349,12 +346,11 @@ fn index_wave(index: usize) -> f32 {
     0.5 + 0.5 * (t * std::f32::consts::PI * 2.0).sin() * 0.8
 }
 
-fn presence_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn presence_card() -> impl Widget + use<> {
     let shown = Signal::named("Details shown", false);
     let toggle = shown.clone();
     let text = |text: &str| Label::new(text);
     card(
-        theme_reader,
         "Presence",
         |theme| {
             format!(
@@ -388,7 +384,7 @@ fn presence_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn tabs_and_notifications_card() -> impl Widget + use<> {
     let tabs = Rc::new(RefCell::new(TABS.map(String::from).to_vec()));
     let (read, close, reopen) = (Rc::clone(&tabs), Rc::clone(&tabs), tabs);
     let center = NotificationCenter::new();
@@ -396,7 +392,6 @@ fn tabs_and_notifications_card(theme_reader: &DevThemeReader) -> impl Widget + u
     let count = Rc::new(Cell::new(0_u32));
 
     card(
-        theme_reader,
         "Tabs and notifications",
         |theme| {
             format!(

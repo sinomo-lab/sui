@@ -13,7 +13,7 @@ use super::contrast::{ContrastCheck, token_contrast};
 use super::export::hex;
 use super::state::ThemeEditorState;
 use super::tokens::Token;
-use crate::app::{DemoTextRole, DevThemeReader, demo_mono_text_style, demo_text_style};
+use crate::app::{DemoTextRole, demo_mono_text_style, demo_text_style};
 
 const ROW_HEIGHT: f32 = 36.0;
 const CHIP_SIZE: f32 = 34.0;
@@ -24,18 +24,16 @@ const BADGE_WIDTH: f32 = 86.0;
 pub(super) struct TokenRow {
     token: Token,
     state: ThemeEditorState,
-    shell: DevThemeReader,
     compact: bool,
     hovered: bool,
     pressed: Option<u64>,
 }
 
 impl TokenRow {
-    pub(super) fn new(token: Token, state: ThemeEditorState, shell: DevThemeReader) -> Self {
+    pub(super) fn new(token: Token, state: ThemeEditorState) -> Self {
         Self {
             token,
             state,
-            shell,
             compact: false,
             hovered: false,
             pressed: None,
@@ -43,10 +41,10 @@ impl TokenRow {
     }
 
     /// A swatch-only chip, for strips of related colors.
-    pub(super) fn chip(token: Token, state: ThemeEditorState, shell: DevThemeReader) -> Self {
+    pub(super) fn chip(token: Token, state: ThemeEditorState) -> Self {
         Self {
             compact: true,
-            ..Self::new(token, state, shell)
+            ..Self::new(token, state)
         }
     }
 
@@ -297,7 +295,9 @@ impl Widget for TokenRow {
     fn paint(&self, ctx: &mut PaintCtx) {
         let _ = ctx.observe(&self.state.theme_signal());
         let selected = ctx.observe(&self.state.selected_signal()) == Some(self.token);
-        let shell = (self.shell)();
+        // The row is part of the editor's own interface, so it is drawn in
+        // the theme of the window, not in the theme being edited.
+        let shell = ctx.theme();
         if self.compact {
             self.paint_chip(ctx, &shell, selected);
         } else {

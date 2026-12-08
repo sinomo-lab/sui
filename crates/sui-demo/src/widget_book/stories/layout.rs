@@ -5,7 +5,7 @@ use super::super::SPLIT_VIEW_NAME;
 use super::super::registry::{Category, Story, StoryCtx};
 use super::super::specimen::{BoxedWidget, Section, boxed, example, grid, strip};
 use super::sized;
-use crate::app::{DemoTextRole, demo_text_style};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 pub(super) const STORIES: [Story; 12] = [
     Story {
@@ -118,8 +118,7 @@ pub(super) const STORIES: [Story; 12] = [
     },
 ];
 
-fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn theme_scope(_ctx: &StoryCtx) -> Vec<Section> {
     // A status line whose fill, icon color and text style are not a widget's
     // defaults: each is made from the theme of the scope the line is under.
     let status =
@@ -182,7 +181,6 @@ fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
 
     vec![
         strip(
-            theme,
             "One scope themes everything under it",
             vec![
                 scoped("Light", DefaultTheme::light()),
@@ -194,7 +192,6 @@ fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "A theme set on a widget wins over its scope",
             vec![(
                 "Dark scope",
@@ -221,7 +218,6 @@ fn theme_scope(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     const ALIGNMENTS: [(Alignment, &str); 3] = [
         (Alignment::Start, "Start"),
         (Alignment::Center, "Center"),
@@ -236,7 +232,6 @@ fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
     let row = |alignment| Flex::horizontal().gap(10.0).align_items(alignment);
     vec![
         grid(
-            theme,
             "Each row aligns its children by the alignment above it",
             &ALIGNMENTS.map(|(_, name)| name),
             vec![
@@ -298,7 +293,6 @@ fn baseline_alignment(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let region = |icon: CursorIcon, name: &'static str| {
         (
             name,
@@ -310,7 +304,6 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         strip(
-            theme,
             "Cursor regions",
             vec![
                 region(CursorIcon::Pointer, "Pointer"),
@@ -322,7 +315,6 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "Built-in widgets",
             vec![
                 (
@@ -357,14 +349,11 @@ fn pointer_cursors(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let card = |label: &str| {
         SizedBox::new()
             .width(104.0)
             .height(64.0)
-            .child(Align::center(Label::new(label).text_style(
-                demo_text_style(theme, DemoTextRole::Supporting, theme.palette.text_muted),
-            )))
+            .child(Align::center(ctx.muted(label)))
     };
     type Token = fn(&DefaultTheme) -> ThemeShadow;
     let box_shadows: [(&str, Token); 7] = [
@@ -391,14 +380,8 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
             })
         }),
     ];
-    let glow_caption = if theme.glows.accent.first.is_some() {
-        "Glows"
-    } else {
-        "Glows: none in light themes"
-    };
     vec![
         strip(
-            theme,
             "Box shadows",
             box_shadows
                 .into_iter()
@@ -415,7 +398,6 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                 .collect(),
         ),
         strip(
-            theme,
             "Inset shadows",
             inset_shadows
                 .into_iter()
@@ -432,8 +414,7 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                 .collect(),
         ),
         strip(
-            theme,
-            glow_caption,
+            "Glows",
             vec![
                 (
                     "Accent",
@@ -456,18 +437,22 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
                 (
                     "Shadow box",
                     boxed(
-                        ShadowBox::new(ColorSwatch(
-                            theme.decorative.get(DecorativeHue::Violet).solid,
-                        ))
-                        .corner_radius(12.0)
-                        .shadow(|theme| theme.shadows.box_shadow.md)
-                        .glow(GlowTone::Secondary),
+                        ShadowBox::new(ColorSwatch(DecorativeHue::Violet))
+                            .corner_radius(12.0)
+                            .shadow(|theme| theme.shadows.box_shadow.md)
+                            .glow(GlowTone::Secondary),
                     ),
                 ),
             ],
-        ),
+        )
+        .caption_with_theme(|theme| {
+            if theme.glows.accent.first.is_some() {
+                "Glows".to_string()
+            } else {
+                "Glows: none in light themes".to_string()
+            }
+        }),
         strip(
-            theme,
             "Under a translucent fill",
             vec![
                 ("Behind", boxed(Translucent::new(ShadowPlacement::Behind))),
@@ -477,8 +462,9 @@ fn shadows_and_glows(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-/// A block of one color that paints its own face, for [`ShadowBox`].
-struct ColorSwatch(Color);
+/// A block of one decorative color of its theme that paints its own face,
+/// for [`ShadowBox`].
+struct ColorSwatch(DecorativeHue);
 
 impl Widget for ColorSwatch {
     fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
@@ -486,7 +472,8 @@ impl Widget for ColorSwatch {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        ctx.fill(Path::rounded_rect(ctx.bounds(), 12.0), self.0);
+        let color = ctx.theme().decorative.get(self.0).solid;
+        ctx.fill(Path::rounded_rect(ctx.bounds(), 12.0), color);
     }
 }
 
@@ -521,17 +508,17 @@ impl Widget for Translucent {
     }
 }
 
-fn surface(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let tile = |label: &str, color: Color| {
+fn surface(_ctx: &StoryCtx) -> Vec<Section> {
+    type Ink = fn(&DefaultTheme) -> Color;
+    let tile = |label: &str, color: Ink| {
         SizedBox::new()
             .width(116.0)
             .height(64.0)
-            .child(Align::center(Label::new(label).text_style(
-                demo_text_style(theme, DemoTextRole::Supporting, color),
+            .child(Align::center(Label::new(label).text_style_with_theme(
+                demo_text_style_with_theme(DemoTextRole::Supporting, color),
             )))
     };
-    let muted = theme.palette.text_muted;
+    let muted: Ink = |theme| theme.palette.text_muted;
     let roles = [
         ("Window", SurfaceRole::Window),
         ("Sidebar", SurfaceRole::Sidebar),
@@ -566,7 +553,6 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
     ];
     vec![
         strip(
-            theme,
             "Roles",
             roles
                 .into_iter()
@@ -583,7 +569,6 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                 .collect(),
         ),
         strip(
-            theme,
             "Elevation",
             elevations
                 .into_iter()
@@ -600,7 +585,6 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                 .collect(),
         ),
         strip(
-            theme,
             "Appearance and tone",
             appearances
                 .into_iter()
@@ -611,7 +595,7 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
                             Surface::panel(tile(
                                 label,
                                 if appearance == SurfaceAppearance::Filled {
-                                    theme.palette.accent_text
+                                    |theme| theme.palette.accent_text
                                 } else {
                                     muted
                                 },
@@ -628,10 +612,8 @@ fn surface(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn separator(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![
         strip(
-            theme,
             "Separators",
             vec![
                 ("Horizontal", boxed(sized(200.0, Separator::horizontal()))),
@@ -646,13 +628,16 @@ fn separator(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "Section label",
             vec![
                 ("Default", boxed(SectionLabel::new("Inspector"))),
                 (
                     "Accent",
-                    boxed(SectionLabel::new("Recent").color(theme.palette.accent)),
+                    // The label takes a fixed color, so it is built from
+                    // the theme.
+                    boxed(ctx.from_theme(|theme| {
+                        SectionLabel::new("Recent").color(theme.palette.accent)
+                    })),
                 ),
             ],
         ),
@@ -698,7 +683,6 @@ fn form_section(_ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn panel_section(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let details = |first: &str, second: &str| {
         Stack::vertical()
             .gap(6.0)
@@ -707,7 +691,6 @@ fn panel_section(ctx: &StoryCtx) -> Vec<Section> {
             .with_child(ctx.muted(second))
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -798,7 +781,7 @@ fn split_view(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn dock_workspace(ctx: &StoryCtx) -> Vec<Section> {
+fn dock_workspace(_ctx: &StoryCtx) -> Vec<Section> {
     const FILES: DockPanelId = DockPanelId::new(1);
     const EDITOR: DockPanelId = DockPanelId::new(2);
     const NOTES: DockPanelId = DockPanelId::new(3);
@@ -806,8 +789,7 @@ fn dock_workspace(ctx: &StoryCtx) -> Vec<Section> {
     const OUTPUT: DockPanelId = DockPanelId::new(5);
     const PALETTE: DockPanelId = DockPanelId::new(6);
 
-    let theme = ctx.theme;
-    let body = |title: &str, detail: &str| dock_body(theme, title, detail);
+    let body = |title: &str, detail: &str| dock_body(title, detail);
     let state = DockWorkspaceState::new(
         DockWorkspaceSnapshot::new(DockNode::split(
             Axis::Horizontal,
@@ -884,13 +866,13 @@ fn dock_workspace(ctx: &StoryCtx) -> Vec<Section> {
         ),
         example(
             "Panels added, closed, and restored at runtime",
-            dock_runtime_panels(theme),
+            dock_runtime_panels(),
         ),
     ]
 }
 
-fn dock_body(theme: DefaultTheme, title: &str, detail: &str) -> Surface {
-    let ctx = StoryCtx::new(theme);
+fn dock_body(title: &str, detail: &str) -> Surface {
+    let ctx = StoryCtx;
     Surface::window(
         Stack::vertical()
             .gap(6.0)
@@ -904,7 +886,7 @@ fn dock_body(theme: DefaultTheme, title: &str, detail: &str) -> Surface {
 
 /// A workspace whose document tabs are created by its panel builder and
 /// dropped on close, beside a console that close only hides.
-fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
+fn dock_runtime_panels() -> impl Widget + 'static {
     const CONSOLE: DockPanelId = DockPanelId::new(1);
     const FIRST_DOCUMENT: u64 = 100;
 
@@ -926,17 +908,16 @@ fn dock_runtime_panels(theme: DefaultTheme) -> impl Widget + 'static {
         .with_panel(
             first,
             document_options(1),
-            dock_body(theme, "untitled-1", "Closing a document removes it."),
+            dock_body("untitled-1", "Closing a document removes it."),
         )
         .with_panel(
             CONSOLE,
             DockPanelOptions::new("Console").closable(true),
-            dock_body(theme, "Console", "Closing the console only hides it."),
+            dock_body("Console", "Closing the console only hides it."),
         )
         .panel_builder(move |panel| {
             let number = panel.get() - FIRST_DOCUMENT + 1;
             Box::new(dock_body(
-                theme,
                 &format!("untitled-{number}"),
                 "Built by the workspace's panel builder.",
             ))
@@ -994,14 +975,12 @@ where
 }
 
 fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let fill = |role: SurfaceRole, label: &str| {
         Surface::new(role, ctx.muted(label))
             .padding(Insets::all(10.0))
             .fill()
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -1056,7 +1035,6 @@ fn pane_layouts(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let rows = |prefix: &str| {
         (1..=12).fold(
             Stack::vertical().gap(8.0).alignment(Alignment::Stretch),
@@ -1071,7 +1049,6 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
         |view, index| view.with_child(ctx.text(format!("Virtual row {index}"))),
     );
     vec![strip(
-        theme,
         "",
         vec![
             (

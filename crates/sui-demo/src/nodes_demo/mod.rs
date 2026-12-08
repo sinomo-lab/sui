@@ -33,9 +33,7 @@ use sui_nodes::{
 
 use self::lab::{KINDS, LabState, Op, connection_rule, evaluate_snapshot, lab_document, lab_node};
 use self::nodes::LabContext;
-use crate::app::{DemoTextRole, DevThemeReader, dev_theme_color};
-#[cfg(test)]
-use crate::demo_support::default_theme_reader;
+use crate::app::DemoTextRole;
 use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 pub(crate) const NODES_TAB_LABEL: &str = "Node graphs";
@@ -79,7 +77,6 @@ fn style_index(kind: EdgeKind) -> usize {
 /// What the page's parts share.
 #[derive(Clone)]
 struct Page {
-    theme_reader: DevThemeReader,
     state: LabState,
     lab: LabContext,
     log: Signal<Vec<String>>,
@@ -94,7 +91,7 @@ struct Page {
 }
 
 impl Page {
-    fn new(theme_reader: DevThemeReader) -> Self {
+    fn new() -> Self {
         let document = lab_document();
         let graph =
             GraphModel::new(document.nodes, document.edges).expect("the lab document is valid");
@@ -106,11 +103,9 @@ impl Page {
             .select_named("Color lab evaluation", evaluate_snapshot);
         Self {
             lab: LabContext {
-                theme_reader: Rc::clone(&theme_reader),
                 state: state.clone(),
                 evaluation,
             },
-            theme_reader,
             state,
             log: Signal::named(NODES_LOG_NAME, Vec::new()),
             edge_style: Signal::named(EDGE_STYLE_NAME, EdgeKind::Bezier),
@@ -354,24 +349,22 @@ fn count_of(nodes: usize, edges: usize) -> String {
     }
 }
 
-pub(crate) fn build_nodes_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    let page = Page::new(theme_reader);
-    let theme_reader = &page.theme_reader;
+pub(crate) fn build_nodes_demo() -> impl Widget {
+    let page = Page::new();
     SemanticRegion::new(
         NODES_DEMO_NAME,
-        Background::new(
-            theme_reader().palette.surface,
+        Background::from_theme(
+            |theme| theme.palette.surface,
             Flex::vertical()
                 .align_items(Alignment::Stretch)
-                .with_child(header(&page))
+                .with_child(header())
                 .with_child(toolbar(&page))
                 .with_item(
                     Workspace::new(graph(&page), side_panel(&page)),
                     FlexItem::new().grow(1.0).basis(0.0),
                 )
                 .with_child(event_log(&page)),
-        )
-        .brush_when(dev_theme_color(theme_reader, |theme| theme.palette.surface)),
+        ),
     )
     .description(SUMMARY)
 }
@@ -383,12 +376,12 @@ pub(crate) fn build_nodes_application() -> Application {
         .window(
             Window::new(NODES_TAB_LABEL)
                 .initial_size(Size::new(1280.0, 820.0))
-                .root(build_nodes_demo_with_theme(default_theme_reader())),
+                .root(build_nodes_demo()),
         )
         .into_application()
 }
 
-fn header(page: &Page) -> impl Widget + use<> {
+fn header() -> impl Widget + use<> {
     Padding::new(
         Insets {
             left: 20.0,
@@ -400,13 +393,11 @@ fn header(page: &Page) -> impl Widget + use<> {
             .gap(4.0)
             .alignment(Alignment::Stretch)
             .with_child(demo_label(
-                &page.theme_reader,
                 NODES_TAB_LABEL,
                 DemoTextRole::PageTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                &page.theme_reader,
                 SUMMARY,
                 DemoTextRole::Supporting,
                 DemoTextColor::Muted,
@@ -420,7 +411,6 @@ fn tool(label: &str, icon: IconGlyph) -> Button {
 }
 
 fn toolbar(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let history = page.state.history_observable();
     let has_selection = page
         .state
@@ -518,7 +508,6 @@ fn toolbar(page: &Page) -> impl Widget + use<> {
             .with_child(delete)
             .with_child(divider())
             .with_child(demo_label(
-                theme_reader,
                 EDGE_STYLE_NAME,
                 DemoTextRole::Metadata,
                 DemoTextColor::Muted,
@@ -594,10 +583,7 @@ fn graph(page: &Page) -> impl Widget + use<> {
             let lab = lab.clone();
             move |id, node| nodes::gradient_node(id, node, &lab)
         })
-        .node_type("lab-group", {
-            let lab = lab.clone();
-            move |_, node| nodes::group_node(node, &lab)
-        })
+        .node_type("lab-group", |_, node| nodes::group_node(node))
         .on_change(move |event| {
             if let Some(line) = log.describe(&event) {
                 log.log(line);
@@ -677,7 +663,6 @@ fn act_on_menu(page: &Page, path: &[usize], label: &str) {
 
 /// The inspector, the overview, and the shortcuts, in a column that scrolls.
 fn side_panel(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     let minimap = NodeMiniMap::new(NODES_MINIMAP_NAME, page.state.clone())
         .desired_size(Size::new(280.0, 150.0))
         .pannable(true)
@@ -688,16 +673,11 @@ fn side_panel(page: &Page) -> impl Widget + use<> {
         Stack::vertical()
             .gap(14.0)
             .alignment(Alignment::Stretch)
+            .with_child(card(NODES_INSPECTOR_NAME, inspector::inspector(page)))
+            .with_child(card("Overview", minimap))
             .with_child(card(
-                theme_reader,
-                NODES_INSPECTOR_NAME,
-                inspector::inspector(page),
-            ))
-            .with_child(card(theme_reader, "Overview", minimap))
-            .with_child(card(
-                theme_reader,
                 "Shortcuts",
-                demo_mono_label(theme_reader, SHORTCUTS, DemoTextRole::Metadata, |theme| {
+                demo_mono_label(SHORTCUTS, DemoTextRole::Metadata, |theme| {
                     theme.palette.text_muted
                 }),
             )),
@@ -707,7 +687,7 @@ fn side_panel(page: &Page) -> impl Widget + use<> {
 
 const SHORTCUTS: &str = "Drag an output to an input\nRight-click   menu\nCtrl+Z        undo\nCtrl+Shift+Z  redo\nCtrl+C / V    copy, paste\nCtrl+D        duplicate\nDelete        delete\nShift+drag    select an area\nHome          fit the view";
 
-fn card<W>(theme_reader: &DevThemeReader, title: &str, body: W) -> impl Widget + use<W>
+fn card<W>(title: &str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -716,7 +696,6 @@ where
             .gap(10.0)
             .alignment(Alignment::Stretch)
             .with_child(demo_label(
-                theme_reader,
                 title,
                 DemoTextRole::CardTitle,
                 DemoTextColor::Text,
@@ -728,7 +707,6 @@ where
 }
 
 fn event_log(page: &Page) -> impl Widget + use<> {
-    let theme_reader = &page.theme_reader;
     Padding::new(
         Insets {
             left: 20.0,
@@ -737,20 +715,18 @@ fn event_log(page: &Page) -> impl Widget + use<> {
             bottom: 14.0,
         },
         Surface::field(
-            demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .semantic_name(NODES_LOG_NAME)
-            .text_from(page.log.select(|lines| {
-                let text = if lines.is_empty() {
-                    "Connect, drag, or right-click; what happens shows up here.".to_string()
-                } else {
-                    lines.join("\n")
-                };
-                // As many lines each time, so the log keeps its height.
-                let count = text.lines().count();
-                format!("{text}{}", "\n".repeat(LOG_LINES.saturating_sub(count)))
-            })),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+                .semantic_name(NODES_LOG_NAME)
+                .text_from(page.log.select(|lines| {
+                    let text = if lines.is_empty() {
+                        "Connect, drag, or right-click; what happens shows up here.".to_string()
+                    } else {
+                        lines.join("\n")
+                    };
+                    // As many lines each time, so the log keeps its height.
+                    let count = text.lines().count();
+                    format!("{text}{}", "\n".repeat(LOG_LINES.saturating_sub(count)))
+                })),
         )
         .padding(Insets::all(10.0))
         .fill_width(true),

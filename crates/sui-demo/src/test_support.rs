@@ -1,9 +1,8 @@
 //! Helpers shared by the demo crate's unit tests: render and scene
-//! inspection, theme readers, screenshot diffs, and headless benchmarks.
+//! inspection, theme scopes, screenshot diffs, and headless benchmarks.
 
 use std::{
     path::PathBuf,
-    rc::Rc,
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -12,8 +11,8 @@ use sui::diagnostics::{
     SceneStatisticsDetailMode, WindowPerformanceSnapshot, set_window_scene_statistics_detail_mode,
 };
 use sui::{
-    Application, DefaultTheme, Event, RenderOutput, Result, SemanticsRole, Signal, Size, SizedBox,
-    ThemeScope, Vector, Widget, WindowBuilder, WindowEvent,
+    Application, DefaultTheme, RenderOutput, Result, SemanticsRole, Signal, Size, SizedBox,
+    ThemeScope, Vector, Widget, WindowBuilder,
 };
 use sui_scene::{Brush, SceneCommand};
 use sui_testing::prelude::*;
@@ -22,56 +21,6 @@ use sui_testing::prelude::*;
 pub(crate) fn headless_benchmark_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
-}
-
-/// A page under a scope that gives it `theme`, as the window it is shown in
-/// does. `build` also gets a reader of the theme, for the text styles and
-/// brushes a page derives from it.
-pub(crate) fn in_theme<W>(
-    theme: DefaultTheme,
-    build: impl FnOnce(crate::app::DevThemeReader) -> W,
-) -> ThemeScope
-where
-    W: Widget + 'static,
-{
-    ThemeScope::fixed(theme, build(Rc::new(move || theme)))
-}
-
-/// Shows a page under a theme scope, changes the scope's theme, and checks
-/// that the page painted again. `build` also gets a reader of the theme; a
-/// page that uses one is laid out again after the change, as the dev shell
-/// does for it.
-pub(crate) fn assert_widget_repaints_after_theme_change<W, B>(
-    title: &str,
-    size: Size,
-    build: B,
-) -> Result<()>
-where
-    W: Widget + 'static,
-    B: FnOnce(crate::app::DevThemeReader) -> W,
-{
-    let theme = Signal::new(DefaultTheme::default());
-    let reader = theme.clone();
-    let child = build(Rc::new(move || reader.get()));
-    sui_tabler::install();
-    let mut runtime = Application::new()
-        .window(WindowBuilder::new().title(title).root(ThemeScope::new(
-            theme.clone(),
-            SizedBox::new().size(size).child(child),
-        )))
-        .build()?;
-    let window_id = runtime.window_ids()[0];
-    let light = runtime.render(window_id)?;
-
-    theme.set(DefaultTheme::dark());
-    runtime.handle_event(window_id, Event::Window(WindowEvent::Resized(size)))?;
-    let dark = runtime.render(window_id)?;
-
-    assert_ne!(
-        light.frame.scene, dark.frame.scene,
-        "{title} should repaint when the theme of its scope changes"
-    );
-    Ok(())
 }
 
 /// Shows a widget under a theme scope and checks that it paints again when

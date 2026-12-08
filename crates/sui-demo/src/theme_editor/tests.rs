@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use sui::prelude::*;
 use sui::{Application, WindowBuilder};
 use sui::{
@@ -16,17 +14,16 @@ use super::preview::{
 use super::state::{EditOrigin, Preset, ThemeEditorState, ThemeRecipe};
 use super::tokens::{RoleToken, SourceToken, Token, TokenGroup};
 use super::*;
-use crate::app::{DEV_SHELL_THEME_SELECT_NAME, DEV_THEME_CUSTOM_LABEL, DevThemeReader};
+use crate::app::{DEV_SHELL_THEME_SELECT_NAME, DEV_THEME_CUSTOM_LABEL};
 
 const PRIMARY: Token = Token::Source(SourceToken::Primary);
 
 fn editor_runtime(state: ThemeEditorState) -> (Runtime, WindowId) {
-    let shell: DevThemeReader = Rc::new(DefaultTheme::sui);
     let mut runtime = Application::new()
         .window(
             WindowBuilder::new()
                 .title("Theme editor")
-                .root(build_theme_editor(state, shell, None)),
+                .root(build_theme_editor(state, None)),
         )
         .build()
         .expect("the theme editor builds");

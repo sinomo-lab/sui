@@ -81,39 +81,43 @@ pub(super) const STORIES: [Story; 8] = [
 ];
 
 fn list_view(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let accent = theme.decorative.get(DecorativeHue::Blue).solid;
-    let warm = theme.decorative.get(DecorativeHue::Orange).solid;
+    let ctx = *ctx;
     vec![
         example(
             "",
-            SizedBox::new().width(360.0).height(236.0).child(
-                ListView::new("Assets list")
-                    .padding(Insets::all(8.0))
-                    .items([
-                        ListItem::new("Hero texture")
-                            .detail("2048 x 2048 RGBA")
-                            .accent(accent),
-                        ListItem::new("Normals atlas").detail("Streaming mip chain"),
-                        ListItem::new("Glass material").child(
-                            Stack::horizontal()
-                                .gap(10.0)
-                                .alignment(Alignment::Center)
-                                .with_child(ctx.text("Glass material"))
-                                .with_child(
-                                    StatusBadge::new("3 prefabs").tone(SemanticTone::Accent),
-                                ),
-                        ),
-                        ListItem::new("UI icon sheet")
-                            .detail("Tagged for export")
-                            .trailing("12 MB")
-                            .accent(warm),
-                        ListItem::new("Archive cache")
-                            .detail("Read only")
-                            .enabled(false),
-                    ])
-                    .selected(1),
-            ),
+            // The items carry decorative colors of the theme, so the list is
+            // built from it.
+            ctx.from_theme(move |theme| {
+                let accent = theme.decorative.get(DecorativeHue::Blue).solid;
+                let warm = theme.decorative.get(DecorativeHue::Orange).solid;
+                SizedBox::new().width(360.0).height(236.0).child(
+                    ListView::new("Assets list")
+                        .padding(Insets::all(8.0))
+                        .items([
+                            ListItem::new("Hero texture")
+                                .detail("2048 x 2048 RGBA")
+                                .accent(accent),
+                            ListItem::new("Normals atlas").detail("Streaming mip chain"),
+                            ListItem::new("Glass material").child(
+                                Stack::horizontal()
+                                    .gap(10.0)
+                                    .alignment(Alignment::Center)
+                                    .with_child(ctx.text("Glass material"))
+                                    .with_child(
+                                        StatusBadge::new("3 prefabs").tone(SemanticTone::Accent),
+                                    ),
+                            ),
+                            ListItem::new("UI icon sheet")
+                                .detail("Tagged for export")
+                                .trailing("12 MB")
+                                .accent(warm),
+                            ListItem::new("Archive cache")
+                                .detail("Read only")
+                                .enabled(false),
+                        ])
+                        .selected(1),
+                )
+            }),
         ),
         example(
             "Disabled",
@@ -229,8 +233,7 @@ fn table(_ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn virtual_table(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn virtual_table(_ctx: &StoryCtx) -> Vec<Section> {
     let table = VirtualTable::new("Virtual asset table")
         .columns([
             VirtualTableColumn::new("Row").width(80.0),
@@ -241,7 +244,8 @@ fn virtual_table(ctx: &StoryCtx) -> Vec<Section> {
         .selected(2)
         .row_name(|row| format!("Virtual row {row}"))
         .row_description(|row| format!("Asset record {row}"))
-        .row_painter(move |ctx, row| {
+        .row_painter(|ctx, row| {
+            let theme = ctx.theme();
             let body = theme.body_text_style();
             let muted = TextStyle {
                 color: theme.palette.text_muted,
@@ -296,30 +300,33 @@ fn virtual_list(_ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn layer_list(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
-    let decorative = |hue| theme.decorative.get(hue).solid;
     vec![example(
         "",
-        SizedBox::new().width(340.0).height(170.0).child(
-            LayerList::new("Layer stack")
-                .layers([
-                    LayerListItem::new("Highlights")
-                        .detail("Screen 72%")
-                        .thumbnail(decorative(DecorativeHue::Amber)),
-                    LayerListItem::new("Glass")
-                        .detail("Normal")
-                        .thumbnail(decorative(DecorativeHue::Blue)),
-                    LayerListItem::new("Guides")
-                        .detail("Hidden")
-                        .thumbnail(decorative(DecorativeHue::Teal))
-                        .visible(false),
-                    LayerListItem::new("Shadow")
-                        .detail("Multiply")
-                        .thumbnail(Color::rgba(0.08, 0.1, 0.16, 1.0))
-                        .locked(true),
-                ])
-                .selected(1),
-        ),
+        // The thumbnails are decorative colors of the theme, so the list is
+        // built from it.
+        ctx.from_theme(|theme| {
+            let decorative = |hue| theme.decorative.get(hue).solid;
+            SizedBox::new().width(340.0).height(170.0).child(
+                LayerList::new("Layer stack")
+                    .layers([
+                        LayerListItem::new("Highlights")
+                            .detail("Screen 72%")
+                            .thumbnail(decorative(DecorativeHue::Amber)),
+                        LayerListItem::new("Glass")
+                            .detail("Normal")
+                            .thumbnail(decorative(DecorativeHue::Blue)),
+                        LayerListItem::new("Guides")
+                            .detail("Hidden")
+                            .thumbnail(decorative(DecorativeHue::Teal))
+                            .visible(false),
+                        LayerListItem::new("Shadow")
+                            .detail("Multiply")
+                            .thumbnail(Color::rgba(0.08, 0.1, 0.16, 1.0))
+                            .locked(true),
+                    ])
+                    .selected(1),
+            )
+        }),
     )]
 }
 

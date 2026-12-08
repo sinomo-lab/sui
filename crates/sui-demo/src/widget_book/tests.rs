@@ -3,7 +3,7 @@ use std::{collections::HashSet, time::Instant};
 use sui::{
     App, DefaultTheme, Event, Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind,
     Rect, RenderOutput, Result, Runtime, SemanticsNode, SemanticsRole, SemanticsValue, Signal,
-    Size, SizedBox, Vector, Window, WindowEvent, WindowId,
+    Size, SizedBox, ThemeScope, Vector, Window, WindowEvent, WindowId,
 };
 use sui_testing::prelude::*;
 
@@ -193,10 +193,7 @@ fn page_items_follow_the_registry() {
 #[test]
 fn dock_workspace_story_adds_closes_and_restores_panels() -> Result<()> {
     let story = story("dock-workspace").expect("the dock workspace story is registered");
-    let (mut runtime, window_id) = build_runtime(
-        Size::new(1120.0, 1400.0),
-        story_block(story, DefaultTheme::sui()),
-    )?;
+    let (mut runtime, window_id) = build_runtime(Size::new(1120.0, 1400.0), story_block(story))?;
     let press = |runtime: &mut Runtime, name: &str| -> Result<RenderOutput> {
         let output = runtime.render(window_id)?;
         let target = node(&output.semantics, SemanticsRole::Button, name)
@@ -242,10 +239,12 @@ fn every_story_renders_in(theme_name: &str) -> Result<()> {
         .map(|(_, theme)| theme)
         .expect("a built-in theme");
     for story in stories() {
-        let sections = (story.build)(&StoryCtx::new(theme));
+        let sections = (story.build)(&StoryCtx);
         assert!(!sections.is_empty(), "{} has no specimens", story.title);
-        let (mut runtime, window_id) =
-            build_runtime(Size::new(1120.0, 1400.0), story_block(story, theme))?;
+        let (mut runtime, window_id) = build_runtime(
+            Size::new(1120.0, 1400.0),
+            ThemeScope::fixed(theme, story_block(story)),
+        )?;
         let output = runtime.render(window_id)?;
         let region = named(&output.semantics, &story.region_name())
             .unwrap_or_else(|| panic!("{} renders its block in {theme_name}", story.title));
@@ -495,7 +494,7 @@ fn filter_collapses_non_matching_stories_and_categories() -> Result<()> {
 }
 
 #[test]
-fn theme_switch_rebuilds_stories_with_the_selected_theme() -> Result<()> {
+fn theme_switch_restyles_stories_with_the_selected_theme() -> Result<()> {
     let (mut runtime, window_id) =
         build_runtime(Size::new(1280.0, 800.0), build_widget_book_gallery())?;
     let light = runtime.render(window_id)?;
@@ -521,7 +520,7 @@ fn theme_switch_rebuilds_stories_with_the_selected_theme() -> Result<()> {
     );
     assert!(
         fills.contains(&dark.palette.accent),
-        "rebuilt specimens paint with the dark accent"
+        "specimens paint with the dark accent"
     );
     let switch = node(
         &output.semantics,
@@ -530,6 +529,58 @@ fn theme_switch_rebuilds_stories_with_the_selected_theme() -> Result<()> {
     )
     .expect("theme switch present");
     assert_eq!(switch.value, Some(SemanticsValue::Text("Dark".to_string())));
+    Ok(())
+}
+
+/// A story is built once and takes its theme from the book's scope, so what
+/// was typed into it is still there after the theme is switched.
+#[test]
+fn theme_switch_keeps_the_state_of_a_story() -> Result<()> {
+    const FIELD: &str = "Light scope server";
+    let app = open_book(Size::new(1280.0, 900.0))?;
+    let window = app.main_window()?;
+    window
+        .get_by_role(SemanticsRole::TextInput)
+        .with_name(WIDGET_BOOK_SEARCH_NAME)
+        .fill("theme scope")?;
+    window.run_until_idle()?;
+    let field = window
+        .get_by_role(SemanticsRole::TextInput)
+        .with_name(FIELD);
+    field.fill("build.example")?;
+    window.run_until_idle()?;
+    let typed = |window: &TestWindow| -> Result<Option<SemanticsValue>> {
+        let nodes = window.snapshot()?.accessibility.nodes;
+        Ok(node(&nodes, SemanticsRole::TextInput, FIELD)
+            .expect("the story's field is shown")
+            .value
+            .clone())
+    };
+    let value = Some(SemanticsValue::Text("build.example".to_string()));
+    assert_eq!(typed(&window)?, value);
+
+    window
+        .get_by_role(SemanticsRole::RadioButton)
+        .with_name("Dark")
+        .click()?;
+    window.run_until_idle()?;
+    let output = window.snapshot()?;
+    assert_eq!(
+        node(
+            &output.accessibility.nodes,
+            SemanticsRole::RadioGroup,
+            WIDGET_BOOK_THEME_SWITCH_NAME
+        )
+        .expect("theme switch present")
+        .value,
+        Some(SemanticsValue::Text("Dark".to_string())),
+        "the book switched to the dark theme"
+    );
+    assert_eq!(
+        typed(&window)?,
+        value,
+        "the theme switch left the story as it was"
+    );
     Ok(())
 }
 

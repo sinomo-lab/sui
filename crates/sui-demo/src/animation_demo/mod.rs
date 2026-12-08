@@ -23,9 +23,7 @@ use sui::{
     set_app_motion_preference, set_motion_time_scale, system_motion_preference,
 };
 
-use crate::app::{
-    DemoTextRole, DevThemeReader, demo_text_style, demo_text_style_when, dev_theme_color,
-};
+use crate::app::{DemoTextRole, demo_text_style, demo_text_style_with_theme};
 use crate::demo_support::NamedSection;
 
 pub(crate) const ANIMATION_DEMO_TAB_LABEL: &str = "Animation";
@@ -92,65 +90,56 @@ impl MotionDemoState {
     }
 }
 
-pub(crate) fn build_animation_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub(crate) fn build_animation_demo() -> impl Widget {
     let state = MotionDemoState::new();
     let page = Stack::vertical()
         .gap(SECTION_GAP)
         .alignment(Alignment::Stretch)
-        .with_child(header(state.clone(), Rc::clone(&theme_reader)))
+        .with_child(header(state.clone()))
         .with_child(section(
-            &theme_reader,
             CURVES_SECTION_NAME,
             "Easing and springs",
             "The theme's curves next to spring presets. Each card loops; click one to send it back mid-flight.",
             curves::gallery(state.clone()),
         ))
         .with_child(section(
-            &theme_reader,
             INTERRUPTION_SECTION_NAME,
             "Interruptible motion",
             "Retargeting keeps momentum: the value turns around smoothly instead of stopping dead. Springs carry the speed of a fling.",
-            interruption::section(state.clone(), Rc::clone(&theme_reader)),
+            interruption::section(state.clone()),
         ))
         .with_child(section(
-            &theme_reader,
             WIDGET_MOTION_SECTION_NAME,
             "Built-in widgets",
             "Real widgets using the theme's motion tokens. Try them at a slower speed or with reduced motion.",
-            widget_motion::gallery(Rc::clone(&theme_reader)),
+            widget_motion::gallery(),
         ))
         .with_child(section(
-            &theme_reader,
             CHOREOGRAPHY_SECTION_NAME,
             "Choreography",
             "Content that comes and goes: new items cascade in, removed ones leave while the gap closes, and reordered ones glide. Leaving content stops taking input at once.",
-            choreography::gallery(Rc::clone(&theme_reader)),
+            choreography::gallery(),
         ))
         .with_child(section(
-            &theme_reader,
             STUDIO_SECTION_NAME,
             "Timeline studio",
             "Drag keyframes, scrub the ruler, and shape the selected keyframe's curve. Edits undo, and the document copies as text.",
-            studio::section(Rc::clone(&theme_reader)),
+            studio::section(),
         ))
         .with_child(section(
-            &theme_reader,
             UNDER_THE_HOOD_SECTION_NAME,
             "Under the hood",
             "Moving or scaling a retained layer asks only for a transform update, which the renderer applies without repainting; painting at a new offset repaints every frame. On a vsync display, animation frames follow its refresh.",
             under_the_hood::section(),
         ));
 
-    Background::new(
-        theme_reader().palette.surface,
+    Background::from_theme(
+        |theme| theme.palette.surface,
         ScrollView::vertical(Padding::all(PAGE_PADDING, page)).name(ANIMATION_DEMO_SCROLL_NAME),
     )
-    .brush_when(dev_theme_color(&theme_reader, |theme| {
-        theme.palette.surface
-    }))
 }
 
-fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
+fn header(state: MotionDemoState) -> impl Widget {
     let traces_state = state;
     let controls = Flex::horizontal()
         .align_content(FlexAlignContent::Start)
@@ -158,7 +147,6 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
         .wrap(FlexWrap::Wrap)
         .align_items(Alignment::End)
         .with_child(labelled(
-            &theme_reader,
             "Motion, whole app",
             SegmentedControl::new(MOTION_PREFERENCE_NAME)
                 .segments(PREFERENCE_CHOICES.map(|(_, label)| label))
@@ -174,7 +162,6 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
                 }),
         ))
         .with_child(labelled(
-            &theme_reader,
             "Speed",
             SegmentedControl::new(MOTION_SPEED_NAME)
                 .segments(SPEED_CHOICES.map(|(_, label)| label))
@@ -194,8 +181,7 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(
-            Label::new(ANIMATION_DEMO_TITLE).text_style_when(demo_text_style_when(
-                &theme_reader,
+            Label::new(ANIMATION_DEMO_TITLE).text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::PageTitle,
                 |theme| theme.palette.text,
             )),
@@ -204,8 +190,7 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
             Label::new(
                 "Curves, springs, and timelines, and how SUI keeps them smooth, interruptible, and respectful of reduced motion.",
             )
-            .text_style_when(demo_text_style_when(
-                &theme_reader,
+            .text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::Supporting,
                 |theme| theme.palette.text_muted,
             )),
@@ -214,11 +199,12 @@ fn header(state: MotionDemoState, theme_reader: DevThemeReader) -> impl Widget {
         .with_child(controls)
         .with_child(NamedSection::new(
             MOTION_STATUS_NAME,
-            Label::new(policy_summary()).text_when(policy_summary).text_style_when(demo_text_style_when(
-                &theme_reader,
-                DemoTextRole::Metadata,
-                |theme| theme.palette.text_muted,
-            )),
+            Label::new(policy_summary())
+                .text_when(policy_summary)
+                .text_style_with_theme(demo_text_style_with_theme(
+                    DemoTextRole::Metadata,
+                    |theme| theme.palette.text_muted,
+                )),
         ))
 }
 
@@ -258,28 +244,23 @@ fn speed_index(time_scale: f32) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
-fn labelled<W>(theme_reader: &DevThemeReader, label: &str, control: W) -> impl Widget + use<W>
+fn labelled<W>(label: &str, control: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
     Stack::vertical()
         .gap(6.0)
         .alignment(Alignment::Start)
-        .with_child(Label::new(label).text_style_when(demo_text_style_when(
-            theme_reader,
-            DemoTextRole::Metadata,
-            |theme| theme.palette.text_muted,
-        )))
+        .with_child(
+            Label::new(label).text_style_with_theme(demo_text_style_with_theme(
+                DemoTextRole::Metadata,
+                |theme| theme.palette.text_muted,
+            )),
+        )
         .with_child(control)
 }
 
-fn section<W>(
-    theme_reader: &DevThemeReader,
-    name: &str,
-    title: &str,
-    summary: &str,
-    body: W,
-) -> impl Widget + use<W>
+fn section<W>(name: &str, title: &str, summary: &str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -288,16 +269,18 @@ where
         Stack::vertical()
             .gap(8.0)
             .alignment(Alignment::Stretch)
-            .with_child(Label::new(title).text_style_when(demo_text_style_when(
-                theme_reader,
-                DemoTextRole::SectionTitle,
-                |theme| theme.palette.text,
-            )))
-            .with_child(Label::new(summary).text_style_when(demo_text_style_when(
-                theme_reader,
-                DemoTextRole::Supporting,
-                |theme| theme.palette.text_muted,
-            )))
+            .with_child(
+                Label::new(title).text_style_with_theme(demo_text_style_with_theme(
+                    DemoTextRole::SectionTitle,
+                    |theme| theme.palette.text,
+                )),
+            )
+            .with_child(
+                Label::new(summary).text_style_with_theme(demo_text_style_with_theme(
+                    DemoTextRole::Supporting,
+                    |theme| theme.palette.text_muted,
+                )),
+            )
             .with_child(SizedBox::new().height(6.0))
             .with_child(body),
     )

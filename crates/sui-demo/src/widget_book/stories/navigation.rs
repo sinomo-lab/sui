@@ -45,11 +45,9 @@ pub(super) const STORIES: [Story; 4] = [
 ];
 
 fn tab_bar(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let tabs = ["Canvas", "Inspector", "Export"];
     vec![
         strip(
-            theme,
             "Selection",
             vec![
                 (
@@ -134,8 +132,7 @@ fn browser_tab_bar(_ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn breadcrumb(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn breadcrumb(_ctx: &StoryCtx) -> Vec<Section> {
     let items = |labels: &[&str]| {
         labels
             .iter()
@@ -143,7 +140,6 @@ fn breadcrumb(ctx: &StoryCtx) -> Vec<Section> {
             .collect::<Vec<_>>()
     };
     vec![strip(
-        theme,
         "",
         vec![
             (

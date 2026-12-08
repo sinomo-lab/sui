@@ -7,8 +7,6 @@ mod phone;
 #[cfg(test)]
 mod tests;
 
-use std::rc::Rc;
-
 #[cfg(test)]
 use sui::Application;
 use sui::{
@@ -22,9 +20,7 @@ use self::frame::{
     WidthProbe,
 };
 use self::phone::{PhoneMock, insets_text, phone_insets};
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when, dev_theme_color};
-#[cfg(test)]
-use crate::demo_support::default_theme_reader;
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 use crate::demo_support::{DemoTextColor, NamedSection, demo_label, demo_mono_label};
 use crate::settings::controls::labeled_control;
 
@@ -96,28 +92,25 @@ impl PageState {
     }
 }
 
-pub(crate) fn build_layout_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub(crate) fn build_layout_demo() -> impl Widget {
     let page = PageState::new();
-    Background::new(
-        theme_reader().palette.surface,
+    Background::from_theme(
+        |theme| theme.palette.surface,
         ScrollView::vertical(Padding::all(
             24.0,
             Stack::vertical()
                 .gap(32.0)
                 .alignment(Alignment::Stretch)
-                .with_child(header(&theme_reader))
-                .with_child(frame_bar(&theme_reader, &page))
-                .with_child(flex_section(&theme_reader, &page))
-                .with_child(grid_section(&theme_reader, &page))
-                .with_child(responsive_section(&theme_reader, &page))
-                .with_child(panes_section(&theme_reader, &page))
-                .with_child(safe_area_section(&theme_reader, &page)),
+                .with_child(header())
+                .with_child(frame_bar(&page))
+                .with_child(flex_section(&page))
+                .with_child(grid_section(&page))
+                .with_child(responsive_section(&page))
+                .with_child(panes_section(&page))
+                .with_child(safe_area_section(&page)),
         ))
         .name(LAYOUT_DEMO_SCROLL_NAME),
     )
-    .brush_when(dev_theme_color(&theme_reader, |theme| {
-        theme.palette.surface
-    }))
 }
 
 /// The page on its own, for tests.
@@ -127,23 +120,21 @@ pub(crate) fn build_layout_application() -> Application {
         .window(
             Window::new(LAYOUT_TAB_LABEL)
                 .initial_size(Size::new(1100.0, 900.0))
-                .root(build_layout_demo_with_theme(default_theme_reader())),
+                .root(build_layout_demo()),
         )
         .into_application()
 }
 
-fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn header() -> impl Widget + use<> {
     Stack::vertical()
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             LAYOUT_TAB_LABEL,
             DemoTextRole::PageTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            theme_reader,
             LAYOUT_SUMMARY,
             DemoTextRole::Supporting,
             DemoTextColor::Muted,
@@ -151,7 +142,7 @@ fn header(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 /// Width slider with the breakpoints marked, presets, and the size toggle.
-fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn frame_bar(page: &PageState) -> impl Widget + use<> {
     let slider = {
         let read = page.frame.clone();
         let write = page.frame.clone();
@@ -187,7 +178,7 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
                 write.set(on);
             })
     };
-    let readout = demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+    let readout = demo_label("", DemoTextRole::Body, DemoTextColor::Text)
         .semantic_name(FRAME_READOUT_NAME)
         .text_from(page.frame.select(|frame| frame.readout()));
     let legend = BREAKPOINTS
@@ -219,19 +210,13 @@ fn frame_bar(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + u
                 .with_child(lift(20.0, show_sizes)),
         )
         .with_child(demo_label(
-            theme_reader,
             format!("Breakpoints — {legend}. Drag a frame's right edge to resize it too."),
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
         ))
 }
 
-fn section<W>(
-    theme_reader: &DevThemeReader,
-    title: &str,
-    summary: &str,
-    body: W,
-) -> impl Widget + use<W>
+fn section<W>(title: &str, summary: &str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -241,13 +226,11 @@ where
             .gap(12.0)
             .alignment(Alignment::Stretch)
             .with_child(demo_label(
-                theme_reader,
                 title,
                 DemoTextRole::SectionTitle,
                 DemoTextColor::Text,
             ))
             .with_child(demo_label(
-                theme_reader,
                 summary,
                 DemoTextRole::Supporting,
                 DemoTextColor::Muted,
@@ -280,7 +263,7 @@ fn control_row() -> Flex {
 }
 
 /// Builder code in a panel, following `code`.
-fn code_panel<O>(theme_reader: &DevThemeReader, name: &str, code: O) -> impl Widget + use<O>
+fn code_panel<O>(name: &str, code: O) -> impl Widget + use<O>
 where
     O: sui::Observable<String> + 'static,
 {
@@ -289,16 +272,14 @@ where
         Some(|theme: DefaultTheme| theme.palette.border),
         Padding::all(
             14.0,
-            demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .semantic_name(name)
-            .text_from(code),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text)
+                .semantic_name(name)
+                .text_from(code),
         ),
     )
 }
 
-fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn flex_section(page: &PageState) -> impl Widget + use<> {
     let settings = &page.flex;
     let direction = {
         let read = settings.clone();
@@ -352,7 +333,6 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
     };
 
     section(
-        theme_reader,
         "Flex",
         "Lay items along a row or column. Press a tile to switch it between a fixed size, growing into free space, and growing up to a cap.",
         Stack::vertical()
@@ -374,11 +354,7 @@ fn flex_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
                 &page.frame,
                 Padding::all(12.0, FlexPlayground::new(settings, &page.show_sizes)),
             ))
-            .with_child(code_panel(
-                theme_reader,
-                FLEX_CODE_NAME,
-                settings.select(flex_code),
-            )),
+            .with_child(code_panel(FLEX_CODE_NAME, settings.select(flex_code))),
     )
 }
 
@@ -445,7 +421,7 @@ fn grid_code(settings: &GridSettings) -> String {
     format!("Grid::new([\n    {tracks},\n])\n.gap({:.1})", settings.gap)
 }
 
-fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn grid_section(page: &PageState) -> impl Widget + use<> {
     let settings = &page.grid;
     let mut controls = control_row();
     for (column, name) in GRID_COLUMN_NAMES.iter().enumerate() {
@@ -475,14 +451,12 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
     };
     controls.push(labeled_control(GRID_GAP_NAME, CONTROL_WIDTH, gap));
 
-    let reader = Rc::clone(theme_reader);
     let show_sizes = page.show_sizes.clone();
     let example = RebuildOnChange::key_from(settings.clone(), move |settings| {
-        WidgetPod::new(grid_example(&reader, settings, &show_sizes))
+        WidgetPod::new(grid_example(settings, &show_sizes))
     });
 
     section(
-        theme_reader,
         "Grid",
         "Choose how each column is sized. The top row reads each track's resolved width; the media cell keeps a 16:9 ratio at any width.",
         Stack::vertical()
@@ -490,19 +464,11 @@ fn grid_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget 
             .alignment(Alignment::Stretch)
             .with_child(controls)
             .with_child(DeviceFrame::new(&page.frame, Padding::all(12.0, example)))
-            .with_child(code_panel(
-                theme_reader,
-                GRID_CODE_NAME,
-                settings.select(grid_code),
-            )),
+            .with_child(code_panel(GRID_CODE_NAME, settings.select(grid_code))),
     )
 }
 
-fn grid_example(
-    theme_reader: &DevThemeReader,
-    settings: &GridSettings,
-    show_sizes: &Signal<bool>,
-) -> impl Widget + use<> {
+fn grid_example(settings: &GridSettings, show_sizes: &Signal<bool>) -> impl Widget + use<> {
     let kinds = settings.tracks.map(|index| TRACK_KINDS[index]);
     let mut grid = Grid::new(kinds.map(|(kind, _)| kind.track())).gap(settings.gap);
     for (column, (_, label)) in kinds.iter().enumerate() {
@@ -515,20 +481,20 @@ fn grid_example(
     grid.push(SizeTag::new(
         "",
         ShowSize::When(show_sizes.clone()),
-        tile(theme_reader, "Navigation", GRID_HUES[0]),
+        tile("Navigation", GRID_HUES[0]),
     ));
     grid.push(SizeTag::new(
         "",
         ShowSize::When(show_sizes.clone()),
         AspectRatio::new(
             16.0 / 9.0,
-            tile(theme_reader, "16:9 media", GRID_HUES[1]).min_size(Size::new(96.0, 40.0)),
+            tile("16:9 media", GRID_HUES[1]).min_size(Size::new(96.0, 40.0)),
         ),
     ));
     grid.push(SizeTag::new(
         "",
         ShowSize::When(show_sizes.clone()),
-        tile(theme_reader, "Notes sized by their words", GRID_HUES[2]),
+        tile("Notes sized by their words", GRID_HUES[2]),
     ));
     grid
 }
@@ -549,9 +515,8 @@ fn sidebar_mode_name(mode: ResponsiveSidebarMode) -> String {
     .to_string()
 }
 
-fn responsive_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn responsive_section(page: &PageState) -> impl Widget + use<> {
     section(
-        theme_reader,
         "Responsive",
         "These examples follow the frame's width, not the window's: a container query, an adaptive sidebar, master-detail navigation, and a toolbar that wraps.",
         DeviceFrame::new(
@@ -561,28 +526,16 @@ fn responsive_section(theme_reader: &DevThemeReader, page: &PageState) -> impl W
                 Stack::vertical()
                     .gap(20.0)
                     .alignment(Alignment::Stretch)
-                    .with_child(example(
-                        theme_reader,
-                        "Container query",
-                        container_query_example(theme_reader),
-                    ))
-                    .with_child(example(
-                        theme_reader,
-                        "Adaptive sidebar",
-                        sidebar_example(theme_reader),
-                    ))
-                    .with_child(example(
-                        theme_reader,
-                        "Master-detail",
-                        master_detail_example(theme_reader),
-                    ))
-                    .with_child(example(theme_reader, "Wrapping toolbar", toolbar_example())),
+                    .with_child(example("Container query", container_query_example()))
+                    .with_child(example("Adaptive sidebar", sidebar_example()))
+                    .with_child(example("Master-detail", master_detail_example()))
+                    .with_child(example("Wrapping toolbar", toolbar_example())),
             ),
         ),
     )
 }
 
-fn example<W>(theme_reader: &DevThemeReader, title: &str, body: W) -> impl Widget + use<W>
+fn example<W>(title: &str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -590,7 +543,6 @@ where
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             title,
             DemoTextRole::CardTitle,
             DemoTextColor::Text,
@@ -598,44 +550,35 @@ where
         .with_child(body)
 }
 
-fn rule_label(theme_reader: &DevThemeReader, rule: &str) -> Label {
-    demo_label(
-        theme_reader,
-        rule,
-        DemoTextRole::Metadata,
-        DemoTextColor::Muted,
-    )
-    .semantic_name(QUERY_RULE_NAME)
+fn rule_label(rule: &str) -> Label {
+    demo_label(rule, DemoTextRole::Metadata, DemoTextColor::Muted).semantic_name(QUERY_RULE_NAME)
 }
 
-fn container_query_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn container_query_example() -> impl Widget + use<> {
     ConstraintView::new(
         Stack::vertical()
             .gap(8.0)
             .alignment(Alignment::Stretch)
-            .with_child(rule_label(
-                theme_reader,
-                "Default rule: stacked, below 680 px",
-            ))
-            .with_child(tile(theme_reader, "Header", DecorativeHue::Amber))
-            .with_child(tile(theme_reader, "Content", DecorativeHue::Blue)),
+            .with_child(rule_label("Default rule: stacked, below 680 px"))
+            .with_child(tile("Header", DecorativeHue::Amber))
+            .with_child(tile("Content", DecorativeHue::Blue)),
     )
     .when(
         ConstraintQuery::new().min_width(QUERY_WIDE_AT),
         Stack::vertical()
             .gap(8.0)
             .alignment(Alignment::Stretch)
-            .with_child(rule_label(theme_reader, "min_width(680): side by side"))
+            .with_child(rule_label("min_width(680): side by side"))
             .with_child(
                 Grid::new([GridTrack::Fixed(180.0), GridTrack::Fraction(1.0)])
                     .gap(10.0)
-                    .with_child(tile(theme_reader, "Header", DecorativeHue::Amber))
-                    .with_child(tile(theme_reader, "Content", DecorativeHue::Blue)),
+                    .with_child(tile("Header", DecorativeHue::Amber))
+                    .with_child(tile("Content", DecorativeHue::Blue)),
             ),
     )
 }
 
-fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn sidebar_example() -> impl Widget + use<> {
     let state = ResponsiveSidebarState::new();
     let mode = Signal::named(SIDEBAR_MODE_NAME, ResponsiveSidebarMode::Inline);
     let toggle = {
@@ -650,7 +593,7 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             }
         })
     };
-    let badge = demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+    let badge = demo_label("", DemoTextRole::Body, DemoTextColor::Text)
         .semantic_name(SIDEBAR_MODE_NAME)
         .text_from(mode.select(|mode| sidebar_mode_name(*mode)));
     let record = mode.clone();
@@ -669,25 +612,20 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
             SizedBox::new().height(168.0).child(
                 ResponsiveSidebar::new(
                     live_fill(
-                        theme_reader,
                         |theme| theme.palette.control,
                         Padding::all(
                             12.0,
                             Stack::vertical()
                                 .gap(8.0)
                                 .alignment(Alignment::Stretch)
-                                .with_child(live_label(theme_reader, "Files"))
+                                .with_child(live_label("Files"))
                                 .with_child(live_button("src"))
                                 .with_child(live_button("docs")),
                         ),
                     ),
                     live_fill(
-                        theme_reader,
                         |theme| theme.palette.surface_raised,
-                        Align::center(live_label(
-                            theme_reader,
-                            "Docked from 520 px; an overlay below",
-                        )),
+                        Align::center(live_label("Docked from 520 px; an overlay below")),
                     ),
                 )
                 .name("Adaptive sidebar preview")
@@ -703,7 +641,7 @@ fn sidebar_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         )
 }
 
-fn master_detail_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn master_detail_example() -> impl Widget + use<> {
     let breakpoints = AdaptiveBreakpoints::new(MASTER_DETAIL_SPLITS_AT, 900.0);
     let compact = Signal::named("Master-detail compact", true);
     let navigation = MasterDetailState::default();
@@ -726,28 +664,26 @@ fn master_detail_example(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         SizedBox::new().height(176.0).child(
             MasterDetail::new(
                 live_fill(
-                    theme_reader,
                     |theme| theme.palette.control,
                     Padding::all(
                         12.0,
                         Stack::vertical()
                             .gap(8.0)
                             .alignment(Alignment::Stretch)
-                            .with_child(live_label(theme_reader, "Documents"))
+                            .with_child(live_label("Documents"))
                             .with_child(live_button(OPEN_DETAIL_LABEL).on_press(move || {
                                 show_detail.show_detail();
                             })),
                     ),
                 ),
                 live_fill(
-                    theme_reader,
                     |theme| theme.palette.surface_raised,
                     Padding::all(
                         12.0,
                         Stack::vertical()
                             .gap(8.0)
                             .alignment(Alignment::Stretch)
-                            .with_child(live_label(theme_reader, "Release notes"))
+                            .with_child(live_label("Release notes"))
                             .with_child(back),
                     ),
                 ),
@@ -782,11 +718,10 @@ fn toolbar_example() -> impl Widget + use<> {
     toolbar
 }
 
-fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn panes_section(page: &PageState) -> impl Widget + use<> {
     let split = SplitState::pixels(SPLIT_START);
     let reset = split.clone();
     section(
-        theme_reader,
         "Panes",
         "Drag the divider. Each pane keeps its minimum, 160 px and 240 px, and the split state outlives the widget.",
         Stack::vertical()
@@ -805,18 +740,16 @@ fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget
                             "Sidebar",
                             ShowSize::Always,
                             live_fill(
-                                theme_reader,
                                 |theme| theme.palette.control,
-                                Align::center(live_label(theme_reader, "At least 160 px")),
+                                Align::center(live_label("At least 160 px")),
                             ),
                         ),
                         SizeTag::new(
                             "Content",
                             ShowSize::Always,
                             live_fill(
-                                theme_reader,
                                 |theme| theme.palette.surface_raised,
-                                Align::center(live_label(theme_reader, "At least 240 px")),
+                                Align::center(live_label("At least 240 px")),
                             ),
                         ),
                     )
@@ -829,7 +762,7 @@ fn panes_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget
     )
 }
 
-fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Widget + use<> {
+fn safe_area_section(page: &PageState) -> impl Widget + use<> {
     let keyboard = {
         let read = page.keyboard.clone();
         let write = page.keyboard.clone();
@@ -839,23 +772,21 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
                 write.set(on);
             })
     };
-    let insets = demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Text)
+    let insets = demo_label("", DemoTextRole::Body, DemoTextColor::Text)
         .semantic_name(INSETS_NAME)
         .text_from(
             page.keyboard
                 .select(|keyboard| insets_text(phone_insets(*keyboard))),
         );
-    let reader = Rc::clone(theme_reader);
     let screen = RebuildOnChange::key_from(page.keyboard.clone(), move |keyboard| {
         WidgetPod::new(
-            SafeArea::new(phone_content(&reader))
+            SafeArea::new(phone_content())
                 .edges(SafeAreaEdges::ALL)
                 .minimum(phone_insets(*keyboard)),
         )
     });
 
     section(
-        theme_reader,
         "Safe area",
         "Content stays clear of the status bar, home indicator, and keyboard. Here SafeArea::minimum stands in for the insets a phone reports; SafeArea uses whichever is larger.",
         Flex::horizontal()
@@ -871,7 +802,6 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
                     .with_child(keyboard)
                     .with_child(insets)
                     .with_child(demo_label(
-                        theme_reader,
                         "Tinted bands are the insets. The message field rides above the keyboard.",
                         DemoTextRole::Supporting,
                         DemoTextColor::Muted,
@@ -880,9 +810,8 @@ fn safe_area_section(theme_reader: &DevThemeReader, page: &PageState) -> impl Wi
     )
 }
 
-fn phone_content(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn phone_content() -> impl Widget + use<> {
     live_fill(
-        theme_reader,
         |theme| theme.palette.surface_raised,
         Padding::all(
             10.0,
@@ -890,7 +819,6 @@ fn phone_content(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 .gap(8.0)
                 .align_items(Alignment::Stretch)
                 .with_child(demo_label(
-                    theme_reader,
                     "Messages",
                     DemoTextRole::CardTitle,
                     DemoTextColor::Text,
@@ -905,12 +833,7 @@ fn phone_content(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                         Some(|theme: DefaultTheme| theme.palette.border),
                         Padding::all(
                             10.0,
-                            demo_label(
-                                theme_reader,
-                                "Message",
-                                DemoTextRole::Body,
-                                DemoTextColor::Muted,
-                            ),
+                            demo_label("Message", DemoTextRole::Body, DemoTextColor::Muted),
                         ),
                     )
                     .min_size(Size::new(0.0, 40.0)),
@@ -919,26 +842,20 @@ fn phone_content(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-/// A pane filled with a live theme role, so it follows theme switches after
-/// the demo is built.
-fn live_fill<W>(
-    theme_reader: &DevThemeReader,
-    role: fn(&DefaultTheme) -> Color,
-    child: W,
-) -> Background
+/// A pane filled with a role of the theme it is shown under, so it follows
+/// theme switches after the demo is built.
+fn live_fill<W>(role: fn(&DefaultTheme) -> Color, child: W) -> Background
 where
     W: Widget + 'static,
 {
-    let reader = Rc::clone(theme_reader);
-    Background::new(role(&theme_reader()), child).brush_when(move || role(&reader()))
+    Background::from_theme(role, child)
 }
 
-fn live_label(theme_reader: &DevThemeReader, text: &str) -> Label {
-    Label::new(text).text_style_when(demo_text_style_when(
-        theme_reader,
-        DemoTextRole::Body,
-        |theme| theme.palette.text,
-    ))
+fn live_label(text: &str) -> Label {
+    Label::new(text)
+        .text_style_with_theme(demo_text_style_with_theme(DemoTextRole::Body, |theme| {
+            theme.palette.text
+        }))
 }
 
 fn live_button(label: &str) -> Button {
@@ -946,14 +863,13 @@ fn live_button(label: &str) -> Button {
 }
 
 /// A solid tile in `hue`, labeled `label`.
-fn tile(theme_reader: &DevThemeReader, label: &str, hue: DecorativeHue) -> LayoutTile {
+fn tile(label: &str, hue: DecorativeHue) -> LayoutTile {
     LayoutTile::new(
         move |theme: DefaultTheme| theme.decorative.get(hue).solid,
         None::<fn(DefaultTheme) -> Color>,
         Align::center(Padding::all(
             8.0,
-            Label::new(label).text_style_when(demo_text_style_when(
-                theme_reader,
+            Label::new(label).text_style_with_theme(demo_text_style_with_theme(
                 DemoTextRole::Metadata,
                 move |theme| theme.decorative.get(hue).on_solid,
             )),

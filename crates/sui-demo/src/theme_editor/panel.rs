@@ -2,8 +2,6 @@
 //! overrides, and shape and type. Pressing a token opens its editor right
 //! beneath it.
 
-use std::rc::Rc;
-
 use sui::SimpleColorPicker;
 use sui::prelude::*;
 
@@ -15,62 +13,42 @@ use super::state::{
 use super::token_row::TokenRow;
 use super::tokens::{Token, TokenGroup};
 use super::*;
-use crate::app::{DemoTextRole, DevAppTheme, DevThemeReader};
+use crate::app::{DemoTextRole, DevAppTheme};
 use crate::demo_support::{DemoTextColor, demo_label};
 
-pub(super) fn build_panel(
-    state: ThemeEditorState,
-    shell: DevThemeReader,
-    app_theme: Option<DevAppTheme>,
-) -> impl Widget {
+pub(super) fn build_panel(state: ThemeEditorState, app_theme: Option<DevAppTheme>) -> impl Widget {
     let content_state = state.clone();
-    let content_shell = Rc::clone(&shell);
     Surface::sidebar(
         ScrollView::vertical(RebuildOnChange::key_from(
             state.structure_signal(),
-            move |_| {
-                WidgetPod::new(panel_content(
-                    content_state.clone(),
-                    Rc::clone(&content_shell),
-                    app_theme.clone(),
-                ))
-            },
+            move |_| WidgetPod::new(panel_content(content_state.clone(), app_theme.clone())),
         ))
         .name(THEME_EDITOR_CONTROLS_SCROLL_NAME),
     )
     .fill()
 }
 
-fn panel_content(
-    state: ThemeEditorState,
-    shell: DevThemeReader,
-    app_theme: Option<DevAppTheme>,
-) -> impl Widget {
+fn panel_content(state: ThemeEditorState, app_theme: Option<DevAppTheme>) -> impl Widget {
     let mut content = Stack::vertical()
         .gap(26.0)
         .alignment(Alignment::Stretch)
-        .with_child(header(state.clone(), Rc::clone(&shell), app_theme))
-        .with_child(foundation(state.clone(), Rc::clone(&shell)));
+        .with_child(header(state.clone(), app_theme))
+        .with_child(foundation(state.clone()));
     for group in TokenGroup::ALL {
         if group != TokenGroup::Decorative {
-            content = content.with_child(token_group(group, state.clone(), Rc::clone(&shell)));
+            content = content.with_child(token_group(group, state.clone()));
         }
     }
     Padding::all(
         16.0,
         content
-            .with_child(decorative_group(state.clone(), Rc::clone(&shell)))
-            .with_child(role_overrides(state.clone(), Rc::clone(&shell)))
-            .with_child(shape_and_type(state, shell)),
+            .with_child(decorative_group(state.clone()))
+            .with_child(role_overrides(state.clone()))
+            .with_child(shape_and_type(state)),
     )
 }
 
-fn header(
-    state: ThemeEditorState,
-    shell: DevThemeReader,
-    app_theme: Option<DevAppTheme>,
-) -> impl Widget {
-    let summary_shell = Rc::clone(&shell);
+fn header(state: ThemeEditorState, app_theme: Option<DevAppTheme>) -> impl Widget {
     let reset_state = state.clone();
     let export_state = state.clone();
     let mut actions = Flex::horizontal()
@@ -106,13 +84,11 @@ fn header(
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            &shell,
             "Theme tokens",
             DemoTextRole::SectionTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            &shell,
             "Edit the source colors and every widget role follows. Press a token to open its \
              editor; the preview shows each change.",
             DemoTextRole::Supporting,
@@ -122,7 +98,6 @@ fn header(
             state.summary_signal(),
             move |summary| {
                 WidgetPod::new(demo_label(
-                    &summary_shell,
                     summary.clone(),
                     DemoTextRole::Supporting,
                     DemoTextColor::Text,
@@ -133,7 +108,7 @@ fn header(
         .with_child(actions)
 }
 
-fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn foundation(state: ThemeEditorState) -> impl Widget {
     let preset_state = state.clone();
     let size_state = state.clone();
     let size_index = match state.control_size() {
@@ -142,7 +117,6 @@ fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
         ControlSize::Large => 2,
     };
     group_frame(
-        &shell,
         "Foundation",
         "Start from a preset, then pick a control size.",
         Stack::vertical()
@@ -179,12 +153,7 @@ fn foundation(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
     )
 }
 
-fn group_frame<W>(
-    shell: &DevThemeReader,
-    title: &'static str,
-    summary: &'static str,
-    body: W,
-) -> impl Widget + use<W>
+fn group_frame<W>(title: &'static str, summary: &'static str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -192,13 +161,11 @@ where
         .gap(4.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            shell,
             title,
             DemoTextRole::CardTitle,
             DemoTextColor::Text,
         ))
         .with_child(demo_label(
-            shell,
             summary,
             DemoTextRole::Metadata,
             DemoTextColor::Muted,
@@ -207,23 +174,23 @@ where
         .with_child(body)
 }
 
-fn token_group(group: TokenGroup, state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn token_group(group: TokenGroup, state: ThemeEditorState) -> impl Widget {
     let rows = group.tokens().map(Token::Source).fold(
         Stack::vertical().gap(2.0).alignment(Alignment::Stretch),
-        |rows, token| rows.with_child(token_with_editor(token, state.clone(), Rc::clone(&shell))),
+        |rows, token| rows.with_child(token_with_editor(token, state.clone())),
     );
-    group_frame(&shell, group.title(), group.summary(), rows)
+    group_frame(group.title(), group.summary(), rows)
 }
 
-fn token_with_editor(token: Token, state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn token_with_editor(token: Token, state: ThemeEditorState) -> impl Widget {
     Stack::vertical()
         .gap(0.0)
         .alignment(Alignment::Stretch)
-        .with_child(TokenRow::new(token, state.clone(), Rc::clone(&shell)))
+        .with_child(TokenRow::new(token, state.clone()))
         .with_child(editor_slot(vec![token], state))
 }
 
-fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn decorative_group(state: ThemeEditorState) -> impl Widget {
     let tokens = TokenGroup::Decorative
         .tokens()
         .map(Token::Source)
@@ -234,10 +201,9 @@ fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widg
             .gap(6.0)
             .wrap(FlexWrap::Wrap)
             .align_items(Alignment::Center),
-        |chips, token| chips.with_child(TokenRow::chip(*token, state.clone(), Rc::clone(&shell))),
+        |chips, token| chips.with_child(TokenRow::chip(*token, state.clone())),
     );
     group_frame(
-        &shell,
         TokenGroup::Decorative.title(),
         TokenGroup::Decorative.summary(),
         Stack::vertical()
@@ -248,16 +214,15 @@ fn decorative_group(state: ThemeEditorState, shell: DevThemeReader) -> impl Widg
     )
 }
 
-fn role_overrides(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn role_overrides(state: ThemeEditorState) -> impl Widget {
     let available = state.available_roles();
     let add_state = state.clone();
     let add_roles = available.clone();
     let rows = state.overrides().into_iter().map(Token::Role).fold(
         Stack::vertical().gap(2.0).alignment(Alignment::Stretch),
-        |rows, token| rows.with_child(token_with_editor(token, state.clone(), Rc::clone(&shell))),
+        |rows, token| rows.with_child(token_with_editor(token, state.clone())),
     );
     group_frame(
-        &shell,
         "Role overrides",
         "Roles follow the source colors. Override one to set it directly.",
         Stack::vertical()
@@ -359,7 +324,7 @@ fn color_editor(token: Token, state: ThemeEditorState) -> impl Widget {
     )
 }
 
-fn shape_and_type(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+fn shape_and_type(state: ThemeEditorState) -> impl Widget {
     let rows = [
         ScaleRow {
             label: "Spacing",
@@ -400,10 +365,9 @@ fn shape_and_type(state: ThemeEditorState, shell: DevThemeReader) -> impl Widget
     ];
     let body = rows.into_iter().fold(
         Stack::vertical().gap(12.0).alignment(Alignment::Stretch),
-        |body, row| body.with_child(row.build(state.clone(), Rc::clone(&shell))),
+        |body, row| body.with_child(row.build(state.clone())),
     );
     group_frame(
-        &shell,
         "Shape and type",
         "Spacing, corner rounding, text size, and animation length.",
         body,
@@ -421,11 +385,10 @@ struct ScaleRow {
 }
 
 impl ScaleRow {
-    fn build(self, state: ThemeEditorState, shell: DevThemeReader) -> impl Widget {
+    fn build(self, state: ThemeEditorState) -> impl Widget {
         let read_state = state.clone();
         let write_state = state.clone();
         let value_state = state.clone();
-        let value_shell = Rc::clone(&shell);
         let Self {
             read,
             write,
@@ -435,7 +398,6 @@ impl ScaleRow {
         let value = RebuildOnChange::key_from(state.theme_signal(), move |_| {
             WidgetPod::new(
                 demo_label(
-                    &value_shell,
                     format(read(&value_state)),
                     DemoTextRole::Supporting,
                     DemoTextColor::Muted,
@@ -455,12 +417,7 @@ impl ScaleRow {
                 Flex::horizontal()
                     .align_items(Alignment::Center)
                     .with_item(
-                        demo_label(
-                            &shell,
-                            self.label,
-                            DemoTextRole::Supporting,
-                            DemoTextColor::Text,
-                        ),
+                        demo_label(self.label, DemoTextRole::Supporting, DemoTextColor::Text),
                         FlexItem::flex(1.0),
                     )
                     .with_child(value),

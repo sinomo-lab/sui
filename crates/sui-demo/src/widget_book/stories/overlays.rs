@@ -74,10 +74,8 @@ fn command_items() -> [MenuItem; 4] {
     ]
 }
 
-fn menu(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn menu(_ctx: &StoryCtx) -> Vec<Section> {
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -101,7 +99,6 @@ fn menu(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let target = |label: &str| Surface::field(ctx.muted(label)).padding(Insets::all(12.0));
     let items = || {
         [
@@ -120,7 +117,6 @@ fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
         ]
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -145,11 +141,9 @@ fn context_menu(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn tooltip(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn tooltip(_ctx: &StoryCtx) -> Vec<Section> {
     let trigger = |label: &str| Button::new(label);
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -178,7 +172,6 @@ fn tooltip(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn popover(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let content = |title: &str, detail: &str| {
         Stack::vertical()
             .gap(6.0)
@@ -187,7 +180,6 @@ fn popover(ctx: &StoryCtx) -> Vec<Section> {
             .with_child(ctx.muted(detail))
     };
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -218,14 +210,12 @@ fn popover(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn dialog(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let settings = Stack::vertical()
         .gap(10.0)
         .alignment(Alignment::Stretch)
         .with_child(ctx.text("Autosave every 90 seconds"))
         .with_child(ctx.text("Export color profile: Display P3"));
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -260,8 +250,7 @@ fn dialog(ctx: &StoryCtx) -> Vec<Section> {
     )]
 }
 
-fn notification(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn notification(_ctx: &StoryCtx) -> Vec<Section> {
     let host = |notifications: Vec<TransientNotification>| {
         let center = NotificationCenter::new();
         for notification in notifications {
@@ -297,7 +286,6 @@ fn notification(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         strip(
-            theme,
             "",
             vec![
                 (
@@ -325,7 +313,6 @@ fn notification(ctx: &StoryCtx) -> Vec<Section> {
             ],
         ),
         strip(
-            theme,
             "Tones",
             vec![
                 ("Dot", boxed(toned(false))),

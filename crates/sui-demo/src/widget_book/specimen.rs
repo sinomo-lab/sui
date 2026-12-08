@@ -4,7 +4,8 @@
 use sui::prelude::*;
 use sui::{Rect, WidgetPodMutVisitor, WidgetPodVisitor};
 
-use crate::app::{DemoTextRole, demo_text_style};
+use crate::app::DemoTextRole;
+use crate::demo_support::{DemoTextColor, demo_label};
 
 pub(crate) type BoxedWidget = Box<dyn Widget>;
 
@@ -15,9 +16,16 @@ where
     Box::new(widget)
 }
 
+/// The heading of a [`Section`].
+pub(crate) enum Caption {
+    Text(String),
+    /// Text made from the theme the section is shown under.
+    FromTheme(fn(&DefaultTheme) -> String),
+}
+
 /// One captioned block of specimens inside a story's stage.
 pub(crate) struct Section {
-    pub(crate) caption: Option<String>,
+    pub(crate) caption: Option<Caption>,
     pub(crate) content: BoxedWidget,
 }
 
@@ -28,32 +36,33 @@ impl Section {
     {
         let caption = caption.into();
         Self {
-            caption: (!caption.is_empty()).then_some(caption),
+            caption: (!caption.is_empty()).then_some(Caption::Text(caption)),
             content: boxed(content),
         }
+    }
+
+    /// Head the section with the text `caption` makes from the theme.
+    pub(crate) fn caption_with_theme(mut self, caption: fn(&DefaultTheme) -> String) -> Self {
+        self.caption = Some(Caption::FromTheme(caption));
+        self
     }
 }
 
 /// A matrix of variations: one row per variant, one column per state or tone.
 pub(crate) fn grid(
-    theme: DefaultTheme,
     caption: &str,
     columns: &[&str],
     rows: Vec<(&str, Vec<BoxedWidget>)>,
 ) -> Section {
-    Section::new(caption, SpecimenGrid::new(theme, columns, rows, false))
+    Section::new(caption, SpecimenGrid::new(columns, rows, false))
 }
 
 /// A wrapping row of captioned specimens.
-pub(crate) fn strip(
-    theme: DefaultTheme,
-    caption: &str,
-    items: Vec<(&str, BoxedWidget)>,
-) -> Section {
+pub(crate) fn strip(caption: &str, items: Vec<(&str, BoxedWidget)>) -> Section {
     let (labels, widgets): (Vec<&str>, Vec<BoxedWidget>) = items.into_iter().unzip();
     Section::new(
         caption,
-        SpecimenGrid::new(theme, &labels, vec![("", widgets)], true),
+        SpecimenGrid::new(&labels, vec![("", widgets)], true),
     )
 }
 
@@ -65,20 +74,12 @@ where
     Section::new(caption, content)
 }
 
-fn caption_label(theme: DefaultTheme, text: &str) -> Label {
-    Label::new(text).text_style(demo_text_style(
-        theme,
-        DemoTextRole::Metadata,
-        theme.palette.text_muted,
-    ))
+fn caption_label(text: &str) -> Label {
+    demo_label(text, DemoTextRole::Metadata, DemoTextColor::Muted)
 }
 
-fn row_label(theme: DefaultTheme, text: &str) -> Label {
-    Label::new(text).text_style(demo_text_style(
-        theme,
-        DemoTextRole::Supporting,
-        theme.palette.text_muted,
-    ))
+fn row_label(text: &str) -> Label {
+    demo_label(text, DemoTextRole::Supporting, DemoTextColor::Muted)
 }
 
 /// Lays specimens out as a labeled grid when there is room and falls back to
@@ -105,12 +106,7 @@ impl SpecimenGrid {
     const LABEL_GAP: f32 = 20.0;
     const MAX_CELL_WIDTH: f32 = 420.0;
 
-    pub(crate) fn new(
-        theme: DefaultTheme,
-        columns: &[&str],
-        rows: Vec<(&str, Vec<BoxedWidget>)>,
-        flow: bool,
-    ) -> Self {
+    pub(crate) fn new(columns: &[&str], rows: Vec<(&str, Vec<BoxedWidget>)>, flow: bool) -> Self {
         let column_count = rows
             .iter()
             .map(|(_, cells)| cells.len())
@@ -122,13 +118,10 @@ impl SpecimenGrid {
         let mut children = WidgetChildren::new();
         let row_count = rows.len();
         for (label, cells) in rows {
-            children.push(row_label(theme, label));
+            children.push(row_label(label));
             let mut cells = cells.into_iter();
             for column in 0..column_count {
-                children.push(caption_label(
-                    theme,
-                    columns.get(column).copied().unwrap_or(""),
-                ));
+                children.push(caption_label(columns.get(column).copied().unwrap_or("")));
                 match cells.next() {
                     Some(cell) => children.push_pod(WidgetPod::new_boxed(cell)),
                     None => children.push(SizedBox::new()),
@@ -460,16 +453,17 @@ impl Widget for Stage {
     }
 }
 
-/// A filled circle used as a category marker.
+/// A filled circle used as a category marker, in the color `color` picks
+/// from the theme the dot inherits.
 pub(crate) struct ColorDot {
-    color: Box<dyn Fn() -> Color>,
+    color: Box<dyn Fn(&DefaultTheme) -> Color>,
     diameter: f32,
 }
 
 impl ColorDot {
     pub(crate) fn new<F>(diameter: f32, color: F) -> Self
     where
-        F: Fn() -> Color + 'static,
+        F: Fn(&DefaultTheme) -> Color + 'static,
     {
         Self {
             color: Box::new(color),
@@ -491,7 +485,7 @@ impl Widget for ColorDot {
         );
         ctx.fill(
             Path::circle(center, bounds.width().min(bounds.height()) * 0.5),
-            (self.color)(),
+            (self.color)(&ctx.theme()),
         );
     }
 }

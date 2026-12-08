@@ -5,7 +5,7 @@ use sui::{
     SemanticRegion, WidgetPodMutVisitor, WidgetPodVisitor, prelude::*,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader, demo_text_style_when, dev_theme_color};
+use crate::app::{DemoTextRole, demo_text_style_with_theme};
 
 pub(crate) const MARKDOWN_RENDER_DEMO_NAME: &str = "Rich document preview";
 pub(crate) const MARKDOWN_RENDER_SCROLL_NAME: &str = "Rich document demo";
@@ -307,7 +307,7 @@ impl Widget for MarkdownSourceEditor {
     }
 }
 
-pub(crate) fn build_markdown_render_demo_with_theme(theme_reader: DevThemeReader) -> impl Widget {
+pub(crate) fn build_markdown_render_demo() -> impl Widget {
     let state = MarkdownDemoState::new();
     let document = state.document();
     let view_state = RichDocumentViewState::new();
@@ -337,35 +337,27 @@ pub(crate) fn build_markdown_render_demo_with_theme(theme_reader: DevThemeReader
     );
     let source = MarkdownSourceEditor::new(state);
 
-    let scroll =
-        ScrollView::vertical(Padding::all(
-            18.0,
-            Stack::vertical()
-                .gap(14.0)
-                .alignment(Alignment::Stretch)
-                .with_child(
-                    Label::new("Rich documents").text_style_when(demo_text_style_when(
-                        &theme_reader,
-                        DemoTextRole::PageTitle,
-                        |theme| theme.palette.text,
-                    )),
-                )
-                .with_child(Label::new("").text_from(activity).text_style_when(
-                    demo_text_style_when(&theme_reader, DemoTextRole::Supporting, |theme| {
-                        theme.palette.text_muted
-                    }),
-                ))
-                .with_child(MarkdownPanelSplit::new(
-                    markdown_panel("Markdown source", source, Rc::clone(&theme_reader)),
-                    markdown_panel("RichDocumentView", rendered, Rc::clone(&theme_reader)),
-                )),
-        ))
-        .name(MARKDOWN_RENDER_SCROLL_NAME);
+    let scroll = ScrollView::vertical(Padding::all(
+        18.0,
+        Stack::vertical()
+            .gap(14.0)
+            .alignment(Alignment::Stretch)
+            .with_child(Label::new("Rich documents").text_style_with_theme(
+                demo_text_style_with_theme(DemoTextRole::PageTitle, |theme| theme.palette.text),
+            ))
+            .with_child(Label::new("").text_from(activity).text_style_with_theme(
+                demo_text_style_with_theme(DemoTextRole::Supporting, |theme| {
+                    theme.palette.text_muted
+                }),
+            ))
+            .with_child(MarkdownPanelSplit::new(
+                markdown_panel("Markdown source", source),
+                markdown_panel("RichDocumentView", rendered),
+            )),
+    ))
+    .name(MARKDOWN_RENDER_SCROLL_NAME);
 
-    Background::new(theme_reader().palette.surface, scroll)
-        .brush_when(dev_theme_color(&theme_reader, |theme| {
-            theme.palette.surface
-        }))
+    Background::from_theme(|theme| theme.palette.surface, scroll)
 }
 
 struct MarkdownPanelSplit {
@@ -493,28 +485,26 @@ impl Widget for MarkdownPanelSplit {
     }
 }
 
-fn markdown_panel<W>(title: &'static str, child: W, theme_reader: DevThemeReader) -> impl Widget
+fn markdown_panel<W>(title: &'static str, child: W) -> impl Widget
 where
     W: Widget + 'static,
 {
-    Background::new(
-        theme_reader().palette.surface_raised,
+    Background::from_theme(
+        |theme| theme.palette.surface_raised,
         Padding::all(
             12.0,
             Stack::vertical()
                 .gap(10.0)
                 .alignment(Alignment::Stretch)
-                .with_child(Label::new(title).text_style_when(demo_text_style_when(
-                    &theme_reader,
-                    DemoTextRole::CardTitle,
-                    |theme| theme.palette.text,
-                )))
+                .with_child(
+                    Label::new(title).text_style_with_theme(demo_text_style_with_theme(
+                        DemoTextRole::CardTitle,
+                        |theme| theme.palette.text,
+                    )),
+                )
                 .with_child(child),
         ),
     )
-    .brush_when(dev_theme_color(&theme_reader, |theme| {
-        theme.palette.surface_raised
-    }))
 }
 
 #[cfg(test)]
@@ -537,14 +527,10 @@ mod tests {
         height: f32,
         theme: DefaultTheme,
     ) -> RenderOutput {
-        let root =
-            SizedBox::new()
-                .width(width)
-                .height(height)
-                .child(crate::test_support::in_theme(
-                    theme,
-                    build_markdown_render_demo_with_theme,
-                ));
+        let root = SizedBox::new()
+            .width(width)
+            .height(height)
+            .child(ThemeScope::fixed(theme, build_markdown_render_demo()));
         let mut runtime = Application::new()
             .window(
                 WindowBuilder::new()
@@ -622,7 +608,6 @@ mod tests {
 
     #[test]
     fn rich_document_demo_draws_its_inline_image() {
-        let theme_reader: DevThemeReader = Rc::new(DefaultTheme::default);
         let mut application = Application::new();
         application
             .register_image(FRAME_TREND_IMAGE, frame_trend_image())
@@ -632,7 +617,7 @@ mod tests {
                 WindowBuilder::new().title("Rich document image").root(
                     SizedBox::new()
                         .size(Size::new(1400.0, 2400.0))
-                        .child(build_markdown_render_demo_with_theme(theme_reader)),
+                        .child(build_markdown_render_demo()),
                 ),
             )
             .build()

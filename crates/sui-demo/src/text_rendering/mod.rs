@@ -18,7 +18,7 @@ use sui::{
     TextRenderStemDarkening, TextSubpixelOrder,
 };
 
-use crate::app::{DemoTextRole, DevThemeReader};
+use crate::app::DemoTextRole;
 use crate::demo_support::*;
 use crate::live_performance::LivePerformanceRoot;
 use crate::settings::controls::{Place, labeled_control};
@@ -165,8 +165,8 @@ const POLICY_A: usize = 1;
 const POLICY_B: usize = 2;
 
 /// The page for a window of its own: its settings start as the window's.
-pub fn build_text_rendering_surface_with_theme(theme_reader: DevThemeReader) -> impl Widget {
-    build_text_rendering_page(theme_reader, RenderOptions::from_window())
+pub fn build_text_rendering_surface() -> impl Widget {
+    build_text_rendering_page(RenderOptions::from_window())
 }
 
 pub fn build_text_rendering_application() -> Application {
@@ -174,74 +174,60 @@ pub fn build_text_rendering_application() -> Application {
         .window(Window::new(TEXT_RENDERING_VIEW_TITLE).root(LivePerformanceRoot::new(
             TEXT_RENDERING_VIEW_TITLE,
             "The window's text settings beside samples drawn with them, and render policies compared under a magnifier.",
-            build_text_rendering_surface_with_theme(default_theme_reader()),
+            build_text_rendering_surface(),
         )))
         .into_application()
 }
 
 /// The page, editing `options`.
-pub(crate) fn build_text_rendering_page(
-    theme_reader: DevThemeReader,
-    options: RenderOptions,
-) -> impl Widget {
+pub(crate) fn build_text_rendering_page(options: RenderOptions) -> impl Widget {
     let content = Stack::vertical()
         .gap(18.0)
         .alignment(Alignment::Stretch)
-        .with_child(settings_section(&theme_reader, &options))
-        .with_child(sizes_section(&theme_reader))
-        .with_child(compare_section(&theme_reader))
-        .with_child(probes_section(&theme_reader))
-        .with_child(policies_section(&theme_reader));
+        .with_child(settings_section(&options))
+        .with_child(sizes_section())
+        .with_child(compare_section())
+        .with_child(probes_section())
+        .with_child(policies_section());
     RenderOptionsScope::new(
         options,
         ScrollView::vertical(Padding::all(24.0, content)).name(TEXT_RENDERING_SCROLL_NAME),
     )
 }
 
-fn section<W>(
-    theme_reader: &DevThemeReader,
-    name: &'static str,
-    subtitle: &'static str,
-    body: W,
-) -> impl Widget + use<W>
+fn section<W>(name: &'static str, subtitle: &'static str, body: W) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
-    NamedSection::new(
-        name,
-        panel_with_theme(Rc::clone(theme_reader), name, subtitle, body),
-    )
+    NamedSection::new(name, panel(name, subtitle, body))
 }
 
 fn body() -> Stack {
     Stack::vertical().gap(12.0).alignment(Alignment::Stretch)
 }
 
-fn note(theme_reader: &DevThemeReader, text: &'static str) -> impl Widget + use<> {
+fn note(text: &'static str) -> impl Widget + use<> {
     MaximumWidth::new(
         GALLERY_TEXT_MAX_WIDTH,
-        demo_label(theme_reader, text, DemoTextRole::Body, DemoTextColor::Muted),
+        demo_label(text, DemoTextRole::Body, DemoTextColor::Muted),
     )
 }
 
-fn settings_section(theme_reader: &DevThemeReader, options: &RenderOptions) -> impl Widget + use<> {
+fn settings_section(options: &RenderOptions) -> impl Widget + use<> {
     section(
-        theme_reader,
         SETTINGS_SECTION_NAME,
         "How the window draws text. Every sample on this page without a policy of its own follows these, and Settings edits the same options.",
         MaximumWidth::new(CONTROLS_MAX_WIDTH, text_controls(options, Place::Page)),
     )
 }
 
-fn sizes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn sizes_section() -> impl Widget + use<> {
     section(
-        theme_reader,
         SIZES_SECTION_NAME,
         "The same sample from 10 to 20 px on light, dark, and colored backgrounds, drawn with the settings above.",
         body()
             .with_child(Specimen::new(SIZES_SPECIMEN_NAME, SPECIMEN_SIZES, SPECIMEN_SURFACES))
             .with_child(note(
-                theme_reader,
                 "Every row should look even in weight and sharp, on every background. Small sizes are the ones settings change most: watch 10 to 13 px as you change them.",
             )),
     )
@@ -262,7 +248,6 @@ fn policy_select(name: &'static str, choice: &Signal<usize>) -> Select {
 /// A side of the comparison: its select, its specimen, and what its policy
 /// does.
 fn comparison_side(
-    theme_reader: &DevThemeReader,
     select_name: &'static str,
     specimen_name: &'static str,
     choice: &Signal<usize>,
@@ -301,19 +286,13 @@ fn comparison_side(
                 .policy(PolicySource::Chosen(choice.clone()))
                 .zoom(zoom),
         )
+        .with_child(demo_label("", DemoTextRole::Body, DemoTextColor::Muted).text_from(summary))
         .with_child(
-            demo_label(theme_reader, "", DemoTextRole::Body, DemoTextColor::Muted)
-                .text_from(summary),
-        )
-        .with_child(
-            demo_mono_label(theme_reader, "", DemoTextRole::Metadata, |theme| {
-                theme.palette.text
-            })
-            .text_from(code),
+            demo_mono_label("", DemoTextRole::Metadata, |theme| theme.palette.text).text_from(code),
         )
 }
 
-fn compare_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn compare_section() -> impl Widget + use<> {
     let choice_a = Signal::named(POLICY_A_NAME, POLICY_A);
     let choice_b = Signal::named(POLICY_B_NAME, POLICY_B);
     let zoom_a = Rc::new(Cell::new(None));
@@ -336,7 +315,6 @@ fn compare_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         },
     ]);
     section(
-        theme_reader,
         COMPARE_SECTION_NAME,
         "Text can carry a render policy of its own. Pick two, see them side by side, and magnify the marked corners to see what 1× hides.",
         body()
@@ -346,23 +324,11 @@ fn compare_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                     .gap(20.0)
                     .align_items(Alignment::Start)
                     .with_item(
-                        comparison_side(
-                            theme_reader,
-                            POLICY_A_NAME,
-                            SPECIMEN_A_NAME,
-                            &choice_a,
-                            zoom_a,
-                        ),
+                        comparison_side(POLICY_A_NAME, SPECIMEN_A_NAME, &choice_a, zoom_a),
                         FlexItem::fill(),
                     )
                     .with_item(
-                        comparison_side(
-                            theme_reader,
-                            POLICY_B_NAME,
-                            SPECIMEN_B_NAME,
-                            &choice_b,
-                            zoom_b,
-                        ),
+                        comparison_side(POLICY_B_NAME, SPECIMEN_B_NAME, &choice_b, zoom_b),
                         FlexItem::fill(),
                     ),
             )
@@ -371,12 +337,7 @@ fn compare_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
 }
 
 /// A probe: what it shows, the sample, and what to look for.
-fn probe<W>(
-    theme_reader: &DevThemeReader,
-    title: &'static str,
-    sample: W,
-    expectation: &'static str,
-) -> impl Widget + use<W>
+fn probe<W>(title: &'static str, sample: W, expectation: &'static str) -> impl Widget + use<W>
 where
     W: Widget + 'static,
 {
@@ -384,25 +345,22 @@ where
         .gap(8.0)
         .alignment(Alignment::Stretch)
         .with_child(demo_label(
-            theme_reader,
             title,
             DemoTextRole::Emphasis,
             DemoTextColor::Text,
         ))
         .with_child(sample)
-        .with_child(note(theme_reader, expectation))
+        .with_child(note(expectation))
 }
 
-fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn probes_section() -> impl Widget + use<> {
     let fixed = |index: usize| PolicySource::Fixed(POLICIES[index].policy.unwrap_or_default());
     section(
-        theme_reader,
         PROBES_SECTION_NAME,
         "Each probe isolates one setting, draws it both ways, and says what should differ.",
         body()
             .gap(22.0)
             .with_child(probe(
-                theme_reader,
                 "Stem darkening thickens small text only",
                 PolicyPair::new(
                     "Stem darkening probe",
@@ -414,7 +372,6 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 "At 11 px the right side is a little bolder. At 24 px, above the 18 ppem limit, both sides look the same.",
             ))
             .with_child(probe(
-                theme_reader,
                 "Hinting keeps small text sharp",
                 PolicyPair::new(
                     "Hinting probe",
@@ -426,7 +383,6 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 "With hinting, horizontal strokes such as the tops of x-height letters land on whole pixels and look crisper. Without it they can blur across two pixel rows. Magnify a comparison of the same two policies to see it clearly.",
             ))
             .with_child(probe(
-                theme_reader,
                 "Light text on dark keeps its weight",
                 PolicyPair::new(
                     "Coverage on dark probe",
@@ -438,13 +394,11 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 "Linear coverage makes light text on a dark background look thinner than dark text on light. Perceptual coverage compensates, so the right side matches the weight of the light specimens above.",
             ))
             .with_child(probe(
-                theme_reader,
                 "Positions between pixels",
                 SubpixelDrift::new("Subpixel position probe", LIGHT),
                 "Each copy is a quarter pixel further right. All four should look equally sharp and bold: glyphs are rasterized at quarter-pixel positions, so only their place changes.",
             ))
             .with_child(probe(
-                theme_reader,
                 "Optical vertical centering",
                 CenteringBoxes::new("Optical centering probe", LIGHT),
                 "The pink line is each box's center. With optical vertical centering on, capital letters are centered on it. With it off, the line box is centered instead, so text sits slightly low. Toggle it in the settings above.",
@@ -452,7 +406,7 @@ fn probes_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
     )
 }
 
-fn policies_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
+fn policies_section() -> impl Widget + use<> {
     let mut rows = Stack::vertical().gap(14.0).alignment(Alignment::Stretch);
     for policy in POLICIES.iter().filter(|policy| policy.policy.is_some()) {
         rows = rows.with_child(
@@ -460,14 +414,12 @@ fn policies_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
                 .gap(4.0)
                 .alignment(Alignment::Stretch)
                 .with_child(demo_label(
-                    theme_reader,
                     policy.name,
                     DemoTextRole::Emphasis,
                     DemoTextColor::Text,
                 ))
-                .with_child(note(theme_reader, policy.summary))
+                .with_child(note(policy.summary))
                 .with_child(demo_mono_label(
-                    theme_reader,
                     policy.code,
                     DemoTextRole::Metadata,
                     |theme| theme.palette.text,
@@ -475,7 +427,6 @@ fn policies_section(theme_reader: &DevThemeReader) -> impl Widget + use<> {
         );
     }
     section(
-        theme_reader,
         POLICIES_SECTION_NAME,
         "Push a policy while painting to draw text differently from the window's settings, as the comparison above does: ctx.push_text_render_policy(policy), then pop_text_render_policy().",
         rows,

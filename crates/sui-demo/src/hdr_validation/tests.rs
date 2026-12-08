@@ -538,7 +538,7 @@ fn color_validation_scroll_bars_use_themed_metrics() {
     let output = render_widget_with_size(
         COLOR_VALIDATION_VIEW_TITLE,
         Size::new(430.0, 320.0),
-        in_theme(theme, build_color_validation_surface_with_theme),
+        ThemeScope::fixed(theme, build_color_validation_surface()),
     );
     let horizontal_scroll_bar = output
         .semantics
@@ -583,10 +583,10 @@ fn color_validation_surface_omits_live_performance_overlay() {
 }
 
 #[test]
-fn color_validation_repaints_when_the_theme_reader_changes() -> Result<()> {
-    assert_widget_repaints_after_theme_change(
+fn color_validation_follows_the_theme_of_its_scope() -> Result<()> {
+    assert_widget_follows_its_theme_scope(
         COLOR_VALIDATION_VIEW_TITLE,
         Size::new(520.0, 360.0),
-        build_color_validation_surface_with_theme,
+        build_color_validation_surface(),
     )
 }

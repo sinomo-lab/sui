@@ -90,7 +90,6 @@ where
 }
 
 fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let make = |checked: bool, framed: bool| {
         move |preview, enabled: bool| {
             let checkbox = Checkbox::new("Snap to grid")
@@ -102,7 +101,6 @@ fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         grid(
-            theme,
             "Plain",
             &state_columns(),
             state_rows(vec![
@@ -111,7 +109,6 @@ fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
             ]),
         ),
         grid(
-            theme,
             "Framed",
             &state_columns(),
             state_rows(vec![
@@ -127,8 +124,7 @@ fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn radio_button(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
+fn radio_button(_ctx: &StoryCtx) -> Vec<Section> {
     let make = |selected: bool, framed: bool| {
         move |preview, enabled: bool| {
             let radio = RadioButton::new("High quality")
@@ -140,7 +136,6 @@ fn radio_button(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         grid(
-            theme,
             "Plain",
             &state_columns(),
             state_rows(vec![
@@ -149,7 +144,6 @@ fn radio_button(ctx: &StoryCtx) -> Vec<Section> {
             ]),
         ),
         grid(
-            theme,
             "Framed",
             &state_columns(),
             state_rows(vec![
@@ -161,9 +155,7 @@ fn radio_button(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![strip(
-        theme,
         "",
         vec![
             (
@@ -198,10 +190,12 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
                 "Small",
                 boxed(sized(
                     220.0,
-                    RadioGroup::new("Small render quality")
-                        .options(["Balanced", "High", "Fast"])
-                        .selected(1)
-                        .theme(ctx.sized(ControlSize::Small)),
+                    ctx.sized(ControlSize::Small, |theme| {
+                        RadioGroup::new("Small render quality")
+                            .options(["Balanced", "High", "Fast"])
+                            .selected(1)
+                            .theme(theme)
+                    }),
                 )),
             ),
         ],
@@ -209,7 +203,6 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn switch(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let make = |on: bool, framed: bool| {
         move |preview, enabled: bool| {
             let switch = Switch::new("Live preview")
@@ -221,13 +214,11 @@ fn switch(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         grid(
-            theme,
             "Plain",
             &state_columns(),
             state_rows(vec![("Off", make(false, false)), ("On", make(true, false))]),
         ),
         grid(
-            theme,
             "Framed",
             &state_columns(),
             state_rows(vec![("Off", make(false, true)), ("On", make(true, true))]),
@@ -239,10 +230,8 @@ fn switch(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     vec![
         strip(
-            theme,
             "Segments",
             vec![
                 (
@@ -294,7 +283,6 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn slider(ctx: &StoryCtx) -> Vec<Section> {
-    let theme = ctx.theme;
     let make = |value: f64| {
         move |preview, enabled: bool| {
             sized(
@@ -309,7 +297,6 @@ fn slider(ctx: &StoryCtx) -> Vec<Section> {
     };
     vec![
         grid(
-            theme,
             "Values and states",
             &state_columns(),
             state_rows(vec![
@@ -330,19 +317,21 @@ fn slider(ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-/// The same control at every size preset.
+/// The same control at every size preset of the story's theme.
 pub(super) fn size_strip<W, F>(ctx: &StoryCtx, make: F) -> Section
 where
     W: Widget + 'static,
-    F: Fn(DefaultTheme) -> W,
+    F: Fn(DefaultTheme) -> W + Clone + 'static,
 {
     strip(
-        ctx.theme,
         "Sizes",
         vec![
-            ("Small", boxed(make(ctx.sized(ControlSize::Small)))),
-            ("Medium", boxed(make(ctx.sized(ControlSize::Medium)))),
-            ("Large", boxed(make(ctx.sized(ControlSize::Large)))),
+            ("Small", boxed(ctx.sized(ControlSize::Small, make.clone()))),
+            (
+                "Medium",
+                boxed(ctx.sized(ControlSize::Medium, make.clone())),
+            ),
+            ("Large", boxed(ctx.sized(ControlSize::Large, make))),
         ],
     )
 }
