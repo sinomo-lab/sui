@@ -168,13 +168,12 @@ impl StoryCtx {
         FromTheme::new(make)
     }
 
-    /// The widget `make` builds from the story's theme resized to a control
-    /// size preset, built again when that theme changes.
-    pub(crate) fn sized<W, F>(&self, size: ControlSize, make: F) -> FromTheme
+    /// `widget` in the story's theme at a control size preset. The widget
+    /// follows the story's theme and keeps its state when that changes.
+    pub(crate) fn sized<W>(&self, size: ControlSize, widget: W) -> ThemeScope
     where
         W: Widget + 'static,
-        F: Fn(DefaultTheme) -> W + 'static,
     {
-        FromTheme::new(move |theme| make(theme.with_size(size)))
+        ThemeScope::map(move |theme| theme.with_size(size), widget)
     }
 }

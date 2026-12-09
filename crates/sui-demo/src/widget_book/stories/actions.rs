@@ -123,21 +123,15 @@ fn button(ctx: &StoryCtx) -> Vec<Section> {
             vec![
                 (
                     "Small",
-                    boxed(ctx.sized(ControlSize::Small, |theme| {
-                        Button::primary("Export").theme(theme)
-                    })),
+                    boxed(ctx.sized(ControlSize::Small, Button::primary("Export"))),
                 ),
                 (
                     "Medium",
-                    boxed(ctx.sized(ControlSize::Medium, |theme| {
-                        Button::primary("Export").theme(theme)
-                    })),
+                    boxed(ctx.sized(ControlSize::Medium, Button::primary("Export"))),
                 ),
                 (
                     "Large",
-                    boxed(ctx.sized(ControlSize::Large, |theme| {
-                        Button::primary("Export").theme(theme)
-                    })),
+                    boxed(ctx.sized(ControlSize::Large, Button::primary("Export"))),
                 ),
             ],
         ),
@@ -197,21 +191,24 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
             vec![
                 (
                     "Small",
-                    boxed(ctx.sized(ControlSize::Small, |theme| {
-                        IconButton::new(IconGlyph::Add, "Add small").theme(theme)
-                    })),
+                    boxed(ctx.sized(
+                        ControlSize::Small,
+                        IconButton::new(IconGlyph::Add, "Add small"),
+                    )),
                 ),
                 (
                     "Medium",
-                    boxed(ctx.sized(ControlSize::Medium, |theme| {
-                        IconButton::new(IconGlyph::Add, "Add medium").theme(theme)
-                    })),
+                    boxed(ctx.sized(
+                        ControlSize::Medium,
+                        IconButton::new(IconGlyph::Add, "Add medium"),
+                    )),
                 ),
                 (
                     "Large",
-                    boxed(ctx.sized(ControlSize::Large, |theme| {
-                        IconButton::new(IconGlyph::Add, "Add large").theme(theme)
-                    })),
+                    boxed(ctx.sized(
+                        ControlSize::Large,
+                        IconButton::new(IconGlyph::Add, "Add large"),
+                    )),
                 ),
             ],
         ),
@@ -411,12 +408,14 @@ fn preset_strip(ctx: &StoryCtx) -> Vec<Section> {
             ),
             (
                 "Small",
-                boxed(ctx.sized(ControlSize::Small, |theme| {
-                    PresetStrip::new("Small presets")
-                        .presets(["1x", "2x", "3x"])
-                        .selected(1)
-                        .theme(theme)
-                })),
+                boxed(
+                    ctx.sized(
+                        ControlSize::Small,
+                        PresetStrip::new("Small presets")
+                            .presets(["1x", "2x", "3x"])
+                            .selected(1),
+                    ),
+                ),
             ),
         ],
     )]

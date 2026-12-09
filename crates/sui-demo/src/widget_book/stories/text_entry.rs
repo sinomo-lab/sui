@@ -126,12 +126,10 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
                 ("Read only", make("sui-build-042", "", false, true)),
             ]),
         ),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, || {
             sized(
                 FIELD_WIDTH,
-                TextInput::new("Sized layer name")
-                    .value("Layer name")
-                    .theme(size_theme),
+                TextInput::new("Sized layer name").value("Layer name"),
             )
         }),
     ]
@@ -220,13 +218,12 @@ fn number_input(ctx: &StoryCtx) -> Vec<Section> {
         .collect();
     vec![
         grid("Precision and states", &columns, rows),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, || {
             sized(
                 140.0,
                 NumberInput::new("Sized brush size")
                     .range(0.0, 64.0)
-                    .value(12.0)
-                    .theme(size_theme),
+                    .value(12.0),
             )
         }),
     ]
@@ -308,13 +305,10 @@ fn select(ctx: &StoryCtx) -> Vec<Section> {
                     .show_inline(),
             ),
         ),
-        size_strip(ctx, move |size_theme| {
+        size_strip(ctx, move || {
             sized(
                 FIELD_WIDTH,
-                Select::new("Sized blend mode")
-                    .options(modes)
-                    .selected(0)
-                    .theme(size_theme),
+                Select::new("Sized blend mode").options(modes).selected(0),
             )
         }),
     ]

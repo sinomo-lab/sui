@@ -76,13 +76,12 @@ fn tab_bar(ctx: &StoryCtx) -> Vec<Section> {
                 ),
             ],
         ),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, || {
             sized(
                 240.0,
                 TabBar::new("Sized tabs")
                     .tabs(["Canvas", "Inspect"])
-                    .selected(1)
-                    .theme(size_theme),
+                    .selected(1),
             )
         }),
     ]

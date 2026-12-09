@@ -196,8 +196,9 @@ Baseline alignment adds to the layout types:
   the text styles, fills, and colors they take from the theme with the
   `_with_theme` setters, so a theme change lays out and paints only what
   follows the scope. A widget book story is built once and keeps what was
-  typed or chosen in it when the theme is switched. A story sets a theme on
-  a widget only to show another one, such as a control size.
+  typed or chosen in it when the theme is switched. A specimen shown at a
+  control size stands under a `ThemeScope::map` of that size, and a story
+  sets a theme on a widget only to show another theme.
 - A theme set on a `FloatingWorkspace` reaches the views added before it was
   set, their close buttons and scroll bars included.
 - A `VirtualList` measures its rows again when a new theme changes the row

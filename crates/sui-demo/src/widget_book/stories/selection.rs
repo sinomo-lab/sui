@@ -116,11 +116,7 @@ fn checkbox(ctx: &StoryCtx) -> Vec<Section> {
                 ("Checked", make(true, true)),
             ]),
         ),
-        size_strip(ctx, |size_theme| {
-            Checkbox::new("Snap to grid")
-                .checked(true)
-                .theme(size_theme)
-        }),
+        size_strip(ctx, || Checkbox::new("Snap to grid").checked(true)),
     ]
 }
 
@@ -190,12 +186,12 @@ fn radio_group(ctx: &StoryCtx) -> Vec<Section> {
                 "Small",
                 boxed(sized(
                     220.0,
-                    ctx.sized(ControlSize::Small, |theme| {
+                    ctx.sized(
+                        ControlSize::Small,
                         RadioGroup::new("Small render quality")
                             .options(["Balanced", "High", "Fast"])
-                            .selected(1)
-                            .theme(theme)
-                    }),
+                            .selected(1),
+                    ),
                 )),
             ),
         ],
@@ -223,9 +219,7 @@ fn switch(ctx: &StoryCtx) -> Vec<Section> {
             &state_columns(),
             state_rows(vec![("Off", make(false, true)), ("On", make(true, true))]),
         ),
-        size_strip(ctx, |size_theme| {
-            Switch::new("Live preview").checked(true).theme(size_theme)
-        }),
+        size_strip(ctx, || Switch::new("Live preview").checked(true)),
     ]
 }
 
@@ -273,11 +267,10 @@ fn segmented_control(ctx: &StoryCtx) -> Vec<Section> {
                 ),
             ],
         ),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, || {
             SegmentedControl::new("Sized preview mode")
                 .segments(["Day", "Week", "Month"])
                 .selected(1)
-                .theme(size_theme)
         }),
     ]
 }
@@ -305,33 +298,27 @@ fn slider(ctx: &StoryCtx) -> Vec<Section> {
                 ("100%", make(100.0)),
             ]),
         ),
-        size_strip(ctx, |size_theme| {
+        size_strip(ctx, || {
             sized(
                 180.0,
-                Slider::new("Sized opacity")
-                    .range(0.0, 100.0)
-                    .value(60.0)
-                    .theme(size_theme),
+                Slider::new("Sized opacity").range(0.0, 100.0).value(60.0),
             )
         }),
     ]
 }
 
-/// The same control at every size preset of the story's theme.
+/// The control `make` builds at every size preset of the story's theme.
 pub(super) fn size_strip<W, F>(ctx: &StoryCtx, make: F) -> Section
 where
     W: Widget + 'static,
-    F: Fn(DefaultTheme) -> W + Clone + 'static,
+    F: Fn() -> W,
 {
     strip(
         "Sizes",
         vec![
-            ("Small", boxed(ctx.sized(ControlSize::Small, make.clone()))),
-            (
-                "Medium",
-                boxed(ctx.sized(ControlSize::Medium, make.clone())),
-            ),
-            ("Large", boxed(ctx.sized(ControlSize::Large, make))),
+            ("Small", boxed(ctx.sized(ControlSize::Small, make()))),
+            ("Medium", boxed(ctx.sized(ControlSize::Medium, make()))),
+            ("Large", boxed(ctx.sized(ControlSize::Large, make()))),
         ],
     )
 }

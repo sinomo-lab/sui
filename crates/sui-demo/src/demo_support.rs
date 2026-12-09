@@ -88,10 +88,11 @@ where
 /// that theme changes.
 ///
 /// It is for what a widget is given once and cannot make from its theme
-/// itself: a theme derived from the inherited one, such as a size preset of
-/// it, or a palette color handed to a setter that takes a fixed color. A
+/// itself: a palette color handed to a setter that takes a fixed color. A
 /// style, fill, or color a widget can make from its theme goes to its
-/// `_with_theme` setter instead, which keeps the widget and its state.
+/// `_with_theme` setter instead, and a theme made from the inherited one,
+/// such as a size preset of it, to `ThemeScope::map`. Both keep the widget
+/// and its state.
 pub(crate) struct FromTheme {
     build: Box<dyn Fn(DefaultTheme) -> WidgetPod>,
     built_for: DefaultTheme,
