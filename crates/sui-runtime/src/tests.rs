@@ -4807,6 +4807,149 @@ fn widget_follows_a_provider_that_changes_what_it_provides() {
 }
 
 #[test]
+fn value_derived_from_the_one_above_follows_it_for_the_widgets_that_read_it() {
+    // A tint ten above the one provided further up, or ten with none there.
+    let brighter = || {
+        InheritedValues::new()
+            .with_derived(|above: Option<&Tint>| Tint(above.map_or(0, |above| above.0) + 10))
+    };
+    let open = |in_measure, in_paint| {
+        let tint = Signal::new(Tint(1));
+        let (inside, inside_log) = TintReader::new(in_measure, in_paint);
+        let mut derived = TintScope::new(Some(brighter()), inside);
+        let own = Rc::new(Cell::new(None));
+        derived.own = Some(Rc::clone(&own));
+        let (runtime, window_id) = open_window(WindowBuilder::new().root(TintScope::new(
+            Some(InheritedValues::new().with_source(tint.clone())),
+            derived,
+        )));
+        (runtime, window_id, tint, inside_log, own)
+    };
+
+    // The widget that provides the derived value sees it, and so does the
+    // widget under it. A change above is followed by both in one frame.
+    let (mut runtime, window_id, tint, log, own) = open(true, true);
+    assert_eq!(own.get(), Some(Tint(11)));
+    assert_eq!(log.borrow().measured, [Some(Tint(11))]);
+    assert_eq!(log.borrow().painted, [Some(Tint(11))]);
+    tint.set(Tint(2));
+    assert!(runtime.needs_render(window_id).unwrap());
+    let _ = runtime.render(window_id).unwrap();
+    assert_eq!(own.get(), Some(Tint(12)));
+    assert_eq!(log.borrow().measured, [Some(Tint(11)), Some(Tint(12))]);
+    assert_eq!(log.borrow().painted, [Some(Tint(11)), Some(Tint(12))]);
+    assert!(!runtime.needs_render(window_id).unwrap());
+
+    // An event handler reads the derived value as it is.
+    runtime
+        .handle_event(
+            window_id,
+            Event::Pointer(PointerEvent::new(
+                PointerEventKind::Down,
+                Point::new(10.0, 10.0),
+            )),
+        )
+        .unwrap();
+    assert_eq!(log.borrow().on_press, [Some(Tint(12))]);
+
+    // Nothing above: the value is derived from none.
+    let (reader, log) = TintReader::new(true, true);
+    let _ = open_window(WindowBuilder::new().root(TintScope::new(Some(brighter()), reader)));
+    assert_eq!(log.borrow().measured, [Some(Tint(10))]);
+
+    // The window's value is the one above a root that derives.
+    let (reader, log) = TintReader::new(true, true);
+    let _ = open_window(
+        WindowBuilder::new()
+            .provide(Tint(5))
+            .root(TintScope::new(Some(brighter()), reader)),
+    );
+    assert_eq!(log.borrow().measured, [Some(Tint(15))]);
+}
+
+#[test]
+fn change_above_a_derived_value_leaves_widgets_that_do_not_read_it() {
+    let tint = Signal::new(Tint(1));
+    let (painter, painter_log) = TintReader::new(false, true);
+    let (bystander, bystander_log) = TintReader::new(false, false);
+    let derive =
+        |child: TintReader| {
+            TintScope::new(
+                Some(InheritedValues::new().with_derived(|above: Option<&Tint>| {
+                    Tint(above.map_or(0, |above| above.0) + 10)
+                })),
+                child,
+            )
+        };
+    let (mut runtime, window_id) = open_window(WindowBuilder::new().root(TintScope::new(
+        Some(InheritedValues::new().with_source(tint.clone())),
+        TintPair {
+            first: crate::WidgetPod::new(derive(painter)),
+            second: crate::WidgetPod::new(derive(bystander)),
+        },
+    )));
+    assert_eq!(painter_log.borrow().painted, [Some(Tint(11))]);
+
+    tint.set(Tint(2));
+    let _ = runtime.render(window_id).unwrap();
+    // Read in paint only: painted again from the new value, not measured.
+    assert_eq!(
+        painter_log.borrow().painted,
+        [Some(Tint(11)), Some(Tint(12))]
+    );
+    assert_eq!(painter_log.borrow().measures, 1);
+    // Not read: measured once, as before the change.
+    assert_eq!(bystander_log.borrow().measures, 1);
+}
+
+/// Two children, one above the other.
+struct TintPair {
+    first: crate::WidgetPod,
+    second: crate::WidgetPod,
+}
+
+impl Widget for TintPair {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let first = self.first.measure(ctx, constraints);
+        let second = self.second.measure(ctx, constraints);
+        Size::new(first.width.max(second.width), first.height + second.height)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        let first = self.first.measured_size();
+        self.first.arrange(
+            ctx,
+            Rect::new(bounds.x(), bounds.y(), first.width, first.height),
+        );
+        let second = self.second.measured_size();
+        self.second.arrange(
+            ctx,
+            Rect::new(
+                bounds.x(),
+                bounds.y() + first.height,
+                second.width,
+                second.height,
+            ),
+        );
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.first.paint(ctx);
+        self.second.paint(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        visitor.visit(&self.first);
+        visitor.visit(&self.second);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        visitor.visit(&mut self.first);
+        visitor.visit(&mut self.second);
+    }
+}
+
+#[test]
 fn pointer_capture_transfer_cancels_displaced_owner_and_preserves_new_owner() {
     let state = Rc::new(RefCell::new(PointerCaptureState::default()));
     let mut runtime = Application::new()

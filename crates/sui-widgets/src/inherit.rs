@@ -58,6 +58,43 @@ impl Provide {
         Self::values(InheritedValues::new().with_source(source), child)
     }
 
+    /// Provides a value made from the value of the same type provided
+    /// above: by a [`Provide`] further up, or by the window. `make` gets
+    /// `None` where nothing above provides one.
+    ///
+    /// The value follows the one above it: when that changes, the widgets
+    /// under this one that read the value are measured or painted again,
+    /// and no others. `make` is called again then and not before, so its
+    /// result should depend on the value above alone.
+    ///
+    /// ```ignore
+    /// use sui::prelude::*;
+    ///
+    /// #[derive(Clone, Default)]
+    /// struct EditorTokens {
+    ///     gutter_width: f32,
+    /// }
+    ///
+    /// // The tokens of the editor around the minimap, with half the gutter.
+    /// fn minimap_pane(minimap: impl Widget + 'static) -> impl Widget {
+    ///     Provide::map(
+    ///         |above: Option<&EditorTokens>| {
+    ///             let mut tokens = above.cloned().unwrap_or_default();
+    ///             tokens.gutter_width *= 0.5;
+    ///             tokens
+    ///         },
+    ///         minimap,
+    ///     )
+    /// }
+    /// ```
+    pub fn map<T, W>(make: impl Fn(Option<&T>) -> T + 'static, child: W) -> Self
+    where
+        T: Clone + 'static,
+        W: Widget + 'static,
+    {
+        Self::values(InheritedValues::new().with_derived(make), child)
+    }
+
     /// Provides a set of values built elsewhere.
     pub fn values<W>(values: InheritedValues, child: W) -> Self
     where
@@ -152,6 +189,11 @@ impl Widget for Provide {
 /// fn sidebar(content: impl Widget + 'static) -> impl Widget {
 ///     ThemeScope::fixed(DefaultTheme::dark(), content)
 /// }
+///
+/// fn inspector(content: impl Widget + 'static) -> impl Widget {
+///     // The theme the inspector is put under, with small controls.
+///     ThemeScope::map(|theme| theme.with_size(ControlSize::Small), content)
+/// }
 /// ```
 pub struct ThemeScope {
     scope: Provide,
@@ -178,6 +220,38 @@ impl ThemeScope {
     {
         Self {
             scope: Provide::new(theme, child),
+        }
+    }
+
+    /// A scope whose theme is made from the theme above it: the theme of
+    /// the nearest scope further up, or the theme the window provides, or
+    /// the default theme where neither is there.
+    ///
+    /// The scope follows the theme above it. When that changes, the widgets
+    /// under the scope that read the theme are measured or painted again,
+    /// and they stay the widgets they were. `make` is called again then and
+    /// not before, so its result should depend on the theme above alone.
+    ///
+    /// ```ignore
+    /// use sui::prelude::*;
+    ///
+    /// // Small controls in whichever theme the toolbar is put under.
+    /// fn toolbar(actions: impl Widget + 'static) -> impl Widget {
+    ///     ThemeScope::map(|theme| theme.with_size(ControlSize::Small), actions)
+    /// }
+    /// ```
+    pub fn map<W>(make: impl Fn(&DefaultTheme) -> DefaultTheme + 'static, child: W) -> Self
+    where
+        W: Widget + 'static,
+    {
+        Self {
+            scope: Provide::map(
+                move |above: Option<&DefaultTheme>| match above {
+                    Some(theme) => make(theme),
+                    None => make(&DefaultTheme::default()),
+                },
+                child,
+            ),
         }
     }
 
@@ -574,7 +648,7 @@ mod tests {
     use sui_runtime::{Application, Runtime, WindowBuilder};
 
     use super::*;
-    use crate::{Flex, Stack};
+    use crate::{ControlSize, Flex, Stack};
 
     #[derive(Debug, Clone, PartialEq)]
     struct Density(f32);
@@ -1240,5 +1314,382 @@ mod tests {
                 .brush_when(move || light.palette.surface)
                 .supports_output_reuse()
         );
+    }
+
+    #[derive(Default)]
+    struct ThemesRead {
+        measures: usize,
+        measured: Vec<DefaultTheme>,
+        painted: Vec<DefaultTheme>,
+    }
+
+    /// Notes the theme it inherits: when it paints, when it is measured as
+    /// well, or never.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reads {
+        Nothing,
+        InPaint,
+        InMeasureAndPaint,
+    }
+
+    struct ThemeProbe {
+        reads: Reads,
+        read: Rc<RefCell<ThemesRead>>,
+    }
+
+    impl ThemeProbe {
+        fn new(reads: Reads) -> (Self, Rc<RefCell<ThemesRead>>) {
+            let read = Rc::new(RefCell::new(ThemesRead::default()));
+            let probe = Self {
+                reads,
+                read: Rc::clone(&read),
+            };
+            (probe, read)
+        }
+    }
+
+    impl Widget for ThemeProbe {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            let mut read = self.read.borrow_mut();
+            read.measures += 1;
+            if self.reads == Reads::InMeasureAndPaint {
+                read.measured.push(ctx.theme());
+            }
+            constraints.clamp(Size::new(40.0, 20.0))
+        }
+
+        fn paint(&self, ctx: &mut PaintCtx) {
+            if self.reads != Reads::Nothing {
+                self.read.borrow_mut().painted.push(ctx.theme());
+            }
+            ctx.fill_bounds(Color::WHITE);
+        }
+    }
+
+    fn small(theme: &DefaultTheme) -> DefaultTheme {
+        theme.with_size(ControlSize::Small)
+    }
+
+    /// The theme with a surface no stock theme has.
+    fn tinted(theme: &DefaultTheme) -> DefaultTheme {
+        let mut theme = *theme;
+        theme.palette.surface = Color::rgba(1.0, 0.0, 1.0, 1.0);
+        theme
+    }
+
+    #[test]
+    fn mapped_scope_makes_its_theme_from_the_theme_above_it() {
+        let default = DefaultTheme::default();
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        assert_ne!(small(&dark), dark);
+        assert_ne!(small(&dark), small(&light));
+        assert_ne!(tinted(&dark), dark);
+
+        // No scope and no window theme above: the default theme.
+        let (probe, read) = ThemeProbe::new(Reads::InPaint);
+        let _ = open(WindowBuilder::new().root(ThemeScope::map(small, probe)));
+        assert_eq!(read.borrow().painted, [small(&default)]);
+
+        // The window's theme.
+        let (probe, read) = ThemeProbe::new(Reads::InPaint);
+        let _ = open(
+            WindowBuilder::new()
+                .provide(dark)
+                .root(ThemeScope::map(small, probe)),
+        );
+        assert_eq!(read.borrow().painted, [small(&dark)]);
+
+        // The nearest scope's, which hides the window's. A widget beside
+        // the mapped scope keeps the theme above it, and a mapped scope
+        // inside another is made from the theme that one makes.
+        let (beside, beside_read) = ThemeProbe::new(Reads::InPaint);
+        let (under, under_read) = ThemeProbe::new(Reads::InPaint);
+        let (nested, nested_read) = ThemeProbe::new(Reads::InPaint);
+        let _ = open(
+            WindowBuilder::new().provide(light).root(ThemeScope::fixed(
+                dark,
+                Stack::vertical()
+                    .with_child(beside)
+                    .with_child(ThemeScope::map(
+                        small,
+                        Stack::vertical()
+                            .with_child(under)
+                            .with_child(ThemeScope::map(tinted, nested)),
+                    )),
+            )),
+        );
+        assert_eq!(beside_read.borrow().painted, [dark]);
+        assert_eq!(under_read.borrow().painted, [small(&dark)]);
+        assert_eq!(nested_read.borrow().painted, [tinted(&small(&dark))]);
+
+        // A scope with a theme of its own under a mapped one hides it.
+        let (probe, read) = ThemeProbe::new(Reads::InPaint);
+        let _ = open(
+            WindowBuilder::new().root(ThemeScope::map(tinted, ThemeScope::fixed(light, probe))),
+        );
+        assert_eq!(read.borrow().painted, [light]);
+
+        // A mapped scope carries other values along, as the others do.
+        let (swatch, seen) = Swatch::new();
+        let _ = open(
+            WindowBuilder::new()
+                .provide(dark)
+                .root(ThemeScope::map(tinted, swatch).and(Density(1.2))),
+        );
+        assert_eq!(seen.borrow().densities, [Some(Density(1.2))]);
+        assert_eq!(seen.borrow().backgrounds, [tinted(&dark).palette.surface]);
+    }
+
+    #[test]
+    fn mapped_scope_follows_the_theme_above_it() {
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let theme = Signal::new(light);
+        let made = Rc::new(Cell::new(0_usize));
+        let calls = Rc::clone(&made);
+        let (beside, beside_read) = ThemeProbe::new(Reads::InPaint);
+        let (painter, painter_read) = ThemeProbe::new(Reads::InPaint);
+        let (measurer, measurer_read) = ThemeProbe::new(Reads::InMeasureAndPaint);
+        let (bystander, bystander_read) = ThemeProbe::new(Reads::Nothing);
+        let (mut runtime, window_id) = open(
+            WindowBuilder::new().root(ThemeScope::new(
+                theme.clone(),
+                Stack::vertical()
+                    .with_child(beside)
+                    .with_child(ThemeScope::map(
+                        move |theme| {
+                            calls.set(calls.get() + 1);
+                            small(theme)
+                        },
+                        Stack::vertical()
+                            .with_child(painter)
+                            .with_child(measurer)
+                            .with_child(bystander),
+                    )),
+            )),
+        );
+        assert_eq!(painter_read.borrow().painted, [small(&light)]);
+        assert_eq!(measurer_read.borrow().measured, [small(&light)]);
+        // Three widgets read the theme the scope makes, which is made once.
+        assert_eq!(made.get(), 1);
+
+        theme.set(dark);
+        assert!(runtime.needs_render(window_id).unwrap());
+        runtime.render(window_id).unwrap();
+        assert_eq!(beside_read.borrow().painted, [light, dark]);
+        assert_eq!(made.get(), 2);
+        // Read in paint: painted again from the new theme, not measured.
+        assert_eq!(painter_read.borrow().painted, [small(&light), small(&dark)]);
+        assert_eq!(painter_read.borrow().measures, 1);
+        // Read in measure: measured again in the same frame.
+        assert_eq!(
+            measurer_read.borrow().measured,
+            [small(&light), small(&dark)]
+        );
+        assert_eq!(measurer_read.borrow().painted.last(), Some(&small(&dark)));
+        // Not read: left as it was measured.
+        assert_eq!(bystander_read.borrow().measures, 1);
+        assert!(!runtime.needs_render(window_id).unwrap());
+    }
+
+    #[test]
+    fn stock_widgets_under_a_mapped_scope_take_the_theme_it_makes() {
+        use crate::{
+            Button, Checkbox, Label, TextInput,
+            theme_scope_testing::{assert_paints_like, assert_paints_like_after},
+        };
+
+        // A theme set on a widget wins over the scope's, so the widget with
+        // the made theme set on it shows what the scope should give it.
+        fn check<W: Widget + 'static>(
+            build: impl Fn() -> W,
+            set_theme: impl Fn(W, DefaultTheme) -> W,
+        ) {
+            let light = DefaultTheme::light();
+            let dark = DefaultTheme::dark();
+            let expected = || {
+                ThemeScope::fixed(
+                    dark,
+                    ThemeScope::map(tinted, set_theme(build(), small(&dark))),
+                )
+            };
+            assert_paints_like(
+                "under a mapped scope",
+                ThemeScope::fixed(dark, ThemeScope::map(small, build())),
+                expected(),
+            );
+            let theme = Signal::new(light);
+            assert_paints_like_after(
+                "after the theme above the mapped scope changed",
+                ThemeScope::new(theme.clone(), ThemeScope::map(small, build())),
+                || {
+                    theme.set(dark);
+                },
+                expected(),
+            );
+        }
+
+        check(|| Label::new("Several words of text"), Label::theme);
+        check(|| Button::new("Save"), Button::theme);
+        check(|| Checkbox::new("Remember me"), Checkbox::theme);
+        check(|| TextInput::new("Name"), TextInput::theme);
+    }
+
+    #[test]
+    fn theme_set_on_a_widget_wins_over_a_mapped_scope() {
+        use crate::{Label, theme_scope_testing::other_theme};
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let other = other_theme();
+        let body = |theme: DefaultTheme| theme.body_text_style().color;
+        let to_dark = |_: &DefaultTheme| DefaultTheme::dark();
+        assert_ne!(body(light), body(dark));
+        let color = |label: Label| {
+            painted_text_style(ThemeScope::fixed(light, ThemeScope::map(to_dark, label))).color
+        };
+
+        assert_eq!(color(Label::new("Text")), body(dark));
+        assert_eq!(color(Label::new("Text").theme(light)), body(light));
+        assert_eq!(
+            color(Label::new("Text").theme(light).theme_when(move || other)),
+            body(other)
+        );
+        // A value made from the theme is made from the theme the scope makes.
+        assert_eq!(
+            color(Label::new("Text").color_with_theme(|theme| theme.palette.text_muted)),
+            dark.palette.text_muted
+        );
+    }
+
+    #[test]
+    fn mapped_scope_keeps_the_widgets_under_it_when_the_theme_above_changes() {
+        use sui_core::{
+            KeyState, KeyboardEvent, Point, PointerButton, PointerButtons, PointerEvent,
+            PointerEventKind, SemanticsRole, SemanticsValue,
+        };
+
+        use crate::TextInput;
+
+        fn field(output: &sui_runtime::RenderOutput) -> &sui_core::SemanticsNode {
+            output
+                .semantics
+                .iter()
+                .find(|node| node.role == SemanticsRole::TextInput)
+                .expect("the field is shown")
+        }
+
+        /// The color the field paints `text` in.
+        fn text_color(output: &sui_runtime::RenderOutput, text: &str) -> Color {
+            let registry = output.frame.text_layout_registry.as_ref();
+            let mut color = None;
+            output.frame.scene.visit_commands(&mut |command| {
+                if let sui_scene::SceneCommand::DrawShapedText(shaped) = command
+                    && let Some(layout) = shaped.resolve(registry)
+                    && layout.text() == text
+                {
+                    color = Some(shaped.color_override.unwrap_or(layout.style().color));
+                }
+            });
+            color.expect("the field paints its text")
+        }
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let theme = Signal::new(light);
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(ThemeScope::new(
+            theme.clone(),
+            ThemeScope::map(small, TextInput::new("Name")),
+        )));
+
+        // Focus the field and type into it.
+        let output = runtime.render(window_id).unwrap();
+        let bounds = field(&output).bounds;
+        let at = Point::new(
+            bounds.x() + bounds.width() / 2.0,
+            bounds.y() + bounds.height() / 2.0,
+        );
+        for (kind, pressed) in [
+            (PointerEventKind::Down, true),
+            (PointerEventKind::Up, false),
+        ] {
+            let mut pointer = PointerEvent::new(kind, at);
+            pointer.pointer_id = 1;
+            pointer.button = Some(PointerButton::Primary);
+            pointer.buttons = if pressed {
+                PointerButtons::new(1)
+            } else {
+                PointerButtons::NONE
+            };
+            runtime
+                .handle_event(window_id, Event::Pointer(pointer))
+                .unwrap();
+        }
+        for key in ["A", "d", "a"] {
+            runtime
+                .handle_event(
+                    window_id,
+                    Event::Keyboard(KeyboardEvent::new(key, KeyState::Pressed)),
+                )
+                .unwrap();
+        }
+        let output = runtime.render(window_id).unwrap();
+        let typed = Some(SemanticsValue::Text("Ada".to_string()));
+        let id = field(&output).id;
+        assert_eq!(field(&output).value, typed);
+        assert_eq!(runtime.focused_widget(window_id).unwrap(), Some(id));
+        let color_in_light = text_color(&output, "Ada");
+
+        // The theme above changes. The field is the widget it was, with its
+        // text and the focus, and it paints in the theme made from the new one.
+        theme.set(dark);
+        let output = runtime.render(window_id).unwrap();
+        assert_eq!(field(&output).id, id);
+        assert_eq!(field(&output).value, typed);
+        assert_eq!(runtime.focused_widget(window_id).unwrap(), Some(id));
+        assert_ne!(text_color(&output, "Ada"), color_in_light);
+        assert_eq!(field(&output).bounds.size, bounds.size);
+    }
+
+    #[test]
+    fn provide_map_makes_a_value_from_the_one_above_it() {
+        let halved = |above: Option<&Density>| Density(above.map_or(1.0, |above| above.0) * 0.5);
+
+        // Nothing above: the function is given none.
+        let (swatch, seen) = Swatch::new();
+        let _ = open(WindowBuilder::new().root(Provide::map(halved, swatch)));
+        assert_eq!(seen.borrow().densities, [Some(Density(0.5))]);
+
+        // The window's value, and then the nearest one above.
+        let (swatch, seen) = Swatch::new();
+        let _ = open(
+            WindowBuilder::new()
+                .provide(Density(3.0))
+                .root(Provide::map(halved, swatch)),
+        );
+        assert_eq!(seen.borrow().densities, [Some(Density(1.5))]);
+        let (swatch, seen) = Swatch::new();
+        let _ = open(
+            WindowBuilder::new()
+                .provide(Density(3.0))
+                .root(Provide::new(Density(2.0), Provide::map(halved, swatch))),
+        );
+        assert_eq!(seen.borrow().densities, [Some(Density(1.0))]);
+
+        // It follows the value above it.
+        let density = Signal::new(Density(2.0));
+        let (swatch, seen) = Swatch::new();
+        let (mut runtime, window_id) = open(WindowBuilder::new().root(Provide::from_source(
+            density.clone(),
+            Provide::map(halved, swatch),
+        )));
+        density.set(Density(4.0));
+        runtime.render(window_id).unwrap();
+        assert_eq!(
+            seen.borrow().densities,
+            [Some(Density(1.0)), Some(Density(2.0))]
+        );
+        assert_eq!(seen.borrow().measures, 1);
     }
 }

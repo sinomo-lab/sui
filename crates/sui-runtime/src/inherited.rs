@@ -12,12 +12,13 @@
 
 use std::{
     any::{Any, TypeId},
+    cell::RefCell,
     fmt,
     rc::Rc,
     sync::Arc,
 };
 
-use sui_reactive::{Observable, Signal};
+use sui_reactive::{Observable, Observer, Signal, SourceId, Subscription};
 
 /// The values a widget, or a window, provides to what is under it.
 ///
@@ -39,12 +40,100 @@ pub struct InheritedValues {
 #[derive(Clone)]
 struct Entry {
     type_id: TypeId,
-    /// A `Source<T>` for the `T` of `type_id`.
-    source: Rc<dyn Any>,
+    provided: Provided,
 }
+
+/// How a set comes by its value of one type.
+#[derive(Clone)]
+enum Provided {
+    /// A `Source<T>` for the `T` of the entry.
+    Source(Rc<dyn Any>),
+    /// Makes the `Source<T>` of the entry for a widget that stands in the
+    /// scope it is given, from the value of type `T` that scope holds.
+    Derived(Rc<DeriveSource>),
+}
+
+type DeriveSource = dyn Fn(Option<&Rc<InheritedScope>>) -> Rc<dyn Any>;
+
+/// Makes a value of type `T` from the one provided above, if there is one.
+type Make<T> = dyn Fn(Option<&T>) -> T;
 
 /// Where a provided value of type `T` is read from.
 struct Source<T>(Arc<dyn Observable<T>>);
+
+/// A value made from the value of the same type provided above it.
+struct Derived<T> {
+    id: SourceId,
+    above: Option<Arc<dyn Observable<T>>>,
+    make: Rc<Make<T>>,
+    /// The value made last, with the version of the value above it was made
+    /// from.
+    made: RefCell<Option<(u64, T)>>,
+}
+
+impl<T> Derived<T> {
+    /// The version of the value above. A value with nothing above it is
+    /// made from nothing, which never changes.
+    fn version_above(&self) -> Option<u64> {
+        match &self.above {
+            Some(above) => above.value_version(),
+            None => Some(0),
+        }
+    }
+}
+
+impl<T: Clone> Observable<T> for Derived<T> {
+    fn source_id(&self) -> SourceId {
+        self.id
+    }
+
+    fn source_name(&self) -> Arc<str> {
+        match &self.above {
+            Some(above) => above.source_name(),
+            None => Arc::from("Derived"),
+        }
+    }
+
+    fn get(&self) -> T {
+        // Read the version first: the value read after it is at least as new.
+        let version = self.version_above();
+        if let Some(version) = version
+            && let Some((made_from, value)) = &*self.made.borrow()
+            && *made_from == version
+        {
+            return value.clone();
+        }
+        // `make` is the caller's code: nothing is borrowed or locked while
+        // it runs.
+        let above = self.above.as_ref().map(|above| above.get());
+        let value = (self.make)(above.as_ref());
+        if let Some(version) = version {
+            *self.made.borrow_mut() = Some((version, value.clone()));
+        }
+        value
+    }
+
+    fn value_version(&self) -> Option<u64> {
+        self.version_above()
+    }
+
+    /// The value changes when the value above does, and only then.
+    fn subscribe(&self, observer: Observer) -> Subscription {
+        match &self.above {
+            Some(above) => above.subscribe(observer),
+            None => Subscription::new(observer),
+        }
+    }
+}
+
+/// A source behind the handle the runtime reads it through.
+fn shared<T, O>(source: O) -> Arc<dyn Observable<T>>
+where
+    T: 'static,
+    O: Observable<T> + 'static,
+{
+    Arc::new(source)
+}
 
 impl InheritedValues {
     pub fn new() -> Self {
@@ -63,18 +152,57 @@ impl InheritedValues {
     /// Adds a value that follows `source`, such as a `Signal<T>`: the widgets
     /// that read the value are measured or painted again when it changes. A
     /// value of the same type that the set already holds is replaced.
-    pub fn with_source<T, O>(mut self, source: O) -> Self
+    pub fn with_source<T, O>(self, source: O) -> Self
     where
         T: 'static,
         O: Observable<T> + 'static,
     {
+        self.provide::<T>(Provided::Source(Rc::new(Source::<T>(shared(source)))))
+    }
+
+    /// Adds a value made from the value of the same type provided above the
+    /// widget that provides this set: by a widget further up, or by the
+    /// window. `make` gets `None` where nothing above provides one. A value
+    /// of the same type that the set already holds is replaced.
+    ///
+    /// The value follows the one above it: when that changes, the widgets
+    /// that read this value are measured or painted again. `make` is called
+    /// again then and not before, so its result should depend on the value
+    /// above alone.
+    ///
+    /// ```ignore
+    /// #[derive(Clone, Default)]
+    /// struct EditorTokens {
+    ///     gutter_width: f32,
+    /// }
+    ///
+    /// // The tokens of the editor around a minimap, with a narrower gutter.
+    /// let minimap = InheritedValues::new().with_derived(|above: Option<&EditorTokens>| {
+    ///     let mut tokens = above.cloned().unwrap_or_default();
+    ///     tokens.gutter_width *= 0.5;
+    ///     tokens
+    /// });
+    /// ```
+    pub fn with_derived<T>(self, make: impl Fn(Option<&T>) -> T + 'static) -> Self
+    where
+        T: Clone + 'static,
+    {
+        let make: Rc<Make<T>> = Rc::new(make);
+        self.provide::<T>(Provided::Derived(Rc::new(move |above| {
+            Rc::new(Source::<T>(shared(Derived {
+                id: SourceId::new(),
+                above: source::<T>(above).cloned(),
+                make: Rc::clone(&make),
+                made: RefCell::new(None),
+            })))
+        })))
+    }
+
+    fn provide<T: 'static>(mut self, provided: Provided) -> Self {
         let type_id = TypeId::of::<T>();
         let entries = Rc::make_mut(&mut self.entries);
         entries.retain(|entry| entry.type_id != type_id);
-        entries.push(Entry {
-            type_id,
-            source: Rc::new(Source::<T>(Arc::new(source))),
-        });
+        entries.push(Entry { type_id, provided });
         self
     }
 
@@ -87,13 +215,19 @@ impl InheritedValues {
         Rc::ptr_eq(&self.entries, &other.entries)
     }
 
-    fn source<T: 'static>(&self) -> Option<&Arc<dyn Observable<T>>> {
-        let type_id = TypeId::of::<T>();
+    /// The sources of the set's values for a widget that provides the set
+    /// under the scope `above`.
+    fn sources(&self, above: Option<&Rc<InheritedScope>>) -> Vec<(TypeId, Rc<dyn Any>)> {
         self.entries
             .iter()
-            .find(|entry| entry.type_id == type_id)
-            .and_then(|entry| entry.source.downcast_ref::<Source<T>>())
-            .map(|source| &source.0)
+            .map(|entry| {
+                let source = match &entry.provided {
+                    Provided::Source(source) => Rc::clone(source),
+                    Provided::Derived(derive) => derive(above),
+                };
+                (entry.type_id, source)
+            })
+            .collect()
     }
 }
 
@@ -110,6 +244,9 @@ impl fmt::Debug for InheritedValues {
 pub(crate) struct InheritedScope {
     parent: Option<Rc<InheritedScope>>,
     values: InheritedValues,
+    /// A `Source<T>` for each type `T` of `values`. A value made from the
+    /// one above it reads the scope this one stands in.
+    sources: Vec<(TypeId, Rc<dyn Any>)>,
 }
 
 impl fmt::Debug for InheritedScope {
@@ -141,15 +278,22 @@ impl InheritedScope {
         }
         Some(Rc::new(InheritedScope {
             parent: parent.cloned(),
+            sources: values.sources(parent),
             values,
         }))
     }
 
     fn source<T: 'static>(&self) -> Option<&Arc<dyn Observable<T>>> {
+        let type_id = TypeId::of::<T>();
         let mut scope = Some(self);
         while let Some(current) = scope {
-            if let Some(source) = current.values.source::<T>() {
-                return Some(source);
+            if let Some(source) = current
+                .sources
+                .iter()
+                .find(|(provided, _)| *provided == type_id)
+                .and_then(|(_, source)| source.downcast_ref::<Source<T>>())
+            {
+                return Some(&source.0);
             }
             scope = current.parent.as_deref();
         }
@@ -227,5 +371,102 @@ mod tests {
         assert!(same_scope(plain.as_ref(), outer.as_ref()));
         let empty = InheritedScope::resolve(None, outer.as_ref(), Some(InheritedValues::new()));
         assert!(same_scope(empty.as_ref(), outer.as_ref()));
+    }
+
+    fn doubled() -> InheritedValues {
+        InheritedValues::new()
+            .with_derived(|above: Option<&u32>| above.map_or(1, |above| above * 2))
+    }
+
+    #[test]
+    fn a_derived_value_is_made_from_the_value_above_it() {
+        // Nothing above: the function is given none.
+        let alone = InheritedScope::resolve(None, None, Some(doubled()));
+        assert_eq!(read::<u32>(alone.as_ref()), Some(1));
+
+        // The value above is the nearest one, past scopes that hold other
+        // types, and a derived value above is itself derived from.
+        let outer = InheritedScope::resolve(None, None, Some(InheritedValues::new().with(5_u32)));
+        let between =
+            InheritedScope::resolve(None, outer.as_ref(), Some(InheritedValues::new().with("x")));
+        let once = InheritedScope::resolve(None, between.as_ref(), Some(doubled()));
+        let twice = InheritedScope::resolve(None, once.as_ref(), Some(doubled()));
+        assert_eq!(read::<u32>(once.as_ref()), Some(10));
+        assert_eq!(read::<u32>(twice.as_ref()), Some(20));
+        assert_eq!(read::<&str>(twice.as_ref()), Some("x"));
+        // The scopes above are as they were.
+        assert_eq!(read::<u32>(between.as_ref()), Some(5));
+
+        // One set under two scopes derives from each.
+        let values = doubled();
+        let other = InheritedScope::resolve(None, None, Some(InheritedValues::new().with(7_u32)));
+        let under_outer = InheritedScope::resolve(None, outer.as_ref(), Some(values.clone()));
+        let under_other = InheritedScope::resolve(None, other.as_ref(), Some(values));
+        assert_eq!(read::<u32>(under_outer.as_ref()), Some(10));
+        assert_eq!(read::<u32>(under_other.as_ref()), Some(14));
+
+        // A value set after it in the same set replaces it, and it replaces
+        // one set before it.
+        let replaced = InheritedScope::resolve(None, outer.as_ref(), Some(doubled().with(3_u32)));
+        assert_eq!(read::<u32>(replaced.as_ref()), Some(3));
+        let replaces = InheritedScope::resolve(
+            None,
+            outer.as_ref(),
+            Some(
+                InheritedValues::new()
+                    .with(3_u32)
+                    .with_derived(|above: Option<&u32>| above.map_or(0, |above| above + 1)),
+            ),
+        );
+        assert_eq!(read::<u32>(replaces.as_ref()), Some(6));
+    }
+
+    #[test]
+    fn a_derived_value_follows_the_value_above_it() {
+        use std::{
+            cell::Cell,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        let size = Signal::new(12_u32);
+        let made = Rc::new(Cell::new(0_usize));
+        let calls = Rc::clone(&made);
+        let outer = InheritedScope::resolve(
+            None,
+            None,
+            Some(InheritedValues::new().with_source(size.clone())),
+        );
+        let scope = InheritedScope::resolve(
+            None,
+            outer.as_ref(),
+            Some(
+                InheritedValues::new().with_derived(move |above: Option<&u32>| {
+                    calls.set(calls.get() + 1);
+                    above.map_or(0, |above| above + 1)
+                }),
+            ),
+        );
+        let derived = source::<u32>(scope.as_ref()).unwrap();
+
+        // It is a source of its own, made once for each value above it.
+        assert_ne!(derived.source_id(), size.source_id());
+        assert_eq!(derived.get(), 13);
+        assert_eq!(derived.get(), 13);
+        assert_eq!(made.get(), 1);
+
+        // A change above reaches what follows the derived value.
+        let changes = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&changes);
+        let subscription = derived.subscribe(Observer::new(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }));
+        size.set(20);
+        assert_eq!(changes.load(Ordering::Relaxed), 1);
+        assert_eq!(derived.get(), 21);
+        assert_eq!(made.get(), 2);
+        drop(subscription);
+        size.set(30);
+        assert_eq!(changes.load(Ordering::Relaxed), 1);
+        assert_eq!(derived.get(), 31);
     }
 }

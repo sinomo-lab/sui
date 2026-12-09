@@ -230,11 +230,32 @@ fn shell(sidebar: impl Widget + 'static, content: impl Widget + 'static) -> impl
 }
 ```
 
+`ThemeScope::map` makes a scope's theme from the theme above it: the theme of
+the nearest scope further up, or the theme the window provides, or the default
+theme. A toolbar of small controls then holds no theme of its own, and takes
+its colors from wherever it is put:
+
+```rust
+use sui::prelude::*;
+
+fn toolbar(actions: impl Widget + 'static) -> impl Widget {
+    ThemeScope::map(|theme| theme.with_size(ControlSize::Small), actions)
+}
+```
+
+The scope follows the theme above it. When that theme changes, the widgets
+under the scope that read the theme are measured and painted again, and they
+stay the widgets they were, as under any scope. The function is called again
+when the theme above changes and not before, so its result should depend on
+that theme alone. A mapped scope inside another is made from the theme the
+outer one makes.
+
 A built-in widget resolves its theme in this order:
 
 1. the theme set on the widget itself with `theme(DefaultTheme)`, or the
    reader set with `theme_when`, whichever was set last;
-2. the theme of the nearest `ThemeScope` above it;
+2. the theme of the nearest `ThemeScope` above it, whichever way that scope
+   comes by its theme;
 3. the theme its window provides;
 4. `DefaultTheme::default()`.
 

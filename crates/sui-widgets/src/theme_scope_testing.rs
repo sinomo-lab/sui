@@ -128,6 +128,34 @@ fn assert_same_paint(what: &str, painted: &[String], expected: &[String]) {
     );
 }
 
+/// Asserts that `root` paints what `expected` paints.
+#[track_caller]
+pub(crate) fn assert_paints_like<W, E>(what: &str, root: W, expected: E)
+where
+    W: Widget + 'static,
+    E: Widget + 'static,
+{
+    assert_same_paint(what, &paint(root), &paint(expected));
+}
+
+/// Asserts that `root`, shown and then changed by `change`, paints what
+/// `expected` paints. Nothing but `change` tells the window to paint again.
+#[track_caller]
+pub(crate) fn assert_paints_like_after<W, E>(
+    what: &str,
+    root: W,
+    change: impl FnOnce(),
+    expected: E,
+) where
+    W: Widget + 'static,
+    E: Widget + 'static,
+{
+    let (mut runtime, window_id) = open(root);
+    let _ = painted(&mut runtime, window_id);
+    change();
+    assert_same_paint(what, &painted(&mut runtime, window_id), &paint(expected));
+}
+
 /// Asserts that the widget `build` makes takes its theme from the scope it
 /// is under, and that a theme set on it with `set_theme` wins over the
 /// scope's:

@@ -136,6 +136,12 @@ Baseline alignment adds to the layout types:
   paint, semantics, or an event handler. A value provided from a `Signal` can
   change: the widgets that read it are measured or painted again, and no
   others.
+- A provided value can be made from the value of the same type provided
+  above it. `Provide::map(|above| .., child)` does it for a subtree, and
+  `InheritedValues::with_derived` for a custom container. The function gets
+  `None` where nothing above provides a value. The value follows the one
+  above it: when that changes, the widgets that read the value are measured
+  or painted again, and no others.
 
 ### Themes
 
@@ -151,6 +157,12 @@ Baseline alignment adds to the layout types:
   widgets that read the theme, and no others, and leaves the retained tree in
   place. A live theme no longer needs a `theme_when` reader on every widget
   and a window-wide invalidation.
+- `ThemeScope::map(|theme| .., child)` gives a subtree a theme made from the
+  theme above it: the nearest scope's, or the window's, or the default theme.
+  `ThemeScope::map(|theme| theme.with_size(ControlSize::Small), toolbar)`
+  shows a toolbar with small controls in whichever theme it is put under. The
+  scope follows the theme above it, and the widgets under it stay in place
+  when that theme changes, with their focus and the text being edited.
 - A custom widget reads the theme it inherits with `ctx.theme()`, from any
   context (`ThemeContext`). `WidgetTheme` gives it what the built-in widgets
   have: a theme or a reader set on the widget, and the inherited theme

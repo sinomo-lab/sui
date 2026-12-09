@@ -110,9 +110,9 @@ pub(super) const STORIES: [Story; 12] = [
     Story {
         id: "theme-scope",
         title: "Theme scope",
-        api: "ThemeScope, Window::provide, Label::text_style_with_theme, Background::from_theme, ThemeContext::theme, WidgetTheme",
+        api: "ThemeScope, ThemeScope::map, Window::provide, Label::text_style_with_theme, Background::from_theme, ThemeContext::theme, WidgetTheme",
         summary: "A theme given to everything under a scope, with none set on each widget.",
-        keywords: "theme scope inherit dark light compact sidebar live switch",
+        keywords: "theme scope inherit map derived dark light compact size sidebar live switch",
         category: Category::Layout,
         build: theme_scope,
     },
@@ -165,6 +165,17 @@ fn theme_scope(_ctx: &StoryCtx) -> Vec<Section> {
     let scoped = |name: &'static str, scope: DefaultTheme| {
         (name, boxed(ThemeScope::fixed(scope, form(name))))
     };
+    // The theme above the scope at a control size. The scope holds no theme:
+    // it makes one from the theme it is put under, and follows that theme.
+    let resized = |name: &'static str, size: ControlSize| {
+        (
+            name,
+            boxed(ThemeScope::map(
+                move |theme| theme.with_size(size),
+                form(name),
+            )),
+        )
+    };
 
     let live = Signal::new(DefaultTheme::light());
     let switch = {
@@ -207,12 +218,30 @@ fn theme_scope(_ctx: &StoryCtx) -> Vec<Section> {
                 )),
             )],
         ),
+        strip(
+            "A scope made from the theme above it",
+            vec![
+                resized("Small", ControlSize::Small),
+                resized("Medium", ControlSize::Medium),
+                resized("Large", ControlSize::Large),
+            ],
+        ),
         example(
-            "A scope that follows a signal",
+            "A scope that follows a signal, and one made from it",
             Stack::vertical()
                 .gap(8.0)
                 .with_child(switch)
-                .with_child(ThemeScope::new(live, form("Live"))),
+                .with_child(ThemeScope::new(
+                    live,
+                    Flex::horizontal()
+                        .gap(12.0)
+                        .align_items(Alignment::Start)
+                        .with_child(form("Live"))
+                        .with_child(ThemeScope::map(
+                            |theme| theme.with_size(ControlSize::Small),
+                            form("Live and small"),
+                        )),
+                )),
         ),
     ]
 }

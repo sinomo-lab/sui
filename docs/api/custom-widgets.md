@@ -332,11 +332,30 @@ paint, or semantics follows the value: when the signal changes, the runtime
 runs that pass again for the widgets that read it, and for no others. A read
 in an event handler gets the value as it is.
 
+`Provide::map` provides a value made from the value of the same type provided
+above it, by a widget further up or by the window, and follows that value:
+
+```rust,ignore
+fn minimap_pane(minimap: impl Widget + 'static) -> impl Widget {
+    Provide::map(
+        |above: Option<&EditorTokens>| EditorTokens {
+            gutter_width: above.map_or(48.0, |tokens| tokens.gutter_width) * 0.5,
+        },
+        minimap,
+    )
+}
+```
+
+The function gets `None` where nothing above provides a value. It is called
+again when the value above changes and not before, so its result should depend
+on that value alone. `ThemeScope::map` does this for the theme.
+
 A custom container provides values by returning them from `Widget::provides`.
 Build the `InheritedValues` once and return a clone of it. The runtime tells
 one set from another by identity, and measures the subtree again when a
 widget returns a different one. The values a widget provides apply to the
-widget itself as well as to what is under it.
+widget itself as well as to what is under it. `InheritedValues::with_derived`
+adds a value made from the one above the widget, as `Provide::map` does.
 
 ### Reading the Theme
 
