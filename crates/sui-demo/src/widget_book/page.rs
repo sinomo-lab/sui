@@ -1,11 +1,13 @@
 //! The scrolling page: an intro, then one header per category followed by
 //! that category's story blocks. Items keep fixed positions in the scroll
 //! view so navigation can jump by index; filtering collapses items in place.
+//! An item is built and measured when it first comes near the viewport, and
+//! takes an estimated height until then.
 
 use std::{cell::RefCell, rc::Rc};
 
 use sui::prelude::*;
-use sui::{Rect, WidgetPodMutVisitor, WidgetPodVisitor};
+use sui::{Rect, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor};
 
 use super::registry::{Category, Story, StoryCtx, stories, stories_in};
 use super::specimen::{Caption, ColorDot, Section, Stage};
@@ -32,6 +34,52 @@ pub(crate) enum PageItem {
     Category(Category),
     Story(&'static Story),
     NoResults,
+}
+
+impl PageItem {
+    /// Whether the filter `query` leaves the item on the page.
+    fn shown(self, query: &str) -> bool {
+        match self {
+            Self::Intro => true,
+            Self::Category(category) => category_has_matches(category, query),
+            Self::Story(story) => story.matches(query),
+            Self::NoResults => matching_story_count(query) == 0,
+        }
+    }
+
+    /// The space the item leaves below itself.
+    const fn trailing_gap(self) -> f32 {
+        match self {
+            Self::Intro => 32.0,
+            Self::Category(_) => 20.0,
+            Self::Story(_) => 44.0,
+            Self::NoResults => 0.0,
+        }
+    }
+
+    /// The height the page takes for the item, trailing gap included, until
+    /// the item has been measured. The story height is close to the mean
+    /// over the book, which keeps the scroll bar near where measuring puts
+    /// it.
+    const fn estimated_height(self) -> f32 {
+        match self {
+            Self::Intro => 140.0,
+            Self::Category(_) => 124.0,
+            Self::Story(_) => 438.0,
+            Self::NoResults => 56.0,
+        }
+    }
+
+    fn build(self) -> WidgetPod {
+        #[cfg(test)]
+        BUILT_ITEMS.with(|built| built.set(built.get() + 1));
+        match self {
+            Self::Intro => WidgetPod::new(centered(intro())),
+            Self::Category(category) => WidgetPod::new(centered(category_header(category))),
+            Self::Story(story) => WidgetPod::new(centered(story_block(story))),
+            Self::NoResults => WidgetPod::new(centered(no_results())),
+        }
+    }
 }
 
 /// Every page item in scroll order. Indices into this list are the scroll
@@ -70,47 +118,46 @@ pub(crate) fn matching_story_count(query: &str) -> usize {
         .count()
 }
 
-/// The page, built once: every item takes its theme from the book's scope.
+/// The page. Every item takes its theme from the book's scope. The scroll
+/// view measures only the items near the viewport, and an item builds its
+/// widgets when it is first measured, so opening the book costs the items on
+/// screen and not all of them.
 pub(crate) fn build_page(
     state: Rc<RefCell<BookState>>,
     scroll_state: ScrollState,
 ) -> VirtualScrollView {
-    let mut page = VirtualScrollView::new()
+    let items = page_items();
+    let page = VirtualScrollView::new()
         .name(GALLERY_SCROLL_NAME)
         .state(scroll_state)
         .padding(PAGE_PADDING)
         // Items own their trailing gaps so filtered items collapse completely.
-        .gap(0.0);
-    for item in page_items() {
-        page = match item {
-            PageItem::Intro => page.with_child(Filtered::new(|| true, 32.0, centered(intro()))),
-            PageItem::Category(category) => {
-                let visible_state = Rc::clone(&state);
-                page.with_child(Filtered::new(
-                    move || category_has_matches(category, &visible_state.borrow().query),
-                    20.0,
-                    centered(category_header(category)),
-                ))
+        .gap(0.0)
+        .estimated_item_heights({
+            let state = Rc::clone(&state);
+            let items = items.clone();
+            move |index, measured| {
+                let Some(item) = items.get(index).copied() else {
+                    return 0.0;
+                };
+                if !item.shown(&state.borrow().query) {
+                    return 0.0;
+                }
+                // An item measured while the filter hid it measured as
+                // nothing, which says nothing of its height when shown.
+                measured
+                    .filter(|height| *height > 0.0)
+                    .unwrap_or(item.estimated_height())
             }
-            PageItem::Story(story) => {
-                let visible_state = Rc::clone(&state);
-                page.with_child(Filtered::new(
-                    move || story.matches(&visible_state.borrow().query),
-                    44.0,
-                    centered(story_block(story)),
-                ))
-            }
-            PageItem::NoResults => {
-                let visible_state = Rc::clone(&state);
-                page.with_child(Filtered::new(
-                    move || matching_story_count(&visible_state.borrow().query) == 0,
-                    0.0,
-                    centered(no_results()),
-                ))
-            }
-        };
-    }
-    page
+        });
+    items.into_iter().fold(page, |page, item| {
+        let state = Rc::clone(&state);
+        page.with_child(Filtered::new(
+            move || item.shown(&state.borrow().query),
+            item.trailing_gap(),
+            Deferred::new(move || item.build()),
+        ))
+    })
 }
 
 fn centered<W>(child: W) -> CenteredContentWidth
@@ -302,6 +349,73 @@ impl Widget for BoxedChild {
     fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
         self.child.visit_children_mut(visitor);
     }
+}
+
+/// Builds its child the first time it is measured, so a page item costs
+/// nothing until the page shows it.
+struct Deferred {
+    build: Option<Box<dyn FnOnce() -> WidgetPod>>,
+    child: Option<SingleChild>,
+}
+
+impl Deferred {
+    fn new<F>(build: F) -> Self
+    where
+        F: FnOnce() -> WidgetPod + 'static,
+    {
+        Self {
+            build: Some(Box::new(build)),
+            child: None,
+        }
+    }
+}
+
+impl Widget for Deferred {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if let Some(build) = self.build.take() {
+            self.child = Some(SingleChild::from_pod(build()));
+        }
+        self.child
+            .as_mut()
+            .map_or(constraints.min, |child| child.measure(ctx, constraints))
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        if let Some(child) = &mut self.child {
+            child.arrange(ctx, bounds);
+        }
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        if let Some(child) = &self.child {
+            child.paint(ctx);
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if let Some(child) = &self.child {
+            child.semantics(ctx);
+        }
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        if let Some(child) = &self.child {
+            child.visit_children(visitor);
+        }
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        if let Some(child) = &mut self.child {
+            child.visit_children_mut(visitor);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many page items this thread has built, for tests of what opening
+    /// and scrolling the book build.
+    pub(crate) static BUILT_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Collapses to zero height when its predicate fails and otherwise adds a

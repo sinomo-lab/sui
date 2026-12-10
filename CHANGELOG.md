@@ -274,7 +274,9 @@ Baseline alignment adds to the layout types:
   offsets, the scroll range, and the scroll bar then include estimates and
   settle as children are measured. The view keeps its place while they do,
   and `ScrollState::scroll_to_item` still brings an item to the top. Without
-  the call the view measures every child, as before.
+  the call the view measures every child, as before. The demo's widget book
+  uses it, and builds a story when the page first shows it, so the book opens
+  without building and measuring every story.
 
 ### Rich documents
 

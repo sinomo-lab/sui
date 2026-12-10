@@ -72,6 +72,7 @@ pub(crate) fn build_shell(
         rail_scroll_state: ScrollState::new(),
         active_item: Cell::new(None),
         jump_origin: Cell::new(None),
+        jump_landing: Cell::new(false),
         entry_extents: RefCell::new(Vec::new()),
     });
     let page = build_page(Rc::clone(&state), scroll_state.clone()).on_offset_change_with_ctx({
@@ -316,10 +317,14 @@ pub(crate) struct NavShared {
     rail_scroll_state: ScrollState,
     /// Page item the rail marks as current.
     active_item: Cell<Option<usize>>,
-    /// Scroll offset a requested jump lands on. The rail keeps the jump
+    /// Scroll offset a requested jump landed on. The rail keeps the jump
     /// target current until the page scrolls away from it, so a target the
     /// page cannot bring to the top, near its end, stays marked.
     jump_origin: Cell<Option<f32>>,
+    /// A jump was requested and the page has not said where it landed. The
+    /// page estimates the heights of items it has not shown, so the offset
+    /// of a jump is known once the page has laid the target out.
+    jump_landing: Cell<bool>,
     /// Rail entry extents relative to the rail list's top, from its last
     /// arrange; entries follow page order without the page intro.
     entry_extents: RefCell<Vec<(f32, f32)>>,
@@ -328,12 +333,15 @@ pub(crate) struct NavShared {
 impl NavShared {
     fn jump(&self, item: usize, ctx: &mut EventCtx) {
         let state = &self.scroll_state;
-        let landing = state
+        let offset = state.current_offset().y;
+        let target = state
             .virtual_item_offset(item)
-            .map_or(state.current_offset().y, |top| {
-                top.clamp(0.0, state.max_offset().y)
-            });
-        self.jump_origin.set(Some(landing));
+            .map_or(offset, |top| top.clamp(0.0, state.max_offset().y));
+        // A jump to where the page already is moves nothing, so the page
+        // reports no landing.
+        let stays = (target - offset).abs() < 0.5;
+        self.jump_origin.set(stays.then_some(offset));
+        self.jump_landing.set(!stays);
         self.active_item.set(Some(item));
         let _ = self.scroll_state.scroll_to_item_with_ctx(item, ctx);
     }
@@ -375,6 +383,11 @@ impl NavShared {
     /// it changed.
     fn sync_scroll_spy(&self) -> bool {
         let offset = self.scroll_state.current_offset().y;
+        if self.jump_landing.replace(false) {
+            // The first move after a jump is where it landed.
+            self.jump_origin.set(Some(offset));
+            return false;
+        }
         if let Some(origin) = self.jump_origin.get() {
             if (offset - origin).abs() < 0.5 {
                 return false;

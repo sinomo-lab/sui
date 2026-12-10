@@ -2,12 +2,12 @@ use std::{collections::HashSet, time::Instant};
 
 use sui::{
     App, DefaultTheme, Event, Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind,
-    Rect, RenderOutput, Result, Runtime, SemanticsNode, SemanticsRole, SemanticsValue, Signal,
-    Size, SizedBox, ThemeScope, Vector, Window, WindowEvent, WindowId,
+    Rect, RenderOutput, Result, Runtime, SemanticsActionRequest, SemanticsNode, SemanticsRole,
+    SemanticsValue, Signal, Size, SizedBox, ThemeScope, Vector, Window, WindowEvent, WindowId,
 };
 use sui_testing::prelude::*;
 
-use super::page::{PageItem, page_items, story_block};
+use super::page::{BUILT_ITEMS, PageItem, page_items, story_block};
 use super::registry::{Category, StoryCtx, stories, story};
 use super::shell::RAIL_SCROLL_NAME;
 use super::{
@@ -331,6 +331,296 @@ fn rail_link_jumps_to_its_story_and_marks_it_current() -> Result<()> {
     Ok(())
 }
 
+/// The stories between the page's position and a jump target have not been
+/// shown, so their heights are estimates. The target still lands at the top.
+#[cfg(feature = "artifacts")]
+#[test]
+fn rail_links_land_far_stories_at_the_top_over_stories_not_yet_measured() -> Result<()> {
+    BUILT_ITEMS.with(|built| built.set(0));
+    let app = open_book(Size::new(1280.0, 900.0))?;
+    let window = app.main_window()?;
+    let all = stories();
+    // Down two thirds of the book, then back up over stories the first jump
+    // skipped.
+    for (jump, story) in [&all[all.len() * 2 / 3], &all[all.len() / 3]]
+        .into_iter()
+        .enumerate()
+    {
+        super::visual_artifacts::jump_to_story(&window, story)?;
+        if jump == 0 {
+            let built = BUILT_ITEMS.with(|built| built.get());
+            assert!(
+                built < page_items().len() / 3,
+                "a jump builds the stories it shows, not the {built} it passes"
+            );
+        }
+        let nodes = window.snapshot()?.accessibility.nodes;
+        let gallery = gallery_bounds(&nodes);
+        let region = named(&nodes, &story.region_name())
+            .unwrap_or_else(|| panic!("{} is laid out", story.title));
+        let page_top = gallery.y() + 28.0;
+        assert!(
+            (region.bounds.y() - page_top).abs() <= 1.0,
+            "{} should land at the top of the page: story={:?} gallery={gallery:?}",
+            story.title,
+            region.bounds
+        );
+        assert_eq!(selected_rail_links(&nodes), vec![story.title.to_string()]);
+    }
+
+    // The page ends before the last story can reach the top. It is on
+    // screen and stays the current entry all the same.
+    let last = all.last().expect("the book has stories");
+    super::visual_artifacts::jump_to_story(&window, last)?;
+    let nodes = window.snapshot()?.accessibility.nodes;
+    let region = named(&nodes, &last.region_name()).expect("the last story is laid out");
+    assert!(
+        region.bounds.intersection(gallery_bounds(&nodes)).is_some(),
+        "the last story is on screen"
+    );
+    assert_eq!(selected_rail_links(&nodes), vec![last.title.to_string()]);
+    Ok(())
+}
+
+/// The page reports a move it made in layout on the next animation frame. A
+/// rail link clicked while such a report is still due lands the page on its
+/// story, and the rail marks that story.
+#[test]
+fn rail_link_clicked_while_a_scroll_report_is_due_marks_its_story() -> Result<()> {
+    let (mut runtime, window_id) =
+        build_runtime(Size::new(1280.0, 900.0), build_widget_book_gallery())?;
+    let output = runtime.render(window_id)?;
+    let bar = node(
+        &output.semantics,
+        SemanticsRole::Slider,
+        GALLERY_SCROLL_BAR_NAME,
+    )
+    .expect("the page shows its scroll bar")
+    .bounds;
+
+    // Drag the page's thumb a little. The page moves in layout and reports
+    // the move on the next frame, which does not come yet.
+    let start = Point::new(bar.x() + bar.width() * 0.5, bar.y() + 20.0);
+    let end = Point::new(start.x, start.y + 120.0);
+    let mut down = PointerEvent::new(PointerEventKind::Down, start);
+    down.pointer_id = 41;
+    down.button = Some(PointerButton::Primary);
+    down.buttons = PointerButtons::new(1);
+    runtime.handle_event(window_id, Event::Pointer(down))?;
+    let mut moved = PointerEvent::new(PointerEventKind::Move, end);
+    moved.pointer_id = 41;
+    moved.buttons = PointerButtons::new(1);
+    moved.delta = end - start;
+    runtime.handle_event(window_id, Event::Pointer(moved))?;
+    let mut up = PointerEvent::new(PointerEventKind::Up, end);
+    up.pointer_id = 41;
+    up.button = Some(PointerButton::Primary);
+    runtime.handle_event(window_id, Event::Pointer(up))?;
+    let output = runtime.render(window_id)?;
+    assert!(
+        runtime.has_pending_animation_frames(window_id)?,
+        "the page has a scroll report due on the next frame"
+    );
+
+    // A story above where the drag took the page, with its link on screen.
+    let story = &stories()[2];
+    let link = node(&output.semantics, SemanticsRole::Link, story.title)
+        .expect("the rail lists the story")
+        .bounds;
+    assert!(link.max_y() < 900.0, "the link is on screen: {link:?}");
+    assert!(
+        named(&output.semantics, &story.region_name()).is_none(),
+        "the drag took the page away from the story"
+    );
+    click(&mut runtime, window_id, center(link))?;
+    // Frames before the next render, as a browser delivers them.
+    let mut time = 1.0;
+    let mut output = runtime.render(window_id)?;
+    for _ in 0..60 {
+        time += 1.0 / 60.0;
+        runtime.tick(time);
+        let ready = runtime.drain_ready_events();
+        let idle = ready.is_empty() && !runtime.needs_render(window_id)?;
+        for (ready_window, event) in ready {
+            runtime.handle_event(ready_window, event)?;
+        }
+        output = runtime.render(window_id)?;
+        if idle {
+            break;
+        }
+    }
+
+    let region = named(&output.semantics, &story.region_name()).expect("the story is laid out");
+    let gallery = gallery_bounds(&output.semantics);
+    assert!(
+        (region.bounds.y() - (gallery.y() + 28.0)).abs() <= 1.0,
+        "the story lands at the top: story={:?} gallery={gallery:?}",
+        region.bounds
+    );
+    assert_eq!(
+        selected_rail_links(&output.semantics),
+        vec![story.title.to_string()]
+    );
+    Ok(())
+}
+
+/// Runs ten frames, as a browser delivers them, and renders after each.
+fn run_frames(runtime: &mut Runtime, window_id: WindowId, time: &mut f64) -> Result<RenderOutput> {
+    let mut output = runtime.render(window_id)?;
+    for _ in 0..10 {
+        *time += 1.0 / 60.0;
+        runtime.tick(*time);
+        for (ready_window, event) in runtime.drain_ready_events() {
+            runtime.handle_event(ready_window, event)?;
+        }
+        output = runtime.render(window_id)?;
+    }
+    Ok(output)
+}
+
+/// The rail title and block name of each category and story, in page order.
+fn rail_items() -> Vec<(String, String)> {
+    page_items()
+        .into_iter()
+        .filter_map(|item| match item {
+            PageItem::Category(category) => Some((
+                category.title().to_string(),
+                super::page::category_region_name(category),
+            )),
+            PageItem::Story(story) => Some((story.title.to_string(), story.region_name())),
+            PageItem::Intro | PageItem::NoResults => None,
+        })
+        .collect()
+}
+
+/// Where the rail looks on the page: 24 pixels below the top of its content.
+fn scroll_spy_y(nodes: &[SemanticsNode]) -> f32 {
+    gallery_bounds(nodes).y() + 28.0 + 24.0
+}
+
+/// The rail title of the last item whose block starts at or above the point
+/// the rail follows. The space below a block belongs to its item.
+fn item_under_scroll_spy(nodes: &[SemanticsNode]) -> Option<String> {
+    let spy = scroll_spy_y(nodes);
+    rail_items()
+        .into_iter()
+        .filter(|(_, region)| named(nodes, region).is_some_and(|node| node.bounds.y() <= spy))
+        .map(|(title, _)| title)
+        .next_back()
+}
+
+/// A rail jump takes its landing from the page, whose heights above the
+/// story may be estimates. After every jump, from near and far, the next
+/// scroll moves the current entry to the item the page then shows.
+#[test]
+fn after_every_rail_jump_the_next_scroll_moves_the_current_entry() -> Result<()> {
+    let (mut runtime, window_id) =
+        build_runtime(Size::new(1280.0, 900.0), build_widget_book_gallery())?;
+    let mut time = 1.0;
+    let mut output = run_frames(&mut runtime, window_id, &mut time)?;
+    let all = stories();
+    let mut checked = 0;
+    // Every story once, in an order that jumps both ways and far.
+    for step in 0..all.len() {
+        let story = &all[(step * 23) % all.len()];
+        let link = node(&output.semantics, SemanticsRole::Link, story.title)
+            .expect("the rail lists every story")
+            .id;
+        runtime.handle_semantics_action(window_id, link, SemanticsActionRequest::Activate)?;
+        output = run_frames(&mut runtime, window_id, &mut time)?;
+        assert_eq!(
+            selected_rail_links(&output.semantics),
+            vec![story.title.to_string()],
+            "a jump marks its story"
+        );
+
+        // Scroll until the item after the story reaches the top.
+        assert!(
+            named(&output.semantics, &story.region_name()).is_some(),
+            "the story is laid out"
+        );
+        let items = rail_items();
+        let at = items
+            .iter()
+            .position(|(title, _)| title == story.title)
+            .expect("the story is a rail item");
+        let Some(next) = items
+            .get(at + 1)
+            .and_then(|(_, next)| named(&output.semantics, next))
+        else {
+            continue;
+        };
+        let delta = next.bounds.y() - scroll_spy_y(&output.semantics) + 2.0;
+        let mut scroll = PointerEvent::new(
+            PointerEventKind::Scroll,
+            center(gallery_bounds(&output.semantics)),
+        );
+        scroll.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, -delta)));
+        runtime.handle_event(window_id, Event::Pointer(scroll))?;
+        output = run_frames(&mut runtime, window_id, &mut time)?;
+        let at_end = match node(
+            &output.semantics,
+            SemanticsRole::Slider,
+            GALLERY_SCROLL_BAR_NAME,
+        )
+        .and_then(|bar| bar.value.clone())
+        {
+            Some(SemanticsValue::Range { value, max, .. }) => value >= max - 0.5,
+            _ => false,
+        };
+        if at_end {
+            // The next item cannot reach the top at the end of the page.
+            continue;
+        }
+        let expected = item_under_scroll_spy(&output.semantics).expect("an item is at the top");
+        assert_ne!(expected, story.title, "the scroll left {}", story.title);
+        assert_eq!(
+            selected_rail_links(&output.semantics),
+            vec![expected],
+            "the first scroll after the jump to {} moves the current entry",
+            story.title
+        );
+        checked += 1;
+    }
+    // Only the stories at the end of the page, which cannot reach its top,
+    // are left out.
+    assert!(
+        checked + 6 >= all.len(),
+        "checked {checked} of {}",
+        all.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn opening_the_book_builds_only_the_items_near_the_viewport() -> Result<()> {
+    BUILT_ITEMS.with(|built| built.set(0));
+    let (mut runtime, window_id) =
+        build_runtime(Size::new(1280.0, 900.0), build_widget_book_gallery())?;
+    let output = runtime.render(window_id)?;
+    assert!(named(&output.semantics, "Button story").is_some());
+    let opened = BUILT_ITEMS.with(|built| built.get());
+    assert!(
+        (3..=8).contains(&opened),
+        "opening builds the intro, a category and the first stories, not {opened} items"
+    );
+
+    // Scrolling through the page builds the rest as it reaches them.
+    let position = center(gallery_bounds(&output.semantics));
+    for _ in 0..80 {
+        let mut scroll = PointerEvent::new(PointerEventKind::Scroll, position);
+        scroll.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, -600.0)));
+        runtime.handle_event(window_id, Event::Pointer(scroll))?;
+        runtime.render(window_id)?;
+    }
+    // Every item but the one shown when the filter matches nothing.
+    assert_eq!(
+        BUILT_ITEMS.with(|built| built.get()),
+        page_items().len() - 1
+    );
+    Ok(())
+}
+
 #[test]
 fn scrolling_the_page_moves_the_current_rail_entry_and_keeps_it_visible() -> Result<()> {
     let app = open_book(Size::new(1280.0, 720.0))?;
@@ -489,6 +779,53 @@ fn filter_collapses_non_matching_stories_and_categories() -> Result<()> {
                 .as_deref()
                 .is_some_and(|name| titles.contains(&name))),
         "no rail links remain for an unmatched filter"
+    );
+    Ok(())
+}
+
+/// The page's scroll range, from its scroll bar.
+fn gallery_scroll_range(nodes: &[SemanticsNode]) -> f64 {
+    match node(nodes, SemanticsRole::Slider, GALLERY_SCROLL_BAR_NAME)
+        .and_then(|bar| bar.value.clone())
+    {
+        Some(SemanticsValue::Range { max, .. }) => max,
+        _ => 0.0,
+    }
+}
+
+#[test]
+fn filter_takes_hidden_stories_out_of_the_scroll_range() -> Result<()> {
+    let app = open_book(Size::new(1280.0, 900.0))?;
+    let window = app.main_window()?;
+    let whole = gallery_scroll_range(&window.snapshot()?.accessibility.nodes);
+    assert!(
+        whole > 15_000.0,
+        "the whole book is many screens long, measured or estimated: {whole}"
+    );
+
+    let search = window
+        .get_by_role(SemanticsRole::TextInput)
+        .with_name(WIDGET_BOOK_SEARCH_NAME);
+    // The matches are near the top of the book. Most of the stories the
+    // filter hides are far below them and have never been measured.
+    search.fill("button")?;
+    window.run_until_idle()?;
+    let filtered = gallery_scroll_range(&window.snapshot()?.accessibility.nodes);
+    assert!(
+        filtered < 5_000.0,
+        "stories the filter hides take no room, on screen or far from it: {filtered}"
+    );
+
+    for _ in "button".chars() {
+        search.press("Backspace")?;
+    }
+    window.run_until_idle()?;
+    // Stories the shorter filters brought on screen are measured by now, so
+    // the range is the whole book again without being the same number.
+    let restored = gallery_scroll_range(&window.snapshot()?.accessibility.nodes);
+    assert!(
+        restored > 15_000.0,
+        "clearing the filter restores the book: {restored} against {whole}"
     );
     Ok(())
 }
