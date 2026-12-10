@@ -1,5 +1,6 @@
-//! A color, a brush and a document made from the theme a widget resolves:
-//! `SectionLabel`, `ColorSwatch`, `BrushPreview` and `RichText`.
+//! What `SectionLabel`, `ColorSwatch`, `BrushPreview` and `RichText` take from
+//! the theme they resolve: the values a `_with_theme` setter makes, and the
+//! ones they fall back on.
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,7 +18,7 @@ use sui_text::{TextDocument, TextStyle};
 
 use crate::{
     BrushPreview, BrushPreviewShape, BrushPreviewSpec, ColorSwatch, DefaultTheme, RichText,
-    SectionLabel, SizedBox, Stack, ThemeScope,
+    SectionLabel, SelectionScope, SizedBox, Stack, ThemeScope,
     theme_scope_testing::{assert_follows_theme_scope, other_theme},
 };
 
@@ -110,11 +111,13 @@ fn name(output: &RenderOutput, role: SemanticsRole) -> String {
         .expect("the widget is named")
 }
 
-/// A theme whose text colors no other theme has.
+/// A theme whose text, accent and selection colors no other theme has.
 fn third_theme() -> DefaultTheme {
     let mut theme = DefaultTheme::light();
     theme.palette.text = Color::rgba(0.3, 0.1, 0.5, 1.0);
     theme.palette.text_muted = Color::rgba(0.9, 0.1, 0.6, 1.0);
+    theme.palette.accent = Color::rgba(0.1, 0.7, 0.6, 1.0);
+    theme.palette.selection = Color::rgba(0.9, 0.8, 0.2, 1.0);
     theme
 }
 
@@ -669,4 +672,209 @@ fn rich_text_is_measured_again_for_the_theme_only_when_the_theme_makes_its_docum
     theme.set(DefaultTheme::dark());
     runtime.render(window_id).unwrap();
     assert_eq!(calls.get(), before);
+}
+
+#[test]
+fn plain_rich_text_takes_the_body_style_of_the_theme_it_resolves() {
+    let default = DefaultTheme::default();
+    let light = DefaultTheme::light();
+    let dark = DefaultTheme::dark();
+    let large = other_theme();
+    assert_ne!(light.body_text_style(), dark.body_text_style());
+
+    let text = || RichText::plain("Several words of text");
+    let style = |output: RenderOutput| text_style(&output);
+
+    assert_eq!(style(render(text())), default.body_text_style());
+    assert_eq!(
+        style(render(ThemeScope::fixed(large, text()))),
+        large.body_text_style()
+    );
+    assert_eq!(
+        style(render(ThemeScope::fixed(dark, text().theme(light)))),
+        light.body_text_style()
+    );
+
+    let theme = Signal::new(light);
+    let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), text()));
+    assert_eq!(
+        style(runtime.render(window_id).unwrap()),
+        light.body_text_style()
+    );
+    theme.set(large);
+    assert_eq!(
+        style(runtime.render(window_id).unwrap()),
+        large.body_text_style()
+    );
+    assert_follows_theme_scope(text, RichText::theme);
+
+    // The document the widget holds is the text in the default theme's
+    // style, and a document set on it replaces the one the theme makes.
+    assert_eq!(
+        text().document(),
+        &TextDocument::from_plain_text("Several words of text", default.body_text_style())
+    );
+    let mut replaced = text();
+    replaced.set_document(TextDocument::from_plain_text(
+        "Set later",
+        light.body_text_style(),
+    ));
+    assert_eq!(
+        style(render(ThemeScope::fixed(dark, replaced))),
+        light.body_text_style()
+    );
+}
+
+/// Selects the start of the first line of the text at the top of the window
+/// by dragging over it.
+fn select_text(runtime: &mut Runtime, window_id: WindowId) {
+    runtime.render(window_id).unwrap();
+    for (kind, x, down) in [
+        (PointerEventKind::Down, 2.0, true),
+        (PointerEventKind::Move, 90.0, true),
+        (PointerEventKind::Up, 90.0, false),
+    ] {
+        runtime
+            .handle_event(window_id, primary_pointer(kind, Point::new(x, 8.0), down))
+            .unwrap();
+    }
+}
+
+#[test]
+fn rich_text_selection_is_drawn_in_the_selection_color_of_the_theme_it_resolves() {
+    let default = DefaultTheme::default();
+    let light = DefaultTheme::light();
+    let dark = DefaultTheme::dark();
+    let third = third_theme();
+    assert_ne!(light.palette.selection, dark.palette.selection);
+
+    // The text keeps one style in every theme, so that only its selection
+    // shows the theme.
+    let text = || {
+        RichText::from_plain_text("Several words of text", light.body_text_style())
+            .selectable(SelectionScope::new())
+    };
+    let selected = |root: Box<dyn FnOnce() -> (Runtime, WindowId)>| {
+        let (mut runtime, window_id) = root();
+        select_text(&mut runtime, window_id);
+        fills(&runtime.render(window_id).unwrap())
+    };
+
+    // Nothing is selected, so nothing is filled.
+    assert_eq!(fills(&render(text())), []);
+
+    // No theme anywhere, the window's, the scope's, the widget's own, and
+    // its own reader, each winning over the one before.
+    assert_eq!(
+        selected(Box::new(move || open(text()))),
+        [default.palette.selection]
+    );
+    assert_eq!(
+        selected(Box::new(move || open_in(
+            WindowBuilder::new().provide(dark).root(text())
+        ))),
+        [dark.palette.selection]
+    );
+    assert_eq!(
+        selected(Box::new(move || open_in(
+            WindowBuilder::new()
+                .provide(dark)
+                .root(ThemeScope::fixed(third, text()))
+        ))),
+        [third.palette.selection]
+    );
+    assert_eq!(
+        selected(Box::new(move || open(ThemeScope::fixed(
+            dark,
+            text().theme(light)
+        )))),
+        [light.palette.selection]
+    );
+    assert_eq!(
+        selected(Box::new(move || open(ThemeScope::fixed(
+            dark,
+            text().theme(light).theme_when(move || third)
+        )))),
+        [third.palette.selection]
+    );
+
+    // A color set on the widget wins over the theme's.
+    assert_eq!(
+        selected(Box::new(move || open(ThemeScope::fixed(
+            dark,
+            text().selection_color(RED)
+        )))),
+        [RED]
+    );
+
+    // The selection follows the scope as the scope's theme changes, with
+    // nothing else of the widget depending on the theme.
+    let theme = Signal::new(light);
+    let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), text()));
+    select_text(&mut runtime, window_id);
+    assert_eq!(
+        fills(&runtime.render(window_id).unwrap()),
+        [light.palette.selection]
+    );
+    theme.set(dark);
+    assert_eq!(
+        fills(&runtime.render(window_id).unwrap()),
+        [dark.palette.selection]
+    );
+}
+
+#[test]
+fn brush_preview_with_no_spec_draws_in_the_accent_of_the_theme_it_resolves() {
+    let default = DefaultTheme::default();
+    let light = DefaultTheme::light();
+    let third = third_theme();
+    assert_ne!(third.palette.accent, default.palette.accent);
+    assert_ne!(third.palette.accent, light.palette.accent);
+
+    let preview = || BrushPreview::new("Brush");
+    let draws =
+        |output: &RenderOutput, theme: &DefaultTheme| fills(output).contains(&theme.palette.accent);
+
+    assert!(draws(&render(preview()), &default));
+    let output = render(ThemeScope::fixed(third, preview()));
+    assert!(draws(&output, &third));
+    assert!(!draws(&output, &default));
+    let output = render(ThemeScope::fixed(third, preview().theme(light)));
+    assert!(draws(&output, &light));
+    assert!(!draws(&output, &third));
+
+    let theme = Signal::new(light);
+    let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), preview()));
+    assert!(draws(&runtime.render(window_id).unwrap(), &light));
+    theme.set(third);
+    let output = runtime.render(window_id).unwrap();
+    assert!(draws(&output, &third));
+    assert!(!draws(&output, &light));
+    assert_follows_theme_scope(preview, BrushPreview::theme);
+
+    // The brush is the same in every theme but for its color, and a spec
+    // set on the preview replaces it.
+    assert_eq!(
+        value(&render(preview()), SemanticsRole::Image),
+        value(
+            &render(preview().spec(BrushPreviewSpec::new(
+                RED,
+                18.0,
+                1.0,
+                BrushPreviewShape::Round
+            ))),
+            SemanticsRole::Image
+        )
+    );
+    let output = render(ThemeScope::fixed(
+        third,
+        preview().spec(BrushPreviewSpec::new(
+            RED,
+            18.0,
+            1.0,
+            BrushPreviewShape::Round,
+        )),
+    ));
+    assert!(fills(&output).contains(&RED));
+    assert!(!draws(&output, &third));
 }

@@ -184,7 +184,12 @@ Baseline alignment adds to the layout types:
   `on_press`. The `_when` setters still read their closure each time the
   widget paints.
 - `Background` and `RichText` have `theme` and `theme_when` setters, for the
-  theme a brush or a document is made from.
+  theme a brush, a document, or the color of a selection comes from.
+- `RichText::plain` takes the body style of the theme the widget resolves,
+  where it took the default theme's. A `RichText` draws its selection in the
+  theme's selection color, as a `Label` does, where it drew a fixed blue, and
+  `RichText::selection_color` still sets another. A `BrushPreview` with no
+  spec draws its brush in the accent of its theme.
 - `Window::provide` and `Window::provide_from` give a value, such as a
   theme, to every widget of a window built with the facade, as the
   `WindowBuilder` methods do.

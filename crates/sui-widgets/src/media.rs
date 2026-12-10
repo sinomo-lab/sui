@@ -1520,18 +1520,17 @@ pub struct BrushPreview {
 }
 
 impl BrushPreview {
+    /// A preview of a round brush in the accent color of the preview's
+    /// theme, until [`Self::spec`], [`Self::spec_when`] or
+    /// [`Self::spec_with_theme`] sets another.
     pub fn new(name: impl Into<String>) -> Self {
-        let default_theme = DefaultTheme::default();
         Self {
             theme: WidgetTheme::default(),
             name: name.into(),
             kind: "brush".to_string(),
-            spec: ThemedValue::Fixed(BrushPreviewSpec::new(
-                default_theme.palette.accent,
-                18.0,
-                1.0,
-                BrushPreviewShape::Round,
-            )),
+            spec: ThemedValue::with_theme(|theme| {
+                BrushPreviewSpec::new(theme.palette.accent, 18.0, 1.0, BrushPreviewShape::Round)
+            }),
             size: None,
         }
     }

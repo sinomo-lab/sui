@@ -163,7 +163,7 @@ fn nth_char_boundary(text: &str, index: usize) -> usize {
 
 pub struct RichText {
     /// The theme a document set with [`RichText::document_with_theme`] is
-    /// made from.
+    /// made from, and whose selection color the selection is drawn in.
     theme: WidgetTheme,
     document: TextDocument,
     /// What supplies the document in place of `document`: a reader, or a
@@ -178,7 +178,8 @@ pub struct RichText {
     clipboard_behavior: SelectionClipboardBehavior,
     source_map: Option<RichTextSourceMap>,
     selection: TextSelection,
-    selection_color: Color,
+    /// A selection color set on the widget, which wins over the theme's.
+    selection_color: Option<Color>,
     dragging_selection: bool,
 }
 
@@ -197,13 +198,17 @@ impl RichText {
             clipboard_behavior: SelectionClipboardBehavior::AppManaged,
             source_map: None,
             selection: TextSelection::new(TextCursor::default(), TextCursor::default()),
-            selection_color: Color::rgba(0.18, 0.62, 0.86, 0.32),
+            selection_color: None,
             dragging_selection: false,
         }
     }
 
+    /// Plain text in the body style of the widget's theme: the theme set on
+    /// it, or else the one it inherits from a [`ThemeScope`] or its window.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
     pub fn plain(text: impl Into<String>) -> Self {
-        Self::from_plain_text(text, DefaultTheme::default().body_text_style())
+        Self::from_plain_text_with_theme(text, DefaultTheme::body_text_style)
     }
 
     pub fn from_plain_text(text: impl Into<String>, style: TextStyle) -> Self {
@@ -215,7 +220,7 @@ impl RichText {
     /// or its window.
     ///
     /// ```ignore
-    /// RichText::from_plain_text_with_theme("Wraps across lines.", DefaultTheme::body_text_style)
+    /// RichText::from_plain_text_with_theme("No results", DefaultTheme::placeholder_text_style)
     ///
     /// RichText::from_plain_text_with_theme("Updated a minute ago", |theme| {
     ///     theme.mono_text_style(theme.palette.text_muted)
@@ -293,14 +298,16 @@ impl RichText {
         self
     }
 
-    /// Make a document set with [`Self::document_with_theme`] from `theme`,
-    /// in place of the theme the widget inherits.
+    /// Make a document set with [`Self::document_with_theme`] from `theme`
+    /// and draw the selection in its selection color, in place of the theme
+    /// the widget inherits.
     pub fn theme(mut self, theme: DefaultTheme) -> Self {
         self.theme.set(theme);
         self
     }
 
-    /// [`Self::theme`], reading the theme each time the widget is measured.
+    /// [`Self::theme`], reading the theme each time the widget is measured
+    /// or paints a selection.
     pub fn theme_when<F>(mut self, theme: F) -> Self
     where
         F: Fn() -> DefaultTheme + 'static,
@@ -354,8 +361,10 @@ impl RichText {
         self
     }
 
+    /// Draw the selection in `color`, in place of the selection color of
+    /// the widget's theme.
     pub fn selection_color(mut self, color: Color) -> Self {
-        self.selection_color = color;
+        self.selection_color = Some(color);
         self
     }
 
@@ -642,6 +651,12 @@ impl Widget for RichText {
         let text_len = layout.text().len();
         let selection = self.selection_range(text_len);
         if !selection.is_empty() {
+            let color = self.selection_color.unwrap_or_else(|| {
+                // The theme supplies the color, so the selection is painted
+                // again when the theme changes.
+                self.theme.follow(ctx);
+                self.theme.get().palette.selection
+            });
             for rect in layout.selection_rects(selection) {
                 ctx.fill_rect(
                     Rect::new(
@@ -650,7 +665,7 @@ impl Widget for RichText {
                         rect.width(),
                         rect.height(),
                     ),
-                    self.selection_color,
+                    color,
                 );
             }
         }
