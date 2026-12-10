@@ -322,6 +322,17 @@ Baseline alignment adds to the layout types:
   or the name of a theme color, and what the style leaves out is made from the
   view's theme, so the document follows a theme that changes.
 
+### Browser
+
+- A web app started with `App::run()` or `App::run_with_handle()` reports a
+  renderer that cannot start, or an error the app stops with, to the page. The
+  error is a rejected promise with no handler, which the browser logs and
+  reports in an `unhandledrejection` event. It was written to the console only,
+  so a page could not tell that the app had not started.
+- The web demo's loading screen shows such a failure in place of "Starting…".
+  For a browser with no WebGPU adapter it says that the demo draws with WebGPU,
+  ahead of the renderer's message.
+
 ### Testing
 
 - Code that hands a `UiHandle` to a worker thread can be tested without a

@@ -9,7 +9,8 @@
     "text:compare": "node tools/text-rendering-compare/compare.mjs",
     "text:compare:matrix": "node tools/text-rendering-compare/matrix.mjs",
     "text:compare:test": "node --test tools/text-rendering-compare/ink-stats.test.mjs",
-    "web:smoke:editorial": "node tools/web-smoke/editorial.mjs"
+    "web:smoke:editorial": "node tools/web-smoke/editorial.mjs",
+    "web:smoke:startup-failure": "node tools/web-smoke/startup-failure.mjs"
   },
   "devDependencies": {
     "pixelmatch": "8.0.0",

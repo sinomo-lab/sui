@@ -1740,6 +1740,21 @@
           setTimeout(() => screen.remove(), 400);
         };
 
+        // What a failure to get a graphics adapter means for the person
+        // looking at the page, ahead of the renderer's own message.
+        const explain = (message) => {
+          if (!/wgpu adapter|webgpu/i.test(message)) {
+            return "";
+          }
+          if (!window.isSecureContext) {
+            return "The demo draws with WebGPU, which browsers offer only on HTTPS pages and on localhost.";
+          }
+          if (!navigator.gpu) {
+            return "The demo draws with WebGPU, which this browser does not support.";
+          }
+          return "The demo draws with WebGPU, and this browser offered no graphics adapter for it. Hardware acceleration may be turned off.";
+        };
+
         const fail = (reason) => {
           if (finished) {
             return;
@@ -1750,7 +1765,8 @@
           screen.classList.add("sui-loading-failed");
           status.setAttribute("role", "alert");
           status.textContent =
-            "The demo could not start." + (message ? `\n${message}` : "");
+            ["The demo could not start.", explain(message)].filter(Boolean).join("\n") +
+            (message ? `\n\n${message}` : "");
         };
 
         window.addEventListener("sui-load-progress", (event) =>

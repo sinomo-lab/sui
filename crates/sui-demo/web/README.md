@@ -57,7 +57,9 @@ counts the decoded bytes of those three downloads and reports them through a
 known up front; without one it uses each unencoded `Content-Length`, and falls
 back to an indeterminate bar when the server compresses responses. The screen
 fades out two animation frames after the first canvas configuration, and shows
-the error instead if startup throws.
+the error instead if startup fails. A renderer that cannot start reaches the
+page as an uncaught error. For a browser with no WebGPU adapter, the screen
+says that the demo draws with WebGPU ahead of the renderer's message.
 
 Benchmark mode
 
@@ -107,3 +109,13 @@ Install the Playwright Chromium browser with `npx playwright install chromium`,
 or set `SUI_BROWSER_EXECUTABLE` to an installed Chromium executable. The check
 also accepts a deployed demo URL. It fails on browser panics or stopped motion;
 a Wasm compile check alone cannot detect unsupported runtime clock calls.
+
+Startup failure check
+
+With a web demo running, load it in a Chromium that has no graphics adapter
+and check that the loading screen reports the failure:
+
+  npm run web:smoke:startup-failure -- http://127.0.0.1:8080/
+
+The check starts the browser without a GPU process, so `requestAdapter()`
+resolves to null. It fails if the screen stays on its progress bar.

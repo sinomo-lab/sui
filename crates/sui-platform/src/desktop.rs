@@ -435,9 +435,7 @@ impl DesktopPlatform {
                 reactive_wake_pending,
                 |result| {
                     if let Err(error) = result {
-                        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(
-                            &error.to_string(),
-                        ));
+                        report_unhandled_web_error(&error);
                     }
                 },
             );
@@ -3634,6 +3632,15 @@ fn install_web_png_icon(
     image.set_onload(Some(onload.as_ref().unchecked_ref()));
     image.set_src(&svg_url);
     onload.forget();
+}
+
+/// Hand the browser an error that ended an app nobody is waiting on, as a
+/// rejected promise with no handler. The browser logs it as an uncaught
+/// error and reports it to the page in an `unhandledrejection` event, so
+/// the page can show that the app failed to start.
+#[cfg(target_arch = "wasm32")]
+fn report_unhandled_web_error(error: &Error) {
+    let _ = js_sys::Promise::reject(&js_sys::Error::new(&error.to_string()));
 }
 
 fn map_event_loop_error(error: EventLoopError) -> Error {

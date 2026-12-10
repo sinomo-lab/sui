@@ -106,6 +106,21 @@ activation rules still apply to clipboard, focus, input methods, and other
 host services. Verify the browsers and deployment headers supported by the
 product rather than treating desktop behavior as proof of browser behavior.
 
+`App::run()` returns once the app is scheduled, before the renderer has a
+graphics adapter. A renderer that cannot start, for example in a browser with
+no WebGPU adapter, and an error the app later stops with both reach the page
+as a rejected promise with no handler. The browser logs it and fires
+`unhandledrejection` on `window`, where the page can show the message:
+
+```js
+window.addEventListener("unhandledrejection", (event) => {
+  document.getElementById("status").textContent = event.reason.message;
+});
+```
+
+An app that handles the error itself starts with
+`App::start_web_with_handle(...)`, whose `on_exit` callback receives it.
+
 Web builds support asynchronous open/save file handles through the same dialog
 service, subject to browser user-activation and security policy. Files expose
 byte-oriented `read`/`write` operations rather than host filesystem paths.
