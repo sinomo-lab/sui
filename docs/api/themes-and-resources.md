@@ -288,6 +288,11 @@ function of the theme for them:
 | `Icon::color_with_theme` | The icon's color. |
 | `Background::from_theme`, `Background::brush_with_theme` | The fill. |
 | `Image::background_with_theme` | The color behind the image. |
+| `SectionLabel::color_with_theme` | The color of the label's text. |
+| `RichText::from_plain_text_with_theme` | The style of its text. |
+| `RichText::document_with_theme` | Its document. |
+| `ColorSwatch::from_theme`, `ColorSwatch::color_with_theme` | The color the swatch shows. |
+| `BrushPreview::spec_with_theme` | The brush it previews. |
 
 ```rust
 use sui::prelude::*;
@@ -313,16 +318,22 @@ fn sync_status() -> impl Widget {
 
 The function receives the theme the widget resolves, in the order above. The
 panel follows the scope it is put under, and a theme set on one of its
-widgets still wins for that widget. `Background` has `theme` and `theme_when`
-setters for this. A method of `DefaultTheme` can be passed by name:
+widgets still wins for that widget. `Background` and `RichText` have `theme`
+and `theme_when` setters for this. A method of `DefaultTheme` can be passed by
+name:
 `Label::new("Save").text_style_with_theme(DefaultTheme::button_text_style)`.
 
 The value depends on the theme alone. `Label` and `Background` keep what they
-painted until their theme changes, so a function that also reads other state
-shows a stale value until something else invalidates the widget. For a value
-that follows other state, use the `_when` setter of the same name, such as
-`text_style_when`, `color_when`, or `brush_when`. Its closure is read each
-time the widget paints, and gets no theme.
+painted until their theme changes, and `RichText` keeps the text it laid out,
+so a function that also reads other state shows a stale value until something
+else invalidates the widget. For a value that follows other state, use the
+`_when` setter of the same name, such as `text_style_when`, `color_when`,
+`brush_when`, or `spec_when`. Its closure is read each time the widget paints,
+and gets no theme.
+
+A swatch and a brush preview report the color and the brush they show to
+assistive technology, and a swatch hands its color to `on_press`. Each is the
+value made from the theme.
 
 Of `color`, `color_when`, and `color_with_theme` on one widget, the one set
 last wins, and likewise for the other setters.

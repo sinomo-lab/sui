@@ -34,6 +34,8 @@ pub mod text_command;
 pub mod text_surface;
 pub mod theme;
 #[cfg(test)]
+mod theme_made_tests;
+#[cfg(test)]
 mod theme_scope_testing;
 pub mod workspace;
 

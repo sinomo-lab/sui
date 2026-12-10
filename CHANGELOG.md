@@ -170,15 +170,21 @@ Baseline alignment adds to the layout types:
 - A style, a fill, or a color can be made from the theme a widget resolves.
   `Label::text_style_with_theme`, `Label::color_with_theme`,
   `Label::text_with_theme`, `Icon::color_with_theme`,
-  `Background::brush_with_theme`, and `Image::background_with_theme` take a
-  function of the theme, and `Background::from_theme` builds a background
-  from one. The function receives the theme set on the widget, or else the
-  one the widget inherits, so a caption, a panel fill, or a muted icon
-  follows a `ThemeScope` with no theme reader of its own. A label or a
-  background keeps what it painted until its theme changes. The `_when`
-  setters still read their closure each time the widget paints.
-- `Background` has `theme` and `theme_when` setters, for the theme its brush
-  is made from.
+  `Background::brush_with_theme`, `Image::background_with_theme`,
+  `SectionLabel::color_with_theme`, `ColorSwatch::color_with_theme`,
+  `BrushPreview::spec_with_theme`, and `RichText::document_with_theme` take
+  a function of the theme. `Background::from_theme`,
+  `ColorSwatch::from_theme`, and `RichText::from_plain_text_with_theme`
+  build a widget from one. The function receives the theme set on the
+  widget, or else the one the widget inherits, so a caption, a panel fill,
+  or a muted icon follows a `ThemeScope` with no theme reader of its own. A
+  label or a background keeps what it painted until its theme changes, and
+  rich text is laid out again when it does. A swatch and a brush preview
+  report the value made from the theme, and a swatch hands it to
+  `on_press`. The `_when` setters still read their closure each time the
+  widget paints.
+- `Background` and `RichText` have `theme` and `theme_when` setters, for the
+  theme a brush or a document is made from.
 - `Window::provide` and `Window::provide_from` give a value, such as a
   theme, to every widget of a window built with the facade, as the
   `WindowBuilder` methods do.

@@ -11,7 +11,9 @@ use sui_text::{
     TextSelection, TextSpan, TextStyle,
 };
 
-use crate::{DefaultTheme, SelectionClipboardBehavior, SelectionScope, TextCommand};
+use crate::{
+    DefaultTheme, SelectionClipboardBehavior, SelectionScope, TextCommand, ThemedValue, WidgetTheme,
+};
 
 /// Maps byte ranges in rendered rich text back to the original source.
 ///
@@ -160,8 +162,13 @@ fn nth_char_boundary(text: &str, index: usize) -> usize {
 }
 
 pub struct RichText {
+    /// The theme a document set with [`RichText::document_with_theme`] is
+    /// made from.
+    theme: WidgetTheme,
     document: TextDocument,
-    document_reader: Option<Box<dyn Fn() -> TextDocument>>,
+    /// What supplies the document in place of `document`: a reader, or a
+    /// function of the theme.
+    document_source: Option<ThemedValue<TextDocument>>,
     semantic_name: Option<String>,
     padding: Insets,
     min_width: f32,
@@ -178,8 +185,9 @@ pub struct RichText {
 impl RichText {
     pub fn new(document: TextDocument) -> Self {
         Self {
+            theme: WidgetTheme::default(),
             document,
-            document_reader: None,
+            document_source: None,
             semantic_name: None,
             padding: Insets::ZERO,
             min_width: 0.0,
@@ -202,6 +210,33 @@ impl RichText {
         Self::new(TextDocument::from_plain_text(text, style))
     }
 
+    /// Plain text in the style `style` makes from the widget's theme: the
+    /// theme set on it, or else the one it inherits from a [`ThemeScope`]
+    /// or its window.
+    ///
+    /// ```ignore
+    /// RichText::from_plain_text_with_theme("Wraps across lines.", DefaultTheme::body_text_style)
+    ///
+    /// RichText::from_plain_text_with_theme("Updated a minute ago", |theme| {
+    ///     theme.mono_text_style(theme.palette.text_muted)
+    /// })
+    /// ```
+    ///
+    /// `style` is a function of the theme, as the function given to
+    /// [`Self::document_with_theme`] is. [`Self::document`] returns the text
+    /// in the style the default theme makes.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn from_plain_text_with_theme<F>(text: impl Into<String>, style: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> TextStyle + 'static,
+    {
+        let text = text.into();
+        Self::from_plain_text(text.clone(), style(&DefaultTheme::default())).document_with_theme(
+            move |theme| TextDocument::from_plain_text(text.clone(), style(theme)),
+        )
+    }
+
     pub fn from_spans(spans: Vec<TextSpan>) -> Self {
         Self::new(TextDocument {
             paragraphs: vec![TextParagraph::from_spans(spans)],
@@ -214,7 +249,7 @@ impl RichText {
 
     pub fn set_document(&mut self, document: TextDocument) {
         self.document = document;
-        self.document_reader = None;
+        self.document_source = None;
         self.layout = None;
         self.source_map = None;
         self.selection = TextSelection::new(TextCursor::default(), TextCursor::default());
@@ -225,7 +260,52 @@ impl RichText {
     where
         F: Fn() -> TextDocument + 'static,
     {
-        self.document_reader = Some(Box::new(reader));
+        self.document_source = Some(ThemedValue::reader(reader));
+        self
+    }
+
+    /// Show the document `document` makes from the widget's theme: the theme
+    /// set on it, or else the one it inherits from a [`ThemeScope`] or its
+    /// window.
+    ///
+    /// ```ignore
+    /// RichText::default().document_with_theme(|theme| TextDocument {
+    ///     paragraphs: vec![TextParagraph::from_spans(vec![
+    ///         TextSpan::new("Build ", theme.body_text_style()),
+    ///         TextSpan::new("passed", theme.text_style(theme.palette.accent)),
+    ///     ])],
+    /// })
+    /// ```
+    ///
+    /// `document` is a function of the theme. The widget calls it when it
+    /// is measured, and is measured again when the theme changes. For a
+    /// document that follows other state, use [`Self::document_when`]. Of
+    /// the two, the one set last wins, and [`Self::set_document`] replaces
+    /// both. [`Self::document`] keeps returning the document the widget was
+    /// built with.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn document_with_theme<F>(mut self, document: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> TextDocument + 'static,
+    {
+        self.document_source = Some(ThemedValue::with_theme(document));
+        self
+    }
+
+    /// Make a document set with [`Self::document_with_theme`] from `theme`,
+    /// in place of the theme the widget inherits.
+    pub fn theme(mut self, theme: DefaultTheme) -> Self {
+        self.theme.set(theme);
+        self
+    }
+
+    /// [`Self::theme`], reading the theme each time the widget is measured.
+    pub fn theme_when<F>(mut self, theme: F) -> Self
+    where
+        F: Fn() -> DefaultTheme + 'static,
+    {
+        self.theme.set_reader(theme);
         self
     }
 
@@ -280,10 +360,18 @@ impl RichText {
     }
 
     fn current_document(&self) -> TextDocument {
-        self.document_reader
+        self.document_source
             .as_ref()
-            .map(|reader| reader())
+            .map(|source| source.get(&self.theme))
             .unwrap_or_else(|| self.document.clone())
+    }
+
+    /// Whether the document is made from the theme. Only then is the widget
+    /// measured again when the theme changes.
+    fn document_uses_theme(&self) -> bool {
+        self.document_source
+            .as_ref()
+            .is_some_and(ThemedValue::uses_theme)
     }
 
     fn content_constraints(&self, constraints: Constraints) -> Constraints {
@@ -514,6 +602,9 @@ impl Widget for RichText {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if self.document_uses_theme() {
+            self.theme.follow(ctx);
+        }
         let document = self.current_document();
         let content_constraints = self.content_constraints(constraints);
         let request = self.layout_request(document, content_constraints);

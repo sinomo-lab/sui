@@ -504,8 +504,7 @@ impl Widget for SignalMeter {
 pub struct ColorSwatch {
     theme: WidgetTheme,
     name: String,
-    color: Color,
-    color_reader: Option<Box<dyn Fn() -> Color>>,
+    color: ThemedValue<Color>,
     size: Option<Size>,
     hovered: bool,
     pressed: bool,
@@ -519,11 +518,27 @@ pub struct ColorSwatch {
 
 impl ColorSwatch {
     pub fn new(name: impl Into<String>, color: Color) -> Self {
+        Self::with_color(name, ThemedValue::Fixed(color))
+    }
+
+    /// A swatch of the color `color` makes from its theme, as
+    /// [`Self::color_with_theme`] sets it.
+    ///
+    /// ```ignore
+    /// ColorSwatch::from_theme("Primary", |theme| theme.colors.primary)
+    /// ```
+    pub fn from_theme<F>(name: impl Into<String>, color: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        Self::with_color(name, ThemedValue::with_theme(color))
+    }
+
+    fn with_color(name: impl Into<String>, color: ThemedValue<Color>) -> Self {
         Self {
             theme: WidgetTheme::default(),
             name: name.into(),
             color,
-            color_reader: None,
             size: None,
             hovered: false,
             pressed: false,
@@ -558,7 +573,30 @@ impl ColorSwatch {
     where
         F: Fn() -> Color + 'static,
     {
-        self.color_reader = Some(Box::new(color));
+        self.color = ThemedValue::reader(color);
+        self
+    }
+
+    /// Show the color `color` makes from the swatch's theme: the theme set
+    /// on the swatch, or else the one it inherits from a [`ThemeScope`] or
+    /// its window.
+    ///
+    /// ```ignore
+    /// ColorSwatch::new("Primary", Color::BLACK).color_with_theme(|theme| theme.colors.primary)
+    /// ```
+    ///
+    /// `color` is a function of the theme, which the swatch calls when it
+    /// paints. The color it makes is also the value the swatch reports and
+    /// the one it hands to [`Self::on_press`]. For a color that follows
+    /// other state, use [`Self::color_when`]. Of the two, the one set last
+    /// wins.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn color_with_theme<F>(mut self, color: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        self.color = ThemedValue::with_theme(color);
         self
     }
 
@@ -588,10 +626,7 @@ impl ColorSwatch {
     }
 
     fn current_color(&self) -> Color {
-        self.color_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.color)
+        self.color.get(&self.theme)
     }
 
     fn resolved_theme(&self) -> DefaultTheme {
@@ -1480,8 +1515,7 @@ pub struct BrushPreview {
     theme: WidgetTheme,
     name: String,
     kind: String,
-    spec: BrushPreviewSpec,
-    spec_reader: Option<Box<dyn Fn() -> BrushPreviewSpec>>,
+    spec: ThemedValue<BrushPreviewSpec>,
     size: Option<Size>,
 }
 
@@ -1492,13 +1526,12 @@ impl BrushPreview {
             theme: WidgetTheme::default(),
             name: name.into(),
             kind: "brush".to_string(),
-            spec: BrushPreviewSpec::new(
+            spec: ThemedValue::Fixed(BrushPreviewSpec::new(
                 default_theme.palette.accent,
                 18.0,
                 1.0,
                 BrushPreviewShape::Round,
-            ),
-            spec_reader: None,
+            )),
             size: None,
         }
     }
@@ -1517,8 +1550,7 @@ impl BrushPreview {
     }
 
     pub fn spec(mut self, spec: BrushPreviewSpec) -> Self {
-        self.spec = spec;
-        self.spec_reader = None;
+        self.spec = ThemedValue::Fixed(spec);
         self
     }
 
@@ -1526,7 +1558,31 @@ impl BrushPreview {
     where
         F: Fn() -> BrushPreviewSpec + 'static,
     {
-        self.spec_reader = Some(Box::new(reader));
+        self.spec = ThemedValue::reader(reader);
+        self
+    }
+
+    /// Preview the brush `spec` makes from the preview's theme: the theme
+    /// set on the preview, or else the one it inherits from a
+    /// [`ThemeScope`] or its window.
+    ///
+    /// ```ignore
+    /// BrushPreview::new("Ink").spec_with_theme(|theme| {
+    ///     BrushPreviewSpec::new(theme.palette.accent, 18.0, 1.0, BrushPreviewShape::Round)
+    /// })
+    /// ```
+    ///
+    /// `spec` is a function of the theme, which the preview calls when it
+    /// paints. The brush it makes is also the value the preview reports.
+    /// For a brush that follows other state, use [`Self::spec_when`]. Of
+    /// [`Self::spec`], [`Self::spec_when`] and this, the one set last wins.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn spec_with_theme<F>(mut self, spec: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> BrushPreviewSpec + 'static,
+    {
+        self.spec = ThemedValue::with_theme(spec);
         self
     }
 
@@ -1541,11 +1597,7 @@ impl BrushPreview {
     }
 
     fn current_spec(&self) -> BrushPreviewSpec {
-        let spec = self
-            .spec_reader
-            .as_ref()
-            .map(|reader| reader())
-            .unwrap_or(self.spec);
+        let spec = self.spec.get(&self.theme);
         BrushPreviewSpec {
             size: if spec.size.is_finite() {
                 spec.size.max(1.0)

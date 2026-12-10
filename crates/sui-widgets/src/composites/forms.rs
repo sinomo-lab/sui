@@ -3,6 +3,7 @@ use crate::DecorativeHue;
 use crate::DefaultTheme;
 use crate::IconGlyph;
 use crate::SemanticTone;
+use crate::ThemedValue;
 use crate::WidgetTheme;
 use crate::animation::{AnimationSpec, Progress, StateMotion};
 use crate::composites::indicators::text_token_style;
@@ -1196,7 +1197,8 @@ pub struct SectionLabel {
     pub(super) theme: WidgetTheme,
     pub(super) label: String,
     pub(super) semantic_name: Option<String>,
-    pub(super) color: Option<Color>,
+    /// A color set on the label, which wins over the theme's.
+    pub(super) color: Option<ThemedValue<Color>>,
 }
 
 impl SectionLabel {
@@ -1228,7 +1230,28 @@ impl SectionLabel {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
+        self.color = Some(ThemedValue::Fixed(color));
+        self
+    }
+
+    /// Draw the label in the color `color` makes from the label's theme, in
+    /// place of the theme's faint text color: the theme set on the label,
+    /// or else the one it inherits from a [`ThemeScope`] or its window.
+    ///
+    /// ```ignore
+    /// SectionLabel::new("Recent").color_with_theme(|theme| theme.palette.accent)
+    /// ```
+    ///
+    /// `color` is a function of the theme, which the label calls when it is
+    /// measured or painted. Of this and [`Self::color`], the one set last
+    /// wins.
+    ///
+    /// [`ThemeScope`]: crate::ThemeScope
+    pub fn color_with_theme<F>(mut self, color: F) -> Self
+    where
+        F: Fn(&DefaultTheme) -> Color + 'static,
+    {
+        self.color = Some(ThemedValue::with_theme(color));
         self
     }
 
@@ -1241,7 +1264,8 @@ impl SectionLabel {
     }
 
     pub(super) fn text_style(&self, theme: &DefaultTheme) -> TextStyle {
-        section_label_text_style(theme, self.color)
+        let color = self.color.as_ref().map(|color| color.get(&self.theme));
+        section_label_text_style(theme, color)
     }
 }
 
