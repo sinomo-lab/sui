@@ -162,7 +162,7 @@ fn icons(_ctx: &StoryCtx) -> Vec<Section> {
     vec![strip("", items)]
 }
 
-fn link(ctx: &StoryCtx) -> Vec<Section> {
+fn link(_ctx: &StoryCtx) -> Vec<Section> {
     vec![strip(
         "",
         vec![
@@ -188,20 +188,13 @@ fn link(ctx: &StoryCtx) -> Vec<Section> {
             ),
             (
                 "Rich text",
-                // Rich text takes a fixed style, so it is built from the
-                // theme.
-                boxed(ctx.from_theme(|theme| {
-                    sized(
-                        300.0,
-                        RichText::from_plain_text(
-                            "Rich text wraps across lines and keeps its layout retained between frames.",
-                            TextStyle {
-                                color: theme.palette.text,
-                                ..theme.body_text_style()
-                            },
-                        ),
-                    )
-                })),
+                boxed(sized(
+                    300.0,
+                    RichText::from_plain_text_with_theme(
+                        "Rich text wraps across lines and keeps its layout retained between frames.",
+                        DefaultTheme::body_text_style,
+                    ),
+                )),
             ),
         ],
     )]
@@ -277,10 +270,8 @@ Watch the status until the stage reports **settled**.
 }
 
 fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
-    let swatch =
-        |name: &str, color: Color| ColorSwatch::new(name, color).size(Size::new(56.0, 32.0));
-    // A swatch and a palette show colors of the theme as their content, so
-    // they are built from it.
+    let size = Size::new(56.0, 32.0);
+    let swatch = |name: &str, color: Color| ColorSwatch::new(name, color).size(size);
     vec![
         strip(
             "Swatches",
@@ -288,9 +279,8 @@ fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
                 (
                     "Opaque",
                     boxed(
-                        ctx.from_theme(move |theme| {
-                            swatch(COLOR_SWATCH_NAME, theme.colors.primary)
-                        }),
+                        ColorSwatch::from_theme(COLOR_SWATCH_NAME, |theme| theme.colors.primary)
+                            .size(size),
                     ),
                 ),
                 (
@@ -306,14 +296,18 @@ fn color_swatch(ctx: &StoryCtx) -> Vec<Section> {
                 ),
                 (
                     "Read only",
-                    boxed(ctx.from_theme(move |theme| {
-                        swatch("Locked swatch", theme.colors.secondary).read_only(true)
-                    })),
+                    boxed(
+                        ColorSwatch::from_theme("Locked swatch", |theme| theme.colors.secondary)
+                            .size(size)
+                            .read_only(true),
+                    ),
                 ),
             ],
         ),
         example(
             "Palette",
+            // A palette takes its swatches as a list of fixed colors, so one
+            // that shows colors of the theme is built from it.
             ctx.from_theme(|theme| {
                 ColorPalette::new("Document palette")
                     .columns(9)
@@ -393,16 +387,14 @@ fn color_picker(_ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn brush_preview(ctx: &StoryCtx) -> Vec<Section> {
-    // A brush is drawn in a decorative color of the theme, which its spec
-    // takes as a fixed color, so each preview is built from the theme.
+fn brush_preview(_ctx: &StoryCtx) -> Vec<Section> {
+    // Each brush is drawn in a decorative color of the theme.
     let brush = |name: &'static str, hue: DecorativeHue, size: f32, opacity: f32, shape| {
-        ctx.from_theme(move |theme| {
-            let color = theme.decorative.get(hue).solid;
-            BrushPreview::new(name)
-                .spec(BrushPreviewSpec::new(color, size, opacity, shape))
-                .size(Size::new(240.0, 56.0))
-        })
+        BrushPreview::new(name)
+            .spec_with_theme(move |theme| {
+                BrushPreviewSpec::new(theme.decorative.get(hue).solid, size, opacity, shape)
+            })
+            .size(Size::new(240.0, 56.0))
     };
     vec![strip(
         "",

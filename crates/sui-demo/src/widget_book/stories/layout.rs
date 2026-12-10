@@ -640,7 +640,7 @@ fn surface(_ctx: &StoryCtx) -> Vec<Section> {
     ]
 }
 
-fn separator(ctx: &StoryCtx) -> Vec<Section> {
+fn separator(_ctx: &StoryCtx) -> Vec<Section> {
     vec![
         strip(
             "Separators",
@@ -662,11 +662,9 @@ fn separator(ctx: &StoryCtx) -> Vec<Section> {
                 ("Default", boxed(SectionLabel::new("Inspector"))),
                 (
                     "Accent",
-                    // The label takes a fixed color, so it is built from
-                    // the theme.
-                    boxed(ctx.from_theme(|theme| {
-                        SectionLabel::new("Recent").color(theme.palette.accent)
-                    })),
+                    boxed(
+                        SectionLabel::new("Recent").color_with_theme(|theme| theme.palette.accent),
+                    ),
                 ),
             ],
         ),
