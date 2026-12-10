@@ -61,6 +61,17 @@ the error instead if startup fails. A renderer that cannot start reaches the
 page as an uncaught error. For a browser with no WebGPU adapter, the screen
 says that the demo draws with WebGPU ahead of the renderer's message.
 
+Accessibility mirror
+
+By default the page mirrors the app's semantic nodes into DOM elements for
+assistive technology. While the nodes keep changing, as on every frame of a
+scroll or an animation, the page asks the app for a node list at most every
+100 ms through `window.__suiSnapshotNodeIntervalMs`. It updates the mirror
+once the content has been still for 100 ms, and every 500 ms while it keeps
+moving, so the mirror matches the canvas again shortly after motion stops.
+`?semantic-dom=automation` and `?sui-debug=1` follow every frame, as tests
+that read the nodes need. `?canvas-only=1` turns the mirror off.
+
 Benchmark mode
 
 The web build can launch focused benchmark surfaces by query string:

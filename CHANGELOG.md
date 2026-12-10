@@ -332,6 +332,16 @@ Baseline alignment adds to the layout types:
 - The web demo's loading screen shows such a failure in place of "Starting…".
   For a browser with no WebGPU adapter it says that the demo draws with WebGPU,
   ahead of the renderer's message.
+- A page can ask for the semantic node list less often with
+  `window.__suiSnapshotNodeIntervalMs`. While the nodes keep changing, as on
+  every frame of a scroll or an animation, the app sends a list at most once
+  per interval, and the newest list always follows within that time. A page
+  that sets no interval receives every list that differs, as before.
+- The web demo's accessibility mirror updates once the content has been still
+  for a moment, and at least twice a second while it keeps moving. It was
+  updated on every frame in which a node moved, so a scroll or an animation
+  rewrote the mirror sixty times a second. Automation and debug modes still
+  follow every frame.
 
 ### Testing
 

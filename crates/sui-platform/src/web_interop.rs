@@ -47,7 +47,77 @@ pub(crate) struct WebInteropTarget {
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    static SNAPSHOT_CACHE: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+    static NODE_PUBLICATIONS: RefCell<HashMap<u64, NodePublication>> =
+        RefCell::new(HashMap::new());
+}
+
+/// What the page has of one window's node list, and what waits for it.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Default)]
+struct NodePublication {
+    /// The hash of the node list the page last received.
+    published: Option<u64>,
+    /// When the page received it, in milliseconds.
+    published_at: f64,
+    /// The newest node list, kept back until the page takes one again.
+    held: Option<HeldNodes>,
+}
+
+/// A frame's node list that the page has not received yet. Only the
+/// browser build sends one, and so reads all of it.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct HeldNodes {
+    window_id: WindowId,
+    frame_index: u64,
+    scale_factor: f64,
+    viewport: sui_core::Size,
+    hash: u64,
+    nodes: Vec<SemanticsNode>,
+}
+
+/// What a frame's node list does to the page's copy.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NodeDecision {
+    /// The page has this list.
+    Unchanged,
+    /// The page receives the list with this frame.
+    Publish,
+    /// The page received a list less than its interval ago: this one is
+    /// kept, and goes to the page after `wait_ms` unless a newer one does.
+    Hold { wait_ms: f64 },
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl NodePublication {
+    /// Decides what a node list with `hash` does at `now_ms`, for a page
+    /// that asks for at most one list per `interval_ms`. A page that asks
+    /// for no interval, with zero, receives every list that differs.
+    fn decide(&mut self, hash: u64, now_ms: f64, interval_ms: f64) -> NodeDecision {
+        if self.published == Some(hash) {
+            self.held = None;
+            return NodeDecision::Unchanged;
+        }
+        let since = now_ms - self.published_at;
+        if self.published.is_some() && since >= 0.0 && since < interval_ms {
+            return NodeDecision::Hold {
+                wait_ms: interval_ms - since,
+            };
+        }
+        self.published = Some(hash);
+        self.published_at = now_ms;
+        self.held = None;
+        NodeDecision::Publish
+    }
+
+    /// Takes the list that was kept back, as the list the page now has.
+    fn take_held(&mut self, now_ms: f64) -> Option<HeldNodes> {
+        let held = self.held.take()?;
+        self.published = Some(held.hash);
+        self.published_at = now_ms;
+        Some(held)
+    }
 }
 
 /// Browser clipboard bridge used by the WebAssembly platform runner.
@@ -124,27 +194,105 @@ pub(crate) fn publish_snapshot(
     let Some(window) = web_sys::window() else {
         return;
     };
-    let Ok(publish) = Reflect::get(&window, &JsValue::from_str("__suiPublishSnapshot")) else {
-        return;
-    };
-    let Some(publish) = publish.dyn_ref::<Function>() else {
+    let Some(publish) = snapshot_publisher(&window) else {
         return;
     };
 
     let semantics_hash = semantics_hash(nodes);
-    let nodes_changed = SNAPSHOT_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let previous = cache.insert(window_id.get(), semantics_hash);
-        previous != Some(semantics_hash)
+    let interval_ms = snapshot_node_interval_ms(&window);
+    let (decision, wait_ms) = NODE_PUBLICATIONS.with(|publications| {
+        let mut publications = publications.borrow_mut();
+        let publication = publications.entry(window_id.get()).or_default();
+        let decision = publication.decide(semantics_hash, js_sys::Date::now(), interval_ms);
+        let mut wait = None;
+        if let NodeDecision::Hold { wait_ms } = decision {
+            // One timer takes whatever list is the newest when it fires.
+            if publication.held.is_none() {
+                wait = Some(wait_ms);
+            }
+            publication.held = Some(HeldNodes {
+                window_id,
+                frame_index,
+                scale_factor,
+                viewport,
+                hash: semantics_hash,
+                nodes: nodes.to_vec(),
+            });
+        }
+        (decision, wait)
     });
+    if let Some(wait_ms) = wait_ms {
+        let key = window_id.get();
+        let callback =
+            wasm_bindgen::closure::Closure::once_into_js(move || publish_held_nodes(key));
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.unchecked_ref(),
+            wait_ms.ceil() as i32,
+        );
+    }
     let snapshot = serialize_snapshot(
         window_id,
         frame_index,
         scale_factor,
         viewport,
-        if nodes_changed { Some(nodes) } else { None },
+        (decision == NodeDecision::Publish).then_some(nodes),
         performance,
         semantics_hash,
+    );
+    let _ = publish.call1(&window, &JsValue::from_str(&snapshot));
+}
+
+/// The page's function that receives snapshots, if it has one.
+#[cfg(target_arch = "wasm32")]
+fn snapshot_publisher(window: &web_sys::Window) -> Option<Function> {
+    Reflect::get(window, &JsValue::from_str("__suiPublishSnapshot"))
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()
+}
+
+/// The shortest time the page asks for between two node lists, from its
+/// `__suiSnapshotNodeIntervalMs`. Serializing a node list and reading it
+/// costs the page time on every frame in which the nodes change, which is
+/// every frame of a scroll or an animation. A page that sets an interval
+/// receives the first list at once, and later ones no closer together than
+/// the interval; the newest list always follows within that time. Zero,
+/// where the page sets none, sends every list that differs from the last.
+#[cfg(target_arch = "wasm32")]
+fn snapshot_node_interval_ms(window: &web_sys::Window) -> f64 {
+    Reflect::get(window, &JsValue::from_str("__suiSnapshotNodeIntervalMs"))
+        .ok()
+        .and_then(|value| value.as_f64())
+        .filter(|interval| interval.is_finite() && *interval > 0.0)
+        .unwrap_or(0.0)
+}
+
+/// Sends the page the node list that was kept back for a window.
+#[cfg(target_arch = "wasm32")]
+fn publish_held_nodes(window_key: u64) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(publish) = snapshot_publisher(&window) else {
+        return;
+    };
+    let held = NODE_PUBLICATIONS.with(|publications| {
+        publications
+            .borrow_mut()
+            .get_mut(&window_key)?
+            .take_held(js_sys::Date::now())
+    });
+    let Some(held) = held else {
+        return;
+    };
+    let snapshot = serialize_snapshot(
+        held.window_id,
+        held.frame_index,
+        held.scale_factor,
+        held.viewport,
+        Some(&held.nodes),
+        None,
+        held.hash,
     );
     let _ = publish.call1(&window, &JsValue::from_str(&snapshot));
 }
@@ -796,7 +944,7 @@ fn semantic_action_name(action: &SemanticsAction) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{semantics_hash, serialize_snapshot};
+    use super::{HeldNodes, NodeDecision, NodePublication, semantics_hash, serialize_snapshot};
     use sui_core::{
         EditableTextSemantics, Rect, SemanticsAction, SemanticsNode, SemanticsRole,
         SemanticsTextRange, SemanticsValue, Size, WidgetId, WindowId,
@@ -1065,5 +1213,81 @@ mod tests {
         assert!(json.contains(&format!("\"id\":\"{first_id}\"")));
         assert!(json.contains(&format!("\"id\":\"{second_id}\"")));
         assert!(json.contains("\"parent\":\"9\""));
+    }
+
+    fn held(hash: u64, frame_index: u64) -> HeldNodes {
+        HeldNodes {
+            window_id: WindowId::new(1),
+            frame_index,
+            scale_factor: 1.0,
+            viewport: Size::new(800.0, 600.0),
+            hash,
+            nodes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn page_without_an_interval_receives_every_node_list_that_differs() {
+        let mut publication = NodePublication::default();
+        assert_eq!(publication.decide(1, 1000.0, 0.0), NodeDecision::Publish);
+        assert_eq!(publication.decide(1, 1001.0, 0.0), NodeDecision::Unchanged);
+        assert_eq!(publication.decide(2, 1002.0, 0.0), NodeDecision::Publish);
+        assert_eq!(publication.decide(3, 1002.0, 0.0), NodeDecision::Publish);
+    }
+
+    #[test]
+    fn node_lists_closer_together_than_the_interval_are_held() {
+        let mut publication = NodePublication::default();
+        // The first list goes at once, whatever the interval.
+        assert_eq!(publication.decide(1, 1000.0, 100.0), NodeDecision::Publish);
+        assert_eq!(
+            publication.decide(2, 1016.0, 100.0),
+            NodeDecision::Hold { wait_ms: 84.0 }
+        );
+        publication.held = Some(held(2, 7));
+        assert_eq!(
+            publication.decide(3, 1033.0, 100.0),
+            NodeDecision::Hold { wait_ms: 67.0 }
+        );
+        publication.held = Some(held(3, 8));
+
+        // The timer takes the newest list, which the page then has.
+        let taken = publication.take_held(1100.0).expect("a list was held");
+        assert_eq!((taken.hash, taken.frame_index), (3, 8));
+        assert!(publication.take_held(1100.0).is_none());
+        assert_eq!(
+            publication.decide(3, 1116.0, 100.0),
+            NodeDecision::Unchanged
+        );
+        assert_eq!(
+            publication.decide(4, 1150.0, 100.0),
+            NodeDecision::Hold { wait_ms: 50.0 }
+        );
+
+        // Once the interval has passed, a list goes with its frame.
+        assert_eq!(publication.decide(4, 1200.0, 100.0), NodeDecision::Publish);
+    }
+
+    #[test]
+    fn held_node_list_is_dropped_when_the_nodes_return_to_what_the_page_has() {
+        let mut publication = NodePublication::default();
+        assert_eq!(publication.decide(1, 1000.0, 100.0), NodeDecision::Publish);
+        assert!(matches!(
+            publication.decide(2, 1010.0, 100.0),
+            NodeDecision::Hold { .. }
+        ));
+        publication.held = Some(held(2, 3));
+        assert_eq!(
+            publication.decide(1, 1020.0, 100.0),
+            NodeDecision::Unchanged
+        );
+        assert!(publication.take_held(1100.0).is_none());
+    }
+
+    #[test]
+    fn node_list_is_published_when_the_clock_runs_backwards() {
+        let mut publication = NodePublication::default();
+        assert_eq!(publication.decide(1, 1000.0, 100.0), NodeDecision::Publish);
+        assert_eq!(publication.decide(2, 900.0, 100.0), NodeDecision::Publish);
     }
 }

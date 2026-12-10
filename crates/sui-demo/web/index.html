@@ -1265,7 +1265,53 @@
           });
         };
 
+        // In accessibility mode only the mirror reads the node list, and
+        // what reads the mirror is assistive technology, which does not
+        // follow content frame by frame. While the content keeps changing,
+        // as it does on every frame of a scroll or an animation, the app is
+        // asked for a node list no more often than the interval below, and
+        // the newest one is held as text and taken once the content has
+        // been still for a moment, or after the longest the mirror may lag.
+        // Automation and debug modes take every snapshot at once.
+        const mirrorFollowsEveryFrame = automationEnabled;
+        const MIRROR_QUIET_MS = 100;
+        const MIRROR_MAX_LAG_MS = 500;
+        if (!mirrorFollowsEveryFrame) {
+          window.__suiSnapshotNodeIntervalMs = MIRROR_QUIET_MS;
+        }
+        let heldSnapshot = null;
+        let heldSince = 0;
+        let heldTimer = 0;
+
+        const takeHeldSnapshot = () => {
+          heldTimer = 0;
+          const json = heldSnapshot;
+          heldSnapshot = null;
+          if (json !== null) {
+            takeSnapshot(json);
+          }
+        };
+
         window.__suiPublishSnapshot = (json) => {
+          const carriesNodes =
+            typeof json !== "string" || !json.endsWith('"nodes":null}');
+          if (mirrorFollowsEveryFrame || !carriesNodes || typeof json !== "string") {
+            takeSnapshot(json);
+            return;
+          }
+          const now = performance.now();
+          if (heldSnapshot === null) {
+            heldSince = now;
+          }
+          heldSnapshot = json;
+          window.clearTimeout(heldTimer);
+          heldTimer = window.setTimeout(
+            takeHeldSnapshot,
+            Math.max(0, Math.min(MIRROR_QUIET_MS, MIRROR_MAX_LAG_MS - (now - heldSince))),
+          );
+        };
+
+        const takeSnapshot = (json) => {
           try {
             const snapshot = typeof json === "string" ? JSON.parse(json) : json;
             if (Array.isArray(snapshot.nodes)) {
