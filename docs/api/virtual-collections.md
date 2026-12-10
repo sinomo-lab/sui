@@ -8,7 +8,8 @@ SUI has two complementary virtualization paths:
 
 - `VirtualScrollView` owns a static set of retained child widgets. It measures
   all of them so heterogeneous heights are exact, but arranges, visits, and
-  paints only the visible and overscanned range.
+  paints only the visible and overscanned range. With
+  `estimated_item_heights` it measures only that range too.
 - `VirtualList<K, T>` reads a keyed data source and realizes only the visible
   and overscanned rows. It is the appropriate foundation for large or
   incrementally changing application collections.
@@ -17,6 +18,53 @@ SUI has two complementary virtualization paths:
 tables. It shares the collection extent index for variable-height rows and
 adds stable row keys, range navigation, and resizable columns without
 allocating a widget subtree for every row.
+
+## Estimated Item Heights
+
+A `VirtualScrollView` whose children are costly to measure can measure only
+the ones near its viewport:
+
+```rust
+use sui::prelude::*;
+
+fn chapters(titles: &[&str]) -> impl Widget {
+    titles.iter().fold(
+        VirtualScrollView::new()
+            .name("Chapters")
+            .estimated_item_heights(|_index, measured| measured.unwrap_or(320.0)),
+        |view, title| view.with_child(Label::new(*title)),
+    )
+}
+```
+
+The closure gives the height of every child the view does not measure. It
+gets the child's index and the height the child had when it was last
+measured, or `None` before its first measure. Returning
+`measured.unwrap_or(estimate)` keeps a measured height. Returning something
+else overrules it, as for a child that application state has collapsed. The
+view asks again on each measure pass, so request a measure when something the
+closure reads has changed. A size query, such as the one a `Flex` makes
+before it lays an item out, gets the size a measure would give. Where the
+height and width are limited, that is the space given, and no child is
+measured.
+
+Item offsets, the scroll range, and the scroll bar include the estimates and
+settle as children are measured. The view keeps its place while they do: the
+child at the top of the viewport stays where it is, a view at its top or its
+end stays there, and `ScrollState::scroll_to_item` brings an item to the top
+whatever was estimated above it. A child that comes back near the viewport is
+measured from scratch, so a change made while it was away is not missed.
+
+The view saves work only where its height is limited. Given no limit on its
+height, as in a column that is as tall as its content or a `Flex` item sized
+by its content, it measures every child, and a size query asks every child
+for its size. Make the view a `fill()` item or give it a height to keep the
+saving. Given no limit on its width, it is as wide as the widest child it has
+measured.
+
+The children are still built up front. A child that is costly to build can
+build its content the first time it is measured. Use `VirtualList` when the
+collection changes or is too large to keep a widget for every item.
 
 ## Keyed Data Model
 
@@ -311,6 +359,7 @@ lightweight read-only data.
 | Small list with built-in row appearance | `ListView` |
 | Modest heterogeneous retained children | `ScrollView` |
 | Static retained children with paint/visit virtualization | `VirtualScrollView` |
+| Static retained children that are costly to measure | `VirtualScrollView` with `estimated_item_heights` |
 | Large keyed interactive collection | `VirtualList` |
 | Large lightweight painter-delegate table | `VirtualTable` |
 | Hierarchical navigation | `TreeView` |

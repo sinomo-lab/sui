@@ -268,6 +268,13 @@ Baseline alignment adds to the layout types:
   `CursorIcon` names the shapes as CSS does, and a host reads the shape to
   show from `WindowCursorState::icon`. Python and JavaScript widgets show the
   same cursors; they cannot yet set one of their own.
+- `VirtualScrollView::estimated_item_heights` makes the view measure only the
+  children near its viewport. The closure it takes gives the height of every
+  other child from the child's index and its last measured height. Item
+  offsets, the scroll range, and the scroll bar then include estimates and
+  settle as children are measured. The view keeps its place while they do,
+  and `ScrollState::scroll_to_item` still brings an item to the top. Without
+  the call the view measures every child, as before.
 
 ### Rich documents
 

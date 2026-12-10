@@ -285,6 +285,8 @@ Use `VirtualList` or `VirtualTable` when a collection is large enough that
 constructing and laying out every row would be wasteful. `VirtualScrollView`
 keeps a static retained child set and virtualizes arrangement, visitation, and
 paint, but still measures every child to obtain exact heterogeneous heights.
+With `estimated_item_heights` it measures only the children near its viewport
+and takes the heights of the others from a closure.
 Use an ordinary `ScrollView` for modest content. See
 [Virtual collections](virtual-collections.md) for keyed incremental data,
 anchoring, follow-end, and retained-row policies.

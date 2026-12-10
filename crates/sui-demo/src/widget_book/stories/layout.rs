@@ -85,7 +85,7 @@ pub(super) const STORIES: [Story; 12] = [
         title: "Scroll view",
         api: "ScrollView, VirtualScrollView",
         summary: "Bounded, scrollable content; the virtual variant lays out only visible children.",
-        keywords: "scroll overflow virtual",
+        keywords: "scroll overflow virtual estimate",
         category: Category::Layout,
         build: scroll_view,
     },
@@ -1075,6 +1075,22 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
             .gap(8.0),
         |view, index| view.with_child(ctx.text(format!("Virtual row {index}"))),
     );
+    // Rows of uneven height that count as 20 high until the view measures
+    // them, so the scroll bar settles as the list is scrolled.
+    let estimated_rows = (1..=40).fold(
+        VirtualScrollView::new()
+            .name("Estimated scroll sample")
+            .padding(Insets::all(10.0))
+            .gap(8.0)
+            .estimated_item_heights(|_, measured| measured.unwrap_or(20.0)),
+        |view, index| {
+            view.with_child(
+                SizedBox::new()
+                    .height(20.0 + (index % 3) as f32 * 14.0)
+                    .child(ctx.text(format!("Estimated row {index}"))),
+            )
+        },
+    );
     vec![strip(
         "",
         vec![
@@ -1097,6 +1113,15 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
                         .width(240.0)
                         .height(140.0)
                         .child(Surface::field(virtual_rows).fill()),
+                ),
+            ),
+            (
+                "Estimated item heights",
+                boxed(
+                    SizedBox::new()
+                        .width(240.0)
+                        .height(140.0)
+                        .child(Surface::field(estimated_rows).fill()),
                 ),
             ),
         ],
