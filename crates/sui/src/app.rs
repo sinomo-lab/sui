@@ -55,7 +55,8 @@ impl App {
         self
     }
 
-    /// Install the icon set widgets draw their icons from. See [`IconSet`].
+    /// Install the icon set widgets draw their icons from. See
+    /// [`IconSet`](crate::IconSet).
     pub fn icon_set(self, set: impl crate::IconSet) -> Self {
         crate::install_icon_set(set);
         self

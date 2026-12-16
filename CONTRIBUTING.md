@@ -85,9 +85,13 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo doc -p sinomo-ui --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc -p sinomo-ui --no-deps
 git diff --check
 ```
+
+`RUSTDOCFLAGS="-D warnings"` fails the documentation build on a warning, such
+as a link to an item that rustdoc cannot find. In PowerShell, set
+`$env:RUSTDOCFLAGS = "-D warnings"` before the command.
 
 Some platform-specific code is conditionally compiled. If your change affects
 one of those paths, also check an installed target for that platform. For
