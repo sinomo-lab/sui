@@ -388,7 +388,7 @@ impl ListView {
 
     fn resolved_row_height(&self) -> f32 {
         self.row_height
-            .unwrap_or(self.resolved_theme().metrics.list_row_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.list_row_height))
     }
 
     fn viewport_rect(&self, bounds: Rect) -> Rect {
@@ -396,8 +396,8 @@ impl ListView {
     }
 
     fn resolved_padding(&self) -> Insets {
-        self.padding.unwrap_or(match self.appearance {
-            ListAppearance::Framed => self.resolved_theme().metrics.data_viewport_padding,
+        self.padding.unwrap_or_else(|| match self.appearance {
+            ListAppearance::Framed => self.theme.with(|theme| theme.metrics.data_viewport_padding),
             ListAppearance::Plain => Insets::all(0.0),
         })
     }
@@ -1487,21 +1487,25 @@ impl LayerList {
     }
 
     fn viewport_rect(&self, bounds: Rect) -> Rect {
-        inset_rect(bounds, self.resolved_theme().metrics.data_viewport_padding)
+        inset_rect(
+            bounds,
+            self.theme.with(|theme| theme.metrics.data_viewport_padding),
+        )
     }
 
     fn resolved_row_height(&self) -> f32 {
-        let theme = self.resolved_theme();
-        let base = self.row_height.unwrap_or(theme.metrics.layer_row_height);
-        if self
-            .layers
-            .iter()
-            .any(|layer| layer.current_detail().is_some())
-        {
-            detail_row_height(&theme, base)
-        } else {
-            base
-        }
+        self.theme.with(|theme| {
+            let base = self.row_height.unwrap_or(theme.metrics.layer_row_height);
+            if self
+                .layers
+                .iter()
+                .any(|layer| layer.current_detail().is_some())
+            {
+                detail_row_height(theme, base)
+            } else {
+                base
+            }
+        })
     }
 
     fn row_rect(&self, bounds: Rect, index: usize) -> Option<Rect> {
@@ -2572,7 +2576,7 @@ impl TreeView {
 
     fn resolved_row_height(&self) -> f32 {
         self.row_height
-            .unwrap_or(self.resolved_theme().metrics.tree_row_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.tree_row_height))
     }
 
     fn viewport_rect(&self, bounds: Rect) -> Rect {
@@ -2581,7 +2585,7 @@ impl TreeView {
 
     fn resolved_padding(&self) -> Insets {
         self.padding
-            .unwrap_or(self.resolved_theme().metrics.data_viewport_padding)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.data_viewport_padding))
     }
 
     fn sync_visible_rows(&mut self) {
@@ -3615,18 +3619,22 @@ impl Table {
 
     fn resolved_row_height(&self) -> f32 {
         self.row_height
-            .unwrap_or(self.resolved_theme().metrics.table_row_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.table_row_height))
     }
 
     fn resolved_header_height(&self) -> f32 {
         self.header_height
-            .unwrap_or(self.resolved_theme().metrics.table_header_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.table_header_height))
     }
 
     fn body_rect(&self, bounds: Rect) -> Rect {
-        let theme = self.resolved_theme();
-        let padding = theme.metrics.data_viewport_padding;
-        let gap = theme.metrics.select_menu_gap;
+        let (padding, gap, scroll_bar_thickness) = self.theme.with(|theme| {
+            (
+                theme.metrics.data_viewport_padding,
+                theme.metrics.select_menu_gap,
+                theme.metrics.scroll_bar_thickness,
+            )
+        });
         let body = Rect::new(
             bounds.x() + padding.left,
             bounds.y() + padding.top + self.resolved_header_height() + gap,
@@ -3639,7 +3647,7 @@ impl Table {
             crate::ScrollAxes::Vertical,
             body.size,
             Size::new(0.0, self.content_height()),
-            theme.metrics.scroll_bar_thickness,
+            scroll_bar_thickness,
         );
         Rect::from_origin_size(
             body.origin,
@@ -4664,7 +4672,7 @@ impl VirtualTable {
 
     fn resolved_row_height(&self) -> f32 {
         self.row_height
-            .unwrap_or(self.resolved_theme().metrics.table_row_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.table_row_height))
     }
 
     fn row_height_at(&self, index: usize) -> f32 {
@@ -4705,13 +4713,17 @@ impl VirtualTable {
 
     fn resolved_header_height(&self) -> f32 {
         self.header_height
-            .unwrap_or(self.resolved_theme().metrics.table_header_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.table_header_height))
     }
 
     fn body_rect(&self, bounds: Rect) -> Rect {
-        let theme = self.resolved_theme();
-        let padding = theme.metrics.data_viewport_padding;
-        let gap = theme.metrics.select_menu_gap;
+        let (padding, gap, scroll_bar_thickness) = self.theme.with(|theme| {
+            (
+                theme.metrics.data_viewport_padding,
+                theme.metrics.select_menu_gap,
+                theme.metrics.scroll_bar_thickness,
+            )
+        });
         let body = Rect::new(
             bounds.x() + padding.left,
             bounds.y() + padding.top + self.resolved_header_height() + gap,
@@ -4724,7 +4736,7 @@ impl VirtualTable {
             crate::ScrollAxes::Vertical,
             body.size,
             Size::new(0.0, self.content_height()),
-            theme.metrics.scroll_bar_thickness,
+            scroll_bar_thickness,
         );
         Rect::from_origin_size(
             body.origin,
@@ -4733,8 +4745,7 @@ impl VirtualTable {
     }
 
     fn header_rect(&self, bounds: Rect) -> Rect {
-        let theme = self.resolved_theme();
-        let padding = theme.metrics.data_viewport_padding;
+        let padding = self.theme.with(|theme| theme.metrics.data_viewport_padding);
         Rect::new(
             bounds.x() + padding.left,
             bounds.y() + padding.top,

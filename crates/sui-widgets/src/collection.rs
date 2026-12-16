@@ -1405,19 +1405,21 @@ where
         }
     }
 
+    // The list asks for these for every row it lays out, paints and
+    // describes, so they read the theme where it is and copy none of it.
     fn resolved_padding(&self) -> Insets {
         self.padding
-            .unwrap_or(self.resolved_theme().metrics.data_viewport_padding)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.data_viewport_padding))
     }
 
     fn resolved_row_padding(&self) -> Insets {
         self.row_padding
-            .unwrap_or(self.resolved_theme().metrics.data_row_padding)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.data_row_padding))
     }
 
     fn estimated_extent(&self) -> f32 {
         self.estimated_row_height
-            .unwrap_or(self.resolved_theme().metrics.list_row_height)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.list_row_height))
             .max(1.0)
             + self.spacing
     }
@@ -1437,7 +1439,7 @@ where
             ScrollAxes::Vertical,
             viewport.size,
             Size::new(0.0, self.content_height()),
-            self.resolved_theme().metrics.scroll_bar_thickness,
+            self.theme.with(|theme| theme.metrics.scroll_bar_thickness),
         );
         Rect::from_origin_size(
             viewport.origin,

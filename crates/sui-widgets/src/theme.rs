@@ -2765,8 +2765,15 @@ impl DefaultTheme {
 
     /// Pure white and gray surfaces with the vibrant SUI azure accent.
     pub fn light() -> Self {
+        *Self::default_ref()
+    }
+
+    /// The default theme where it is kept, for a read that copies none of
+    /// it. [`Self::light`], [`Self::sui`] and `DefaultTheme::default()` hand
+    /// out copies of this theme.
+    pub(crate) fn default_ref() -> &'static Self {
         static THEME: OnceLock<DefaultTheme> = OnceLock::new();
-        *THEME.get_or_init(|| Self::from_colors(ThemeColors::light()))
+        THEME.get_or_init(|| Self::from_colors(ThemeColors::light()))
     }
 
     /// A neutral light theme for serious, professional interfaces without an

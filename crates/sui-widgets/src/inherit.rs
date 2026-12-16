@@ -462,6 +462,21 @@ impl WidgetTheme {
         }
     }
 
+    /// Reads from the widget's theme where it is kept: the theme
+    /// [`Self::get`] returns, without the copy. A theme is some nine
+    /// kilobytes, so a widget that needs one of its values for every row it
+    /// lays out reads the value this way.
+    pub(crate) fn with<R>(&self, read: impl FnOnce(&DefaultTheme) -> R) -> R {
+        match &self.source {
+            ThemeSource::Inherited => match self.inherited.borrow().as_deref() {
+                Some(theme) => read(theme),
+                None => read(DefaultTheme::default_ref()),
+            },
+            ThemeSource::Fixed(theme) => read(theme),
+            ThemeSource::Reader(reader) => read(&reader()),
+        }
+    }
+
     /// The widget's theme: its own, or the one it inherited when it last
     /// followed a context, or the default theme.
     pub fn get(&self) -> DefaultTheme {
@@ -859,6 +874,47 @@ mod tests {
             )),
             body(other)
         );
+    }
+
+    #[test]
+    fn widget_theme_reads_in_place_the_theme_it_returns() {
+        /// A context under a scope that provides `0`, or under none.
+        struct Inherits(Option<DefaultTheme>);
+
+        impl ThemeContext for Inherits {
+            fn inherited_theme(&self) -> Option<DefaultTheme> {
+                self.0
+            }
+        }
+
+        fn read_in_place(theme: &WidgetTheme) -> DefaultTheme {
+            theme.with(|theme| *theme)
+        }
+
+        let light = DefaultTheme::light();
+        let dark = DefaultTheme::dark();
+        let other = crate::theme_scope_testing::other_theme();
+        assert_ne!(light, dark);
+        assert_ne!(dark, other);
+
+        // The default theme, where the widget has no theme and inherits none.
+        let mut theme = WidgetTheme::default();
+        assert_eq!(read_in_place(&theme), DefaultTheme::default());
+        assert_eq!(read_in_place(&theme), theme.get());
+
+        // The theme it inherits, and the default again once it inherits none.
+        theme.follow(&Inherits(Some(dark)));
+        assert_eq!(read_in_place(&theme), dark);
+        theme.follow(&Inherits(None));
+        assert_eq!(read_in_place(&theme), DefaultTheme::default());
+
+        // Its own theme over the one it inherits, and a reader's over both.
+        theme.follow(&Inherits(Some(dark)));
+        theme.set(other);
+        assert_eq!(read_in_place(&theme), other);
+        theme.set_reader(move || light);
+        assert_eq!(read_in_place(&theme), light);
+        assert_eq!(read_in_place(&theme), theme.get());
     }
 
     #[test]
