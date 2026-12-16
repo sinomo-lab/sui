@@ -1201,6 +1201,18 @@ ts_kind = "function"
 docs = ["ThemeScope"]
 
 [[item]]
+name = "CursorRegion"
+kind = "widget"
+core_kind = "CursorRegion"
+core_constructor = "cursor_region"
+python_kind = "function"
+python_rust = "py_cursor_region"
+js_kind = "function"
+js_rust = "js_cursor_region"
+ts_kind = "function"
+docs = ["CursorRegion"]
+
+[[item]]
 name = "SizedBox"
 kind = "widget"
 core_kind = "SizedBox"
@@ -1920,7 +1932,8 @@ bindings = ["CoverageDots"]
 
 [[rust_widget]]
 name = "CursorRegion"
-classification = "rust-only"
+classification = "bound"
+bindings = ["CursorRegion"]
 
 [[rust_widget]]
 name = "DateTimeInput"

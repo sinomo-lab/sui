@@ -265,7 +265,9 @@ match by hand:
 - `ListView::appearance(ListAppearance::Plain)` draws a list without a surface
   of its own: no border or fill, rows flush with the list's edges unless it is
   given padding, and a rounded fill on the selected or hovered row in place of
-  the edge-to-edge fill and accent bar.
+  the edge-to-edge fill and accent bar. Python `list_view(...,
+  appearance="plain")` and JavaScript `listView(..., { appearance: "plain" })`
+  select it.
 - `Spinner` turns: the bright end of its ring moves round one dot at a time,
   once a second. It stands still when the motion preference rules movement
   out.
@@ -278,7 +280,10 @@ match by hand:
   or `Widget::capture_cursor_at` for a point it takes before its children do.
   `CursorIcon` names the shapes as CSS does, and a host reads the shape to
   show from `WindowCursorState::icon`. Python and JavaScript widgets show the
-  same cursors; they cannot yet set one of their own.
+  same cursors. `cursor_region(child, cursor)` and `cursorRegion(child,
+  cursor)` give a widget one, named by its CSS keyword such as `"pointer"` or
+  `"col-resize"`, and an app driven through `App.start()` reads the keyword
+  of the cursor to show from `running.cursor()`.
 - `VirtualScrollView::estimated_item_heights` makes the view measure only the
   children near its viewport. The closure it takes gives the height of every
   other child from the child's index and its last measured height. Item

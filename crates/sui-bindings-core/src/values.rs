@@ -9,12 +9,14 @@ use sui::AspectRatioFit;
 use sui::ButtonAppearance;
 use sui::Color;
 use sui::ColorPaletteSwatch;
+use sui::CursorIcon;
 use sui::Easing;
 use sui::FlexJustify;
 use sui::GridTrack;
 use sui::GridTrackMax;
 use sui::IconGlyph;
 use sui::LayerListItem;
+use sui::ListAppearance;
 use sui::ListItem;
 use sui::MenuItem;
 use sui::SafeAreaEdges;
@@ -804,6 +806,102 @@ pub fn binding_tooltip_placement_from_name(value: &str) -> Option<TooltipPlaceme
     match normalize_binding_name(value).as_str() {
         "above" | "top" => Some(TooltipPlacement::Above),
         "below" | "bottom" => Some(TooltipPlacement::Below),
+        _ => None,
+    }
+}
+
+/// Every pointer cursor, in the order of the CSS `cursor` keywords.
+pub(crate) const BINDING_CURSOR_ICONS: [CursorIcon; 34] = [
+    CursorIcon::Default,
+    CursorIcon::ContextMenu,
+    CursorIcon::Help,
+    CursorIcon::Pointer,
+    CursorIcon::Progress,
+    CursorIcon::Wait,
+    CursorIcon::Cell,
+    CursorIcon::Crosshair,
+    CursorIcon::Text,
+    CursorIcon::VerticalText,
+    CursorIcon::Alias,
+    CursorIcon::Copy,
+    CursorIcon::Move,
+    CursorIcon::NoDrop,
+    CursorIcon::NotAllowed,
+    CursorIcon::Grab,
+    CursorIcon::Grabbing,
+    CursorIcon::EResize,
+    CursorIcon::NResize,
+    CursorIcon::NeResize,
+    CursorIcon::NwResize,
+    CursorIcon::SResize,
+    CursorIcon::SeResize,
+    CursorIcon::SwResize,
+    CursorIcon::WResize,
+    CursorIcon::EwResize,
+    CursorIcon::NsResize,
+    CursorIcon::NeswResize,
+    CursorIcon::NwseResize,
+    CursorIcon::ColResize,
+    CursorIcon::RowResize,
+    CursorIcon::AllScroll,
+    CursorIcon::ZoomIn,
+    CursorIcon::ZoomOut,
+];
+
+/// The CSS `cursor` keyword that names a pointer cursor, such as `pointer`
+/// or `col-resize`.
+pub fn binding_cursor_icon_name(icon: CursorIcon) -> &'static str {
+    match icon {
+        CursorIcon::Default => "default",
+        CursorIcon::ContextMenu => "context-menu",
+        CursorIcon::Help => "help",
+        CursorIcon::Pointer => "pointer",
+        CursorIcon::Progress => "progress",
+        CursorIcon::Wait => "wait",
+        CursorIcon::Cell => "cell",
+        CursorIcon::Crosshair => "crosshair",
+        CursorIcon::Text => "text",
+        CursorIcon::VerticalText => "vertical-text",
+        CursorIcon::Alias => "alias",
+        CursorIcon::Copy => "copy",
+        CursorIcon::Move => "move",
+        CursorIcon::NoDrop => "no-drop",
+        CursorIcon::NotAllowed => "not-allowed",
+        CursorIcon::Grab => "grab",
+        CursorIcon::Grabbing => "grabbing",
+        CursorIcon::EResize => "e-resize",
+        CursorIcon::NResize => "n-resize",
+        CursorIcon::NeResize => "ne-resize",
+        CursorIcon::NwResize => "nw-resize",
+        CursorIcon::SResize => "s-resize",
+        CursorIcon::SeResize => "se-resize",
+        CursorIcon::SwResize => "sw-resize",
+        CursorIcon::WResize => "w-resize",
+        CursorIcon::EwResize => "ew-resize",
+        CursorIcon::NsResize => "ns-resize",
+        CursorIcon::NeswResize => "nesw-resize",
+        CursorIcon::NwseResize => "nwse-resize",
+        CursorIcon::ColResize => "col-resize",
+        CursorIcon::RowResize => "row-resize",
+        CursorIcon::AllScroll => "all-scroll",
+        CursorIcon::ZoomIn => "zoom-in",
+        CursorIcon::ZoomOut => "zoom-out",
+    }
+}
+
+/// The pointer cursor a CSS `cursor` keyword names. `col-resize`,
+/// `col_resize`, and `colResize` name the same cursor.
+pub fn binding_cursor_icon_from_name(value: &str) -> Option<CursorIcon> {
+    let value = normalize_binding_name(value);
+    BINDING_CURSOR_ICONS
+        .into_iter()
+        .find(|icon| normalize_binding_name(binding_cursor_icon_name(*icon)) == value)
+}
+
+pub fn binding_list_appearance_from_name(value: &str) -> Option<ListAppearance> {
+    match normalize_binding_name(value).as_str() {
+        "framed" => Some(ListAppearance::Framed),
+        "plain" => Some(ListAppearance::Plain),
         _ => None,
     }
 }

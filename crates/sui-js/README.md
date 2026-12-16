@@ -191,6 +191,24 @@ activated. By default only `http`, `https`, and `mailto` URLs open;
 scroll from code with `scrollTo` and `scrollToItem`. Labels take typography
 options, `listView` accepts `ListItem` objects beside strings, and `grid`
 accepts explicit column and row tracks with `gridCell` placement.
+`listView(name, items, { appearance: "plain" })` draws a list with no surface
+of its own, for a sidebar or a panel that already has one: no border or fill,
+and a rounded fill on the selected or hovered row.
+
+The built-in widgets choose the pointer cursor: the text cursor over text
+fields, the pointing hand over links, and resize cursors over dividers.
+`cursorRegion(child, cursor)` gives any widget a cursor, named as the CSS
+`cursor` keywords are:
+
+```javascript
+const project = sui.cursorRegion(sui.label("Open project"), "pointer");
+```
+
+The region's cursor shows wherever its child and the widgets under it choose
+none of their own, so a text field inside the region still shows the text
+cursor. A custom widget takes a cursor the same way. `app.run()` shows the
+cursor; a host that drives a `RunningApp` itself reads the keyword of the
+cursor to show from `running.cursor()`.
 
 The portable media surface includes both `colorPicker(...)` and the compact,
 mode-selectable `simpleColorPicker(...)` (`hsl`, `hsv`, `rgb`, or `oklch`).

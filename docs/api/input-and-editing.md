@@ -263,6 +263,11 @@ rather than through a child pod, forwards both methods too.
 shows the nearest shape it has. Touch pointers have no cursor. A host reads
 the shape to show from `Runtime::window_cursor_state`.
 
+Python and JavaScript have the same region. `sui.cursor_region(child,
+"pointer")` and `sui.cursorRegion(child, "pointer")` take the cursor as its
+CSS keyword, and an app driven through `App.start()` reads the keyword of the
+cursor to show from `running.cursor()`.
+
 ## Relative Mouse Motion and Cursor Grabs
 
 Viewport, camera, and canvas widgets can request host cursor policy directly

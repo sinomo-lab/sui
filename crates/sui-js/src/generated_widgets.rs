@@ -2565,7 +2565,14 @@ pub fn js_list_view(
     selected: Option<JsBindingNumberArg>,
     on_change: Option<Function<'_, FnArgs<(u32, String)>, ()>>,
     enabled: Option<JsBindingBoolArg>,
+    appearance: Option<String>,
 ) -> Result<JsWidget> {
+    let options = BindingListViewOptions {
+        appearance: appearance
+            .as_deref()
+            .map(list_appearance_from_js)
+            .transpose()?,
+    };
     let action = on_change
         .map(|callback| {
             let env = JsEnvHandle::from_env(env);
@@ -2581,11 +2588,12 @@ pub fn js_list_view(
             }))
         })
         .transpose()?;
-    JsWidget::from_binding(BindingWidget::list_view(
+    JsWidget::from_binding(BindingWidget::list_view_with_options(
         binding_text_from_js(name),
         extract_list_items(&items)?,
         selected.map(binding_number_from_js),
         action,
+        options,
     ))
     .with_enabled(enabled)
 }
@@ -4106,6 +4114,14 @@ pub fn js_theme_scope(child: ClassInstance<'_, JsWidget>, theme: &JsTheme) -> Re
     Ok(JsWidget::from_binding(BindingWidget::theme_scope(
         child.binding_widget()?,
         theme.inner.clone(),
+    )))
+}
+
+#[napi(js_name = "CursorRegion")]
+pub fn js_cursor_region(child: ClassInstance<'_, JsWidget>, cursor: String) -> Result<JsWidget> {
+    Ok(JsWidget::from_binding(BindingWidget::cursor_region(
+        child.binding_widget()?,
+        cursor_icon_from_js(&cursor)?,
     )))
 }
 

@@ -131,11 +131,29 @@ toolbar = sui.row(
 Labels take `color`, `font_size`, `line_height`, `weight` (100 to 900),
 `single_line`, and `selectable`. `list_view` items may be strings or
 `ListItem(label, detail=..., trailing=..., icon=..., enabled=...)` objects.
+`list_view(name, items, appearance="plain")` draws a list with no surface of
+its own, for a sidebar or a panel that already has one: no border or fill, and
+a rounded fill on the selected or hovered row.
 
 Buttons take `appearance` (`"filled"`, `"tonal"`, `"outline"`, `"ghost"`),
 `tone` (`"accent"`, `"danger"`, ...), `icon`, and `min_width`; a primary action
 is `appearance="filled", tone="accent"`. Text fields take `read_only`,
 `on_submit(text)`, and `on_focus_change(focused)`.
+
+The built-in widgets choose the pointer cursor: the text cursor over text
+fields, the pointing hand over links, and resize cursors over dividers.
+`sui.cursor_region(child, cursor)` gives any widget a cursor, named as the CSS
+`cursor` keywords are:
+
+```python
+project = sui.cursor_region(sui.label("Open project"), "pointer")
+```
+
+The region's cursor shows wherever its child and the widgets under it choose
+none of their own, so a text field inside the region still shows the text
+cursor. A custom widget takes a cursor the same way. `App.run()` shows the
+cursor; a host that drives a `RunningApp` itself reads the keyword of the
+cursor to show from `running.cursor()`.
 
 The portable media surface includes both `color_picker(...)` and the compact,
 mode-selectable `simple_color_picker(...)` (`hsl`, `hsv`, `rgb`, or `oklch`).

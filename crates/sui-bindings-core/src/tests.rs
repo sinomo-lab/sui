@@ -2216,6 +2216,125 @@ fn binding_list_view_updates_bound_state_from_pointer() {
 }
 
 #[test]
+fn binding_list_view_takes_a_plain_appearance() {
+    // The list and its first row, as the semantic tree places them.
+    let layout = |options: BindingListViewOptions| {
+        let app = BindingApp::new().with_window(BindingWindow::new(
+            "List view",
+            BindingWidget::list_view_with_options(
+                "Assets",
+                ["Brush", "Canvas"],
+                None,
+                None,
+                options,
+            ),
+        ));
+        let mut runtime = app.start().unwrap();
+        let snapshot = runtime.render_window_at(0).unwrap();
+        let node = |role: &str| {
+            snapshot
+                .semantics_nodes
+                .iter()
+                .find(|node| node.role == role)
+                .unwrap_or_else(|| panic!("missing {role} node"))
+                .clone()
+        };
+        (node("list"), node("list_item"))
+    };
+
+    let (list, row) = layout(BindingListViewOptions::default());
+    assert!(
+        row.x > list.x && row.width < list.width,
+        "a list is framed unless it is told otherwise, with its rows inside the frame"
+    );
+
+    let (list, row) = layout(BindingListViewOptions {
+        appearance: Some(sui::ListAppearance::Plain),
+    });
+    assert_eq!(row.x, list.x, "the rows of a plain list are flush with it");
+    assert_eq!(row.width, list.width);
+}
+
+#[test]
+fn binding_list_appearance_names_parse() {
+    assert_eq!(
+        binding_list_appearance_from_name("framed"),
+        Some(sui::ListAppearance::Framed)
+    );
+    assert_eq!(
+        binding_list_appearance_from_name("Plain"),
+        Some(sui::ListAppearance::Plain)
+    );
+    assert_eq!(binding_list_appearance_from_name("bordered"), None);
+}
+
+#[test]
+fn binding_cursor_region_shows_its_cursor_over_its_child() {
+    let app = BindingApp::new().with_window(BindingWindow::new(
+        "Cursor",
+        BindingWidget::column(
+            [
+                BindingWidget::cursor_region(
+                    BindingWidget::label("Open the file"),
+                    sui::CursorIcon::Pointer,
+                ),
+                BindingWidget::label("Read the notes"),
+            ],
+            8.0,
+        ),
+    ));
+    let mut runtime = app.start().unwrap();
+    let snapshot = runtime.render_window_at(0).unwrap();
+    let label = |text: &str| {
+        snapshot
+            .semantics_nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("missing the node of {text:?}"))
+            .clone()
+    };
+    assert_eq!(runtime.cursor_at(0).unwrap(), "default");
+
+    runtime.hover_node_at(0, &label("Open the file")).unwrap();
+    assert_eq!(runtime.cursor_at(0).unwrap(), "pointer");
+
+    runtime.hover_node_at(0, &label("Read the notes")).unwrap();
+    assert_eq!(
+        runtime.cursor_at(0).unwrap(),
+        "default",
+        "the region gives its cursor to its child and to nothing beside it"
+    );
+
+    assert!(runtime.cursor_at(1).is_err(), "there is no second window");
+}
+
+#[test]
+fn binding_cursor_names_are_the_css_keywords() {
+    assert_eq!(
+        binding_cursor_icon_from_name("pointer"),
+        Some(sui::CursorIcon::Pointer)
+    );
+    // A separator and its case do not matter, as for the other option names.
+    for name in ["col-resize", "col_resize", "colResize"] {
+        assert_eq!(
+            binding_cursor_icon_from_name(name),
+            Some(sui::CursorIcon::ColResize),
+            "{name}"
+        );
+    }
+    assert_eq!(binding_cursor_icon_from_name("hand"), None);
+    assert_eq!(binding_cursor_icon_from_name(""), None);
+
+    // Every cursor has a name of its own that names it back.
+    let mut names = std::collections::HashSet::new();
+    for icon in crate::values::BINDING_CURSOR_ICONS {
+        let name = binding_cursor_icon_name(icon);
+        assert!(names.insert(name), "{name} names two cursors");
+        assert_eq!(binding_cursor_icon_from_name(name), Some(icon), "{name}");
+    }
+}
+
+#[test]
 fn binding_signal_meter_reads_bound_active_state() {
     let active = BindingState::new(true);
     let app = BindingApp::new().with_window(BindingWindow::new(

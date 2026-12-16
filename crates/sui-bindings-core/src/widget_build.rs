@@ -48,6 +48,7 @@ use sui::CommandPalette;
 use sui::ConstraintView;
 use sui::ContextMenu;
 use sui::CoverageDots;
+use sui::CursorRegion;
 use sui::DateTimeInput;
 use sui::DefaultTheme;
 use sui::DetailRow;
@@ -586,9 +587,13 @@ impl BindingWidget {
                 items,
                 selected,
                 action,
+                options,
             } => {
                 let mut list_view = ListView::new(name.resolve())
                     .items(items.iter().map(BindingListItem::into_sui));
+                if let Some(appearance) = options.appearance {
+                    list_view = list_view.appearance(appearance);
+                }
                 if let Some(selected) = selected {
                     if let Some(index) = binding_number_to_index(selected.resolve()) {
                         list_view = list_view.selected(index);
@@ -2789,6 +2794,9 @@ impl BindingWidget {
                 let child = child.into_runtime_widget(errors.with_theme(theme.clone()));
                 BindingRuntimeWidget::new(ThemeScope::new(theme.source(), child))
             }
+            BindingWidgetKind::CursorRegion { child, icon } => BindingRuntimeWidget::new(
+                CursorRegion::new(*icon, child.into_runtime_widget(errors.clone())),
+            ),
             BindingWidgetKind::SizedBox {
                 child,
                 width,

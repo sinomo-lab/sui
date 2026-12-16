@@ -25,7 +25,7 @@ rust-widget CommandGroup bound CommandGroup
 rust-widget ConstraintView manual-wrapper ConstraintView
 rust-widget ContextMenu bound ContextMenu
 rust-widget CoverageDots bound CoverageDots
-rust-widget CursorRegion rust-only
+rust-widget CursorRegion bound CursorRegion
 rust-widget DateTimeInput manual-wrapper DateTimeInput
 rust-widget DetailRow bound DetailRow
 rust-widget Dialog bound Dialog
@@ -291,7 +291,7 @@ widget ListView
   core_constructor list_view
   python function py_list_view
   js function js_list_view
-  api function ListView(name: ReadableState | BindingValue, items: (string | ListItem)[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number): Widget;
+  api function ListView(name: ReadableState | BindingValue, items: (string | ListItem)[], selected?: WritableState<number> | number | boolean, onChange?: (index: int, value: string) => void, enabled?: ReadableState | boolean | number, appearance?: "framed" | "plain"): Widget;
   docs ListView
   compat
 end
@@ -1224,6 +1224,15 @@ widget ThemeScope
   js function js_theme_scope
   api function ThemeScope(child: Widget, theme: Theme): Widget;
   docs ThemeScope
+end
+
+widget CursorRegion
+  core_kind CursorRegion
+  core_constructor cursor_region
+  python function py_cursor_region
+  js function js_cursor_region
+  api function CursorRegion(child: Widget, cursor: "default" | "context-menu" | "help" | "pointer" | "progress" | "wait" | "cell" | "crosshair" | "text" | "vertical-text" | "alias" | "copy" | "move" | "no-drop" | "not-allowed" | "grab" | "grabbing" | "e-resize" | "n-resize" | "ne-resize" | "nw-resize" | "s-resize" | "se-resize" | "sw-resize" | "w-resize" | "ew-resize" | "ns-resize" | "nesw-resize" | "nwse-resize" | "col-resize" | "row-resize" | "all-scroll" | "zoom-in" | "zoom-out"): Widget;
+  docs CursorRegion
 end
 
 widget SizedBox

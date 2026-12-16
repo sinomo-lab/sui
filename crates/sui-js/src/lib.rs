@@ -68,7 +68,8 @@ use sui_bindings_core::{
     resolve_binding_image_slots,
 };
 use sui_bindings_core::{
-    BindingAnimationMarker, BindingStagger, binding_loop_mode_from_name, binding_loop_mode_name,
+    BindingAnimationMarker, BindingListViewOptions, BindingStagger, binding_cursor_icon_from_name,
+    binding_list_appearance_from_name, binding_loop_mode_from_name, binding_loop_mode_name,
     binding_shadow_placement_from_name, binding_shadow_placement_name,
     binding_stagger_origin_from_name,
 };
@@ -3940,6 +3941,15 @@ impl JsRunningApp {
         runtime.needs_render(window_id).map_err(napi_runtime_error)
     }
 
+    /// The pointer cursor the window asks for, as a CSS `cursor` keyword.
+    #[napi]
+    pub fn cursor(&self, index: Option<u32>) -> Result<String> {
+        recover_lock(&self.inner)
+            .cursor_at(index.unwrap_or(0) as usize)
+            .map(str::to_owned)
+            .map_err(napi_runtime_error)
+    }
+
     #[napi(js_name = "requestRedraw")]
     pub fn request_redraw(&self, index: Option<u32>) -> Result<()> {
         let mut runtime = recover_lock(&self.inner);
@@ -5131,6 +5141,16 @@ fn alignment_from_js(value: &str) -> Result<sui_crate::Alignment> {
 fn tooltip_placement_from_js(value: &str) -> Result<sui_crate::TooltipPlacement> {
     binding_tooltip_placement_from_name(value)
         .ok_or_else(|| napi_invalid_arg(format!("unknown tooltip placement '{value}'")))
+}
+
+fn cursor_icon_from_js(value: &str) -> Result<sui_crate::CursorIcon> {
+    binding_cursor_icon_from_name(value)
+        .ok_or_else(|| napi_invalid_arg(format!("unknown cursor '{value}'")))
+}
+
+fn list_appearance_from_js(value: &str) -> Result<sui_crate::ListAppearance> {
+    binding_list_appearance_from_name(value)
+        .ok_or_else(|| napi_invalid_arg(format!("unknown list appearance '{value}'")))
 }
 
 fn semantics_role_from_js(value: &str) -> Result<sui_crate::SemanticsRole> {

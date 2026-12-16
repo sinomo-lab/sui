@@ -71,7 +71,8 @@ use sui_bindings_core::{
     resolve_binding_image_slots,
 };
 use sui_bindings_core::{
-    BindingAnimationMarker, BindingStagger, binding_loop_mode_from_name, binding_loop_mode_name,
+    BindingAnimationMarker, BindingListViewOptions, BindingStagger, binding_cursor_icon_from_name,
+    binding_list_appearance_from_name, binding_loop_mode_from_name, binding_loop_mode_name,
     binding_shadow_placement_from_name, binding_shadow_placement_name,
     binding_stagger_origin_from_name,
 };
@@ -3774,6 +3775,15 @@ impl PyRunningApp {
         runtime.needs_render(window_id).map_err(py_runtime_error)
     }
 
+    /// The pointer cursor the window asks for, as a CSS `cursor` keyword.
+    #[pyo3(signature = (index=0))]
+    pub fn cursor(&self, index: usize) -> PyResult<&'static str> {
+        self.inner
+            .borrow()
+            .cursor_at(index)
+            .map_err(py_runtime_error)
+    }
+
     #[pyo3(signature = (index=0))]
     pub fn request_redraw(&self, index: usize) -> PyResult<()> {
         let mut runtime = self.inner.borrow_mut();
@@ -5025,6 +5035,16 @@ fn py_alignment(value: &str) -> PyResult<sui_crate::Alignment> {
 fn py_tooltip_placement(value: &str) -> PyResult<sui_crate::TooltipPlacement> {
     binding_tooltip_placement_from_name(value)
         .ok_or_else(|| PyValueError::new_err(format!("unknown tooltip placement '{value}'")))
+}
+
+fn py_cursor_icon(value: &str) -> PyResult<sui_crate::CursorIcon> {
+    binding_cursor_icon_from_name(value)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown cursor '{value}'")))
+}
+
+fn py_list_appearance(value: &str) -> PyResult<sui_crate::ListAppearance> {
+    binding_list_appearance_from_name(value)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown list appearance '{value}'")))
 }
 
 fn py_semantics_role(value: &str) -> PyResult<sui_crate::SemanticsRole> {

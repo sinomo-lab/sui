@@ -161,6 +161,16 @@ pub(crate) fn tooltip_placement_from_js(value: &str) -> Result<sui_crate::Toolti
         .ok_or_else(|| invalid_arg(format!("unknown tooltip placement '{value}'")))
 }
 
+pub(crate) fn cursor_icon_from_js(value: &str) -> Result<sui_crate::CursorIcon> {
+    binding_cursor_icon_from_name(value)
+        .ok_or_else(|| invalid_arg(format!("unknown cursor '{value}'")))
+}
+
+pub(crate) fn list_appearance_from_js(value: &str) -> Result<sui_crate::ListAppearance> {
+    binding_list_appearance_from_name(value)
+        .ok_or_else(|| invalid_arg(format!("unknown list appearance '{value}'")))
+}
+
 pub(crate) fn semantics_role_from_js(value: &str) -> Result<sui_crate::SemanticsRole> {
     binding_semantics_role_from_name(value)
         .ok_or_else(|| invalid_arg(format!("unknown semantics role '{value}'")))

@@ -577,3 +577,58 @@ def test_nearest_theme_scope_wins_over_the_app_theme_and_outer_scopes():
 def test_theme_scope_takes_a_theme():
     with pytest.raises(TypeError):
         sui.theme_scope(sui.button("Save"), "dark")
+
+
+def test_cursor_region_shows_its_cursor_over_its_child():
+    running = start(
+        sui.column(
+            [
+                sui.cursor_region(sui.button("Open"), "pointer"),
+                sui.button("Close"),
+            ]
+        )
+    )
+
+    def button(name):
+        return running.render().get_one(role="button", name=name)
+
+    assert running.cursor() == "default"
+
+    running.hover(button("Open"))
+    assert running.cursor() == "pointer"
+
+    # The region gives its cursor to its child and to nothing beside it.
+    running.hover(button("Close"))
+    assert running.cursor() == "default"
+
+
+def test_cursor_region_takes_a_css_cursor_keyword():
+    running = start(sui.cursor_region(sui.button("Resize"), "col-resize"))
+    running.hover(running.render().get_one(role="button", name="Resize"))
+    assert running.cursor() == "col-resize"
+
+    with pytest.raises(ValueError, match="unknown cursor 'hand'"):
+        sui.cursor_region(sui.button("Save"), "hand")
+
+
+def test_list_view_takes_a_plain_appearance():
+    # The list and its first row, as the semantic tree places them.
+    def layout(**options):
+        snapshot = start(sui.list_view("Assets", ["Brush", "Canvas"], **options)).render()
+        return (
+            snapshot.get_one(role="list").bounds,
+            snapshot.find(role="list_item")[0].bounds,
+        )
+
+    # A list is framed unless it is told otherwise, with its rows inside the frame.
+    for options in ({}, {"appearance": "framed"}):
+        list_bounds, row = layout(**options)
+        assert row.x > list_bounds.x
+        assert row.width < list_bounds.width
+
+    list_bounds, row = layout(appearance="plain")
+    assert row.x == list_bounds.x
+    assert row.width == list_bounds.width
+
+    with pytest.raises(ValueError, match="unknown list appearance 'bordered'"):
+        sui.list_view("Bad", ["Brush"], appearance="bordered")

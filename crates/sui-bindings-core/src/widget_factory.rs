@@ -37,6 +37,7 @@ use crate::virtual_table::{
     BindingTableModel, BindingVirtualTableColumn, BindingVirtualTableOptions,
 };
 use crate::widget_descriptor::BindingLabelOptions;
+use crate::widget_descriptor::BindingListViewOptions;
 use crate::widget_descriptor::BindingWidgetBuilder;
 use crate::widget_descriptor::{
     BindingButtonOptions, BindingDialogOptions, BindingFlexOptions, BindingTextFieldOptions,
@@ -49,6 +50,7 @@ use sui::AspectRatioFit;
 use sui::Axis;
 use sui::CanvasRulerAxis;
 use sui::Color;
+use sui::CursorIcon;
 use sui::Easing;
 use sui::FlexItem;
 use sui::FloatingViewConfig;
@@ -236,11 +238,28 @@ impl BindingWidget {
         selected: Option<BindingNumber>,
         action: Option<BindingSelectAction>,
     ) -> Self {
+        Self::list_view_with_options(
+            name,
+            items,
+            selected,
+            action,
+            BindingListViewOptions::default(),
+        )
+    }
+
+    pub fn list_view_with_options(
+        name: impl Into<BindingText>,
+        items: impl IntoIterator<Item = impl Into<BindingListItem>>,
+        selected: Option<BindingNumber>,
+        action: Option<BindingSelectAction>,
+        options: BindingListViewOptions,
+    ) -> Self {
         Self::from_kind(BindingWidgetKind::ListView {
             name: name.into(),
             items: items.into_iter().map(Into::into).collect(),
             selected,
             action,
+            options,
         })
     }
 
@@ -1680,6 +1699,14 @@ impl BindingWidget {
     /// window again, as a change to the app's theme does.
     pub fn theme_scope(child: BindingWidget, theme: BindingTheme) -> Self {
         Self::from_kind(BindingWidgetKind::ThemeScope { child, theme })
+    }
+
+    /// Shows the pointer cursor `icon` over `child`, wherever the child and
+    /// the widgets under it choose none of their own. A region around a card
+    /// shows its cursor over the card's labels and not over a text field
+    /// inside it.
+    pub fn cursor_region(child: BindingWidget, icon: CursorIcon) -> Self {
+        Self::from_kind(BindingWidgetKind::CursorRegion { child, icon })
     }
 
     pub fn sized_box(

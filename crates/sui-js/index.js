@@ -201,6 +201,7 @@ export const {
   constraintView,
   contextMenu,
   coverageDots,
+  cursorRegion,
   dataGrid,
   dateTimeInput,
   detailRow,

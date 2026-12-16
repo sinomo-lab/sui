@@ -2341,15 +2341,19 @@ pub fn py_path_bar(
 }
 
 #[pyfunction(name = "list_view")]
-#[pyo3(signature = (name, items, selected=None, on_change=None, enabled=None))]
+#[pyo3(signature = (name, items, selected=None, on_change=None, enabled=None, appearance=None))]
 pub fn py_list_view(
     name: &Bound<'_, PyAny>,
     items: &Bound<'_, PyAny>,
     selected: Option<&Bound<'_, PyAny>>,
     on_change: Option<Py<PyAny>>,
     enabled: Option<&Bound<'_, PyAny>>,
+    appearance: Option<&str>,
 ) -> PyResult<PyWidget> {
     let selected = selected.map(binding_number_from_py).transpose()?;
+    let options = BindingListViewOptions {
+        appearance: appearance.map(py_list_appearance).transpose()?,
+    };
     let action = on_change.map(|callback| {
         BindingSelectAction::new(move |index, value| {
             Python::attach(|py| {
@@ -2360,11 +2364,12 @@ pub fn py_list_view(
             })
         })
     });
-    PyWidget::from_binding(BindingWidget::list_view(
+    PyWidget::from_binding(BindingWidget::list_view_with_options(
         binding_text_from_py(name)?,
         extract_list_items(items)?,
         selected,
         action,
+        options,
     ))
     .with_enabled(enabled)
 }
@@ -4624,6 +4629,14 @@ pub fn py_theme_scope(child: PyRef<'_, PyWidget>, theme: PyTheme) -> PyResult<Py
     )))
 }
 
+#[pyfunction(name = "cursor_region")]
+pub fn py_cursor_region(child: PyRef<'_, PyWidget>, cursor: &str) -> PyResult<PyWidget> {
+    Ok(PyWidget::from_binding(BindingWidget::cursor_region(
+        child.binding_widget()?,
+        py_cursor_icon(cursor)?,
+    )))
+}
+
 #[pyfunction(name = "sized_box")]
 #[pyo3(signature = (child=None, width=None, height=None))]
 pub fn py_sized_box(
@@ -5198,6 +5211,7 @@ pub fn register_generated_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_align, m)?)?;
     m.add_function(wrap_pyfunction!(py_background, m)?)?;
     m.add_function(wrap_pyfunction!(py_theme_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(py_cursor_region, m)?)?;
     m.add_function(wrap_pyfunction!(py_sized_box, m)?)?;
     m.add_function(wrap_pyfunction!(py_stack, m)?)?;
     m.add_function(wrap_pyfunction!(py_semantic_region, m)?)?;

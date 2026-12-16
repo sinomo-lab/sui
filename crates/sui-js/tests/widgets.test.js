@@ -573,3 +573,53 @@ test("nearest theme scope wins over the app theme and outer scopes", () => {
 test("theme scope takes a theme", () => {
   assert.throws(() => sui.themeScope(sui.button("Save"), "dark"));
 });
+
+test("cursor region shows its cursor over its child", () => {
+  const running = start(
+    sui.column([sui.cursorRegion(sui.button("Open"), "pointer"), sui.button("Close")]),
+  );
+  const button = (name) => running.render().getOne({ role: "button", name });
+  assert.equal(running.cursor(), "default");
+
+  running.hover(button("Open"));
+  assert.equal(running.cursor(), "pointer");
+
+  // The region gives its cursor to its child and to nothing beside it.
+  running.hover(button("Close"));
+  assert.equal(running.cursor(), "default");
+});
+
+test("cursor region takes a CSS cursor keyword", () => {
+  const running = start(sui.cursorRegion(sui.button("Resize"), "col-resize"));
+  running.hover(running.render().getOne({ role: "button", name: "Resize" }));
+  assert.equal(running.cursor(), "col-resize");
+
+  assert.throws(() => sui.cursorRegion(sui.button("Save"), "hand"), {
+    code: "InvalidArg",
+    message: /unknown cursor 'hand'/,
+  });
+});
+
+test("listView takes a plain appearance", () => {
+  // The list and its first row, as the semantic tree places them.
+  const layout = (options) => {
+    const snapshot = start(sui.listView("Assets", ["Brush", "Canvas"], options)).render();
+    return [snapshot.getOne({ role: "list" }).bounds, snapshot.find({ role: "list_item" })[0].bounds];
+  };
+
+  // A list is framed unless it is told otherwise, with its rows inside the frame.
+  for (const options of [{}, { appearance: "framed" }]) {
+    const [list, row] = layout(options);
+    assert.ok(row.x > list.x);
+    assert.ok(row.width < list.width);
+  }
+
+  const [list, row] = layout({ appearance: "plain" });
+  assert.equal(row.x, list.x);
+  assert.equal(row.width, list.width);
+
+  assert.throws(() => sui.listView("Bad", ["Brush"], { appearance: "bordered" }), {
+    code: "InvalidArg",
+    message: /unknown list appearance 'bordered'/,
+  });
+});

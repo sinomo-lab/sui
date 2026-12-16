@@ -2481,12 +2481,20 @@ pub fn js_list_view(
     selected: Option<JsBindingNumberArg>,
     on_change: Option<Function>,
     enabled: Option<JsBindingBoolArg>,
+    appearance: Option<String>,
 ) -> Result<JsWidget> {
-    JsWidget::from_binding(BindingWidget::list_view(
+    let options = BindingListViewOptions {
+        appearance: appearance
+            .as_deref()
+            .map(list_appearance_from_js)
+            .transpose()?,
+    };
+    JsWidget::from_binding(BindingWidget::list_view_with_options(
         binding_text_from_js(name)?,
         extract_list_items(&items)?,
         selected.map(binding_number_from_js).transpose()?,
         js_select_action(on_change),
+        options,
     ))
     .with_enabled(enabled)
 }
@@ -3769,6 +3777,14 @@ pub fn js_theme_scope(child: &JsWidget, theme: &JsTheme) -> Result<JsWidget> {
     Ok(JsWidget::from_binding(BindingWidget::theme_scope(
         child.binding_widget()?,
         theme.inner.clone(),
+    )))
+}
+
+#[wasm_bindgen(js_name = CursorRegion)]
+pub fn js_cursor_region(child: &JsWidget, cursor: String) -> Result<JsWidget> {
+    Ok(JsWidget::from_binding(BindingWidget::cursor_region(
+        child.binding_widget()?,
+        cursor_icon_from_js(&cursor)?,
     )))
 }
 

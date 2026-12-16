@@ -46,6 +46,7 @@ use sui::Axis;
 use sui::ButtonAppearance;
 use sui::CanvasRulerAxis;
 use sui::Color;
+use sui::CursorIcon;
 use sui::DropEffect;
 use sui::Easing;
 use sui::FlexItem;
@@ -55,6 +56,7 @@ use sui::GridCell;
 use sui::GridTrack;
 use sui::IconGlyph;
 use sui::Insets;
+use sui::ListAppearance;
 use sui::SafeAreaEdges;
 use sui::SafeAreaInsets;
 use sui::SemanticTone;
@@ -117,6 +119,13 @@ pub struct BindingButtonOptions {
     pub icon: Option<IconGlyph>,
     pub min_width: Option<f32>,
     pub description: Option<String>,
+}
+
+/// Optional list presentation. `None` keeps `sui::ListView`'s default: a
+/// framed list.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BindingListViewOptions {
+    pub appearance: Option<ListAppearance>,
 }
 
 /// Optional behavior shared by single- and multi-line text fields.
@@ -663,6 +672,11 @@ impl fmt::Debug for BindingWidget {
                 .debug_struct("BindingWidget::ThemeScope")
                 .field("child", child)
                 .finish(),
+            BindingWidgetKind::CursorRegion { child, icon } => f
+                .debug_struct("BindingWidget::CursorRegion")
+                .field("child", child)
+                .field("icon", icon)
+                .finish(),
             BindingWidgetKind::SizedBox {
                 child,
                 width,
@@ -859,6 +873,7 @@ pub(crate) enum BindingWidgetKind {
         items: Vec<BindingListItem>,
         selected: Option<BindingNumber>,
         action: Option<BindingSelectAction>,
+        options: BindingListViewOptions,
     },
     Table {
         name: BindingText,
@@ -1418,6 +1433,10 @@ pub(crate) enum BindingWidgetKind {
     ThemeScope {
         child: BindingWidget,
         theme: BindingTheme,
+    },
+    CursorRegion {
+        child: BindingWidget,
+        icon: CursorIcon,
     },
     SizedBox {
         child: Option<BindingWidget>,

@@ -325,6 +325,18 @@ impl BindingRuntime {
         Ok(())
     }
 
+    /// The pointer cursor the window asks for, as the CSS `cursor` keyword
+    /// that names it, such as `pointer` or `col-resize`. It follows the
+    /// widget under the pointer, so it changes as pointer events arrive. A
+    /// host that draws the window itself shows this cursor over it.
+    pub fn cursor_at(&self, index: usize) -> Result<&'static str, String> {
+        let window_id = self.window_id_at(index)?;
+        self.runtime
+            .window_cursor_state(window_id.into_sui())
+            .map(|state| crate::values::binding_cursor_icon_name(state.icon))
+            .map_err(|error| error.to_string())
+    }
+
     pub fn wake_window(&mut self, window_id: BindingWindowId) -> Result<(), String> {
         self.runtime
             .wake_root(window_id.into_sui())

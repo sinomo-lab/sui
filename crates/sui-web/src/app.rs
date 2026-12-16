@@ -1108,6 +1108,14 @@ impl JsRunningApp {
         runtime.needs_render(window_id).map_err(runtime_error)
     }
 
+    /// The pointer cursor the window asks for, as a CSS `cursor` keyword.
+    pub fn cursor(&self, index: Option<u32>) -> Result<String> {
+        recover_lock(&self.inner)
+            .cursor_at(index.unwrap_or(0) as usize)
+            .map(str::to_owned)
+            .map_err(runtime_error)
+    }
+
     #[wasm_bindgen(js_name = requestRedraw)]
     pub fn request_redraw(&self, index: Option<u32>) -> Result<()> {
         let mut runtime = recover_lock(&self.inner);

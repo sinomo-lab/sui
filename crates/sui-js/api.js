@@ -45,7 +45,7 @@ export function createFactories(native, { action, guard }) {
       return native.PathBar(name, items, options.current, action(options.onActivate));
     },
     listView(name, items, options = {}) {
-      return native.ListView(name, items, options.selected, action(options.onChange), options.enabled);
+      return native.ListView(name, items, options.selected, action(options.onChange), options.enabled, options.appearance);
     },
     table(name, columns, rows, options = {}) {
       return native.Table(name, columns, rows, options.selected, action(options.onChange), options.enabled);
@@ -229,6 +229,9 @@ export function createFactories(native, { action, guard }) {
     },
     themeScope(child, theme) {
       return native.ThemeScope(child, theme);
+    },
+    cursorRegion(child, cursor) {
+      return native.CursorRegion(child, cursor);
     },
     sizedBox(options = {}) {
       return native.SizedBox(options.child, options.width, options.height);
@@ -469,6 +472,7 @@ export const EXPORTS = [
   "constraintView",
   "contextMenu",
   "coverageDots",
+  "cursorRegion",
   "dataGrid",
   "dateTimeInput",
   "detailRow",
