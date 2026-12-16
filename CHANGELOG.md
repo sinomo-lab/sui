@@ -61,6 +61,17 @@ Baseline alignment adds to the layout types:
   directly, rather than through a child pod, forwards `first_baseline` as
   well, or a row aligned by baseline aligns it by its bottom edge.
 
+Notifications and rich documents add to types that Rust code may build or
+match by hand:
+
+- `TransientNotification` has two new fields, `tone` and `icon`, which code
+  that builds one as a struct literal must set.
+- `RichListItem` has two new fields, `depth` and `number`, and
+  `RichDocumentRenderContext` has a new `style` field. Code that builds
+  either as a struct literal must set them.
+- `RichDocumentBlockKind` has a new `Table` variant. A `match` on it without
+  a wildcard arm needs an arm for it.
+
 ### Layout and state
 
 - Rust `sui::row![]` and `sui::column![]` build flex containers from child
