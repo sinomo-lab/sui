@@ -88,11 +88,12 @@ cargo doc -p sinomo-ui --no-deps --open
 Language-specific setup and examples:
 
 - [Python binding guide](../crates/sui-python/README.md)
-- [Node/Electron binding guide](../crates/sui-js/README.md)
+- [JavaScript binding guide](../crates/sui-js/README.md)
 
-Both binding packages are alpha. The Python package is published on PyPI as
-`sinomo-ui`; the Node/Electron package must currently be built from source.
-Browser JavaScript/WASM bindings are not implemented.
+Both binding packages are alpha, and both are published as `sinomo-ui`: the
+Python package on PyPI and the JavaScript package on npm. The JavaScript
+package runs on Node/Electron through a prebuilt native addon and in browsers
+through a WebAssembly build.
 
 ## Architecture and contributors
 
@@ -117,9 +118,9 @@ host window APIs directly.
 
 Only unfinished plans belong in [`plans/`](./plans/):
 
-- [Cross-language bindings](./plans/cross-language-bindings-plan.md) — package
-  publication, browser bindings, richer shader support, and zero-copy graphics
-  interop.
+- [Cross-language bindings](./plans/cross-language-bindings-plan.md) — desktop
+  smoke coverage, editor-surface parity, the remaining browser work, richer
+  shader support, and zero-copy graphics interop.
 - [HDR and wide-gamut output](./plans/hdr-wide-gamut-display-proposal.md) —
   remaining macOS EDR, Linux native-HDR, and platform validation work.
 

@@ -78,7 +78,7 @@ series.
 | Web | Alpha | Rust/Wasm and WebGPU; used by the live widget book |
 | Android | Experimental | Native-activity host with lifecycle-aware surface management |
 | Python | Alpha | `pip install sinomo-ui`; wheels for Windows, macOS, and Linux |
-| JavaScript | Alpha | Async API for Node/Electron (native addon) and browsers (WebAssembly), built from source |
+| JavaScript | Alpha | `npm install sinomo-ui`; async API for Node/Electron (prebuilt native addons) and browsers (WebAssembly) |
 
 The web path runs SUI applications through Rust/Wasm and WebGPU; it is not a
 DOM framework. Applications authored in JavaScript use one async API on

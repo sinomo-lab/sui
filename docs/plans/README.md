@@ -15,11 +15,11 @@ documents and completed plans are removed.
 - [Widget API conventions migration](./widget-api-conventions-plan.md) moves
   the built-in widgets onto the shared builder, event, and state vocabulary in
   phases, deprecating old names along the way.
-- [Cross-language bindings](./cross-language-bindings-plan.md) tracks package
-  publication, desktop smoke coverage, editor-surface parity, browser
-  JavaScript/WASM support, custom shader registration, and zero-copy binding
-  composition. Native Python and Node/Electron alpha APIs, generated coverage,
-  and CPU external-surface composition already exist.
+- [Cross-language bindings](./cross-language-bindings-plan.md) tracks desktop
+  smoke coverage, editor-surface parity, the remaining browser JavaScript/WASM
+  work, custom shader registration, and zero-copy binding composition. Native
+  Python and Node/Electron alpha APIs, the packages on PyPI and npm, generated
+  coverage, and CPU external-surface composition already exist.
 - [HDR and wide-gamut output](./hdr-wide-gamut-display-proposal.md) tracks the
   remaining macOS EDR, Linux native-HDR, browser validation, and cross-platform
   output work. Color conversion, renderer output policies, SDR fallback,

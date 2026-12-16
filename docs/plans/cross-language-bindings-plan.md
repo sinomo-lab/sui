@@ -1,8 +1,8 @@
 # Cross-language bindings roadmap
 
 **Status:** Active. The native Python and Node/Electron alpha foundations, the
-browser WebAssembly build of the JavaScript package, and generated API
-coverage are implemented. Native package release, platform smoke coverage,
+browser WebAssembly build of the JavaScript package, generated API coverage,
+and the packages on PyPI and npm are implemented. Platform smoke coverage,
 exact editor-surface parity, a browser support matrix, custom WGSL, and
 zero-copy binding composition remain open.
 
@@ -22,7 +22,7 @@ release gates.
 | Native Python and Node/Electron API | Implemented alpha | Preserve lifecycle, state, resource, paint, semantics, animation, and rich-document contracts during release work. |
 | Generated APIs and widget classification | Implemented | Keep generation and coverage checks passing as public Rust APIs evolve. |
 | Exact portable widget parity | Partial | `VirtualTable` is bound directly over a thread-safe keyed `TableModel` with conformance tests. `TextSurface` uses `TextArea`; editor-surface behavior still needs dedicated contracts and tests. |
-| Native packages | Partial | Python: abi3 wheels for Windows x64, macOS arm64/x64, and Linux x64/aarch64 (`manylinux_2_28`) plus an sdist are built, tested from clean installs, and published by `.github/workflows/python.yml`. Node/Electron: artifact matrices, release CI, clean-install tests, and publication remain open. |
+| Native packages | Published alpha | Python: abi3 wheels for Windows x64, macOS arm64/x64, and Linux x64/aarch64 (`manylinux_2_28`) plus an sdist are built, tested from clean installs, and published by `.github/workflows/python.yml`. JavaScript: `sinomo-ui` and a prebuilt addon package for each of the same five platforms are built, tested from clean installs, and published by `.github/workflows/javascript.yml`. Supported Electron versions and signed or checksummed addons remain open. |
 | Desktop smoke coverage | Partial | Host-driven tests and examples exist; supported-platform real-window lifecycle/input/render coverage remains open. |
 | Browser JavaScript/WASM bindings | Implemented alpha | The JavaScript package's browser entry runs the same API on a WebAssembly build (`crates/sui-web`); a browser matrix, device-loss handling, browser accessibility, a bundler example, and a packed-package smoke test remain open. |
 | User shader registration | Not implemented | Built-in shader descriptors exist; custom WGSL validation, schemas, caching, and lifecycle handling remain open. |
@@ -155,23 +155,22 @@ Future work should preserve these boundaries:
 
 ### 1. Publish reproducible native packages
 
-**Status: partial.** The Python package is done: `.github/workflows/python.yml`
-builds abi3 wheels (CPython 3.10 and newer) for Windows x64, macOS arm64 and
-x64, and Linux x64 and aarch64 (`manylinux_2_28`) plus an sdist, installs each
-wheel in a clean environment on Python 3.10 and 3.14 to run the test suite
-and stubtest, and publishes with PyPI trusted publishing on `v*` tags, with a
-TestPyPI rehearsal by manual dispatch. Node/Electron has a native loader,
-package metadata, TypeScript declarations, and local build/consumer commands;
-its artifact production, installation validation, and release automation
-remain open.
+**Status: published.** Both packages publish from `v*` tags.
+`.github/workflows/python.yml` builds abi3 wheels (CPython 3.10 and newer) for
+Windows x64, macOS arm64 and x64, and Linux x64 and aarch64 (`manylinux_2_28`)
+plus an sdist, installs each wheel in a clean environment on Python 3.10 and
+3.14 to run the test suite and stubtest, and publishes with PyPI trusted
+publishing, with a TestPyPI rehearsal by manual dispatch.
+`.github/workflows/javascript.yml` builds the addon for the same five
+platforms, packs `sinomo-ui` and one addon package per platform with the
+TypeScript declarations and the license, installs the packed tarballs in a
+clean directory on Node 20 and 24 to run the test suite, and publishes with npm
+trusted publishing, with a rehearsal by manual dispatch.
 
-Node/Electron:
+Still open for Node/Electron:
 
-- select supported Node ABI, Electron, OS, and architecture combinations;
-- build signed/checksummed prebuilt `.node` artifacts;
-- exercise the native loader from packed tarballs in clean environments;
-- publish TypeScript declarations, package metadata, license files, and release
-  notes.
+- select the supported Electron versions;
+- sign or checksum the prebuilt `.node` artifacts.
 
 Shared exit criteria:
 

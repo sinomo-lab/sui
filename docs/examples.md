@@ -214,13 +214,15 @@ normal desktop execution, and current limitations.
 ## JavaScript examples
 
 The JavaScript package runs on Node.js and Electron through a napi-rs addon,
-and in browsers through a WebAssembly build. The examples below use the addon,
-which needs Rust 1.90 or newer, Node.js 20.19 or newer with npm, and the
-napi-rs CLI. The package and native binaries are not published yet, so build
-the addon locally first.
+and in browsers through a WebAssembly build. It is published on npm as
+`sinomo-ui`, with a prebuilt addon for each supported platform, so an
+application only needs `npm install sinomo-ui`.
 
-Install the compatible CLI once, then build and run every example from the
-workspace root:
+The examples in the checkout import the package from `crates/sui-js` itself,
+so they run against an addon built there. Building it needs Rust 1.90 or
+newer, Node.js 20.19 or newer with npm, and the napi-rs CLI. Install the
+compatible CLI once, then build and run every example from the workspace
+root:
 
 ```bash
 npm install --global @napi-rs/cli@3
