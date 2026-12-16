@@ -613,3 +613,29 @@ its size.
 Use `Icon` for a decorative or labeled glyph and `IconButton` for an action. An icon-only action
 must have a meaningful accessible label; its glyph name is not a substitute
 for the action name.
+
+An `IconButton` can change its icon while it is shown, so that an action
+confirms itself: a copy-link button that turns into a check mark, or a play button
+that becomes a pause button. `icon_when` reads the icon each time the button
+is drawn, and `set_icon` replaces it on a button the code holds. Either way
+the button stays the widget it was, with its focus and its hover and press
+state:
+
+```rust
+use sui::prelude::*;
+
+fn copy_button(copied: Signal<bool>) -> IconButton {
+    let shown = copied.clone();
+    IconButton::new(IconGlyph::Link, "Copy link")
+        .icon_when(move || {
+            if shown.get() {
+                IconGlyph::Check
+            } else {
+                IconGlyph::Link
+            }
+        })
+        .on_press(move || {
+            copied.set(true);
+        })
+}
+```

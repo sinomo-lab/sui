@@ -362,4 +362,12 @@ lightweight read-only data.
 | Static retained children that are costly to measure | `VirtualScrollView` with `estimated_item_heights` |
 | Large keyed interactive collection | `VirtualList` |
 | Large lightweight painter-delegate table | `VirtualTable` |
+
+A `ListView` is a bordered surface of its own unless it is told otherwise.
+`ListView::appearance(ListAppearance::Plain)` draws only the rows, for a list
+in a sidebar or a panel that already has a surface: no border or fill, rows
+flush with the list's edges unless it is given `padding`, and a rounded fill
+on the selected or hovered row in place of the edge-to-edge fill and accent
+bar. Python `list_view(..., appearance="plain")` and JavaScript
+`listView(..., { appearance: "plain" })` select the same look.
 | Hierarchical navigation | `TreeView` |

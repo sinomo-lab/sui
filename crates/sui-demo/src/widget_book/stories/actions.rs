@@ -19,7 +19,7 @@ pub(super) const STORIES: [Story; 6] = [
         id: "icon-button",
         title: "Icon button",
         api: "IconButton",
-        summary: "A compact, square action labeled by its icon and an accessible name.",
+        summary: "A compact, square action labeled by its icon and an accessible name. Its icon can change to confirm the action.",
         keywords: "toolbar glyph toggle selected",
         category: Category::Actions,
         build: icon_button,
@@ -219,7 +219,41 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
                 |row, glyph| row.with_child(IconButton::new(*glyph, format!("{glyph:?}"))),
             ),
         ),
+        // The two icons side by side, and a button that goes from one to the
+        // other when it is pressed.
+        strip(
+            "Changing icon",
+            vec![
+                (
+                    "Before",
+                    boxed(IconButton::new(IconGlyph::Link, "Copy link")),
+                ),
+                (
+                    "After",
+                    boxed(IconButton::new(IconGlyph::Check, "Link copied")),
+                ),
+                ("Press to change", boxed(confirming_button())),
+            ],
+        ),
     ]
+}
+
+/// A button that confirms a press by turning its icon into a check mark.
+/// Another press turns it back.
+fn confirming_button() -> IconButton {
+    let confirmed = Signal::new(false);
+    let shown = confirmed.clone();
+    IconButton::new(IconGlyph::Link, "Copy link and confirm")
+        .icon_when(move || {
+            if shown.get() {
+                IconGlyph::Check
+            } else {
+                IconGlyph::Link
+            }
+        })
+        .on_press(move || {
+            confirmed.update(|confirmed| *confirmed = !*confirmed);
+        })
 }
 
 fn action_card(_ctx: &StoryCtx) -> Vec<Section> {

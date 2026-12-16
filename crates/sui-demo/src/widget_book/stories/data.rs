@@ -10,7 +10,7 @@ pub(super) const STORIES: [Story; 8] = [
         id: "list-view",
         title: "List view",
         api: "ListView, ListItem",
-        summary: "Selectable rows with detail text, accents, trailing values, and custom content.",
+        summary: "Selectable rows with detail text, accents, trailing values, and custom content, framed or plain.",
         keywords: "rows list selection items",
         category: Category::Data,
         build: list_view,
@@ -130,6 +130,23 @@ fn list_view(ctx: &StoryCtx) -> Vec<Section> {
                     ])
                     .selected(0)
                     .enabled(false),
+            ),
+        ),
+        // No surface of its own: the rows sit on the page, flush with the
+        // list's edges, and the selected row is a rounded fill.
+        example(
+            "Plain",
+            SizedBox::new().width(360.0).height(132.0).child(
+                ListView::new("Plain assets list")
+                    .appearance(ListAppearance::Plain)
+                    .items([
+                        ListItem::new("Hero texture").detail("2048 x 2048 RGBA"),
+                        ListItem::new("Normals atlas").detail("Streaming mip chain"),
+                        ListItem::new("UI icon sheet")
+                            .detail("Tagged for export")
+                            .trailing("12 MB"),
+                    ])
+                    .selected(1),
             ),
         ),
     ]
