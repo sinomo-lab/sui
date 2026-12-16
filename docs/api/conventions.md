@@ -3,10 +3,8 @@
 [API guide](README.md)
 
 Built-in widgets are configured the same way, so what you learn on one carries
-to the next. This page states the conventions. New and changed widgets follow
-them; older widgets are moving to them through deprecations. The
-[migration plan](../plans/widget-api-conventions-plan.md) lists the widgets that
-still differ.
+to the next. This page states the conventions the built-in widgets follow, and
+names the exceptions where they apply.
 
 ## Builders and Getters
 
@@ -38,7 +36,10 @@ are not widgets: they read their own fields back under the field's name, as
 
 Methods without arguments are presets that set several properties at once,
 such as `Button::primary_action()` or `Checkbox::plain()`. A single on/off
-setting is a flag that takes a `bool`.
+setting is a flag that takes a `bool`. Four flags still take no argument:
+`ScrollView::retain_content_layer()`, `Motion::movement()`,
+`SingleChild::with_paint_boundary()`, and
+`RegisteredImage::without_mipmaps()`.
 
 ## Static, Polled, and Observed Values
 

@@ -12,9 +12,6 @@ documents and completed plans are removed.
   construction, CPU/offscreen updates, and native startup with explicit backend
   selection and diagnostic counters; broader native/fixture/profile coverage
   remains open.
-- [Widget API conventions migration](./widget-api-conventions-plan.md) moves
-  the built-in widgets onto the shared builder, event, and state vocabulary in
-  phases, deprecating old names along the way.
 - [Cross-language bindings](./cross-language-bindings-plan.md) tracks desktop
   smoke coverage, editor-surface parity, the remaining browser JavaScript/WASM
   work, custom shader registration, and zero-copy binding composition. Native
