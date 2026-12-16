@@ -14,7 +14,7 @@ operate.
 
 ```toml
 [dev-dependencies]
-sinomo-ui-testing = "0.7"
+sinomo-ui-testing = "0.8"
 ```
 
 Import application types and test helpers independently:

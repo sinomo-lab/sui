@@ -4,9 +4,17 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-16
 
-### Upgrading from 0.7.1
+This release makes `Flex` lay out the way CSS flexbox does, which moves some
+existing layouts, and lets a theme or any other value be given to part of a
+window with `ThemeScope` and `Provide`. Widgets choose the pointer cursor,
+rich documents lay out nested lists and tables and take a style sheet, and a
+`VirtualScrollView` can measure only the children near its viewport.
+
+### Upgrading from 0.7
+
+Update the SUI crates together to `0.8.0`.
 
 `Flex` follows CSS flexbox more closely, and four of the changes move
 existing layouts.
@@ -1112,3 +1120,4 @@ Initial public alpha release of the Rust workspace.
 [0.6.1]: https://github.com/sinomo-lab/sui/compare/v0.6.0...v0.6.1
 [0.7.0]: https://github.com/sinomo-lab/sui/compare/v0.6.1...v0.7.0
 [0.7.1]: https://github.com/sinomo-lab/sui/compare/v0.7.0...v0.7.1
+[0.8.0]: https://github.com/sinomo-lab/sui/compare/v0.7.1...v0.8.0

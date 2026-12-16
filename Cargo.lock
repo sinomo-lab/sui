@@ -945,7 +945,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3247,9 +3247,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -3540,9 +3540,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -4422,9 +4422,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4432,18 +4432,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4571,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
  "sinomo-ui-layout",
@@ -4586,14 +4586,14 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-animation"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
 ]
 
 [[package]]
 name = "sinomo-ui-avif"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "avif-parse",
  "avif-serialize",
@@ -4602,7 +4602,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-bench"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4620,7 +4620,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-bindings-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "png",
  "pollster 1.0.1",
@@ -4629,11 +4629,11 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-core"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "sinomo-ui-debug"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
  "sinomo-ui-layout",
@@ -4646,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-demo"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "console_error_panic_hook",
  "crossterm",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-js"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -4686,7 +4686,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-layout"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
  "sinomo-ui-scene",
@@ -4695,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-nodes"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
  "sinomo-ui-layout",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-platform"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -4738,7 +4738,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-python"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "pyo3",
  "sinomo-ui",
@@ -4748,11 +4748,11 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-reactive"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "sinomo-ui-render-wgpu"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "bytemuck",
  "fontdb 0.24.0",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-runtime"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "lru 0.19.0",
  "rustc-hash 2.1.3",
@@ -4793,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-scene"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "resvg",
  "sinomo-ui-core",
@@ -4802,7 +4802,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-tabler"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "roxmltree 0.21.2",
  "sinomo-ui-core",
@@ -4814,7 +4814,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-testing"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "exr",
  "png",
@@ -4831,7 +4831,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-text"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cosmic-text",
  "lru 0.19.0",
@@ -4845,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-tui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "sinomo-ui-core",
  "sinomo-ui-platform",
@@ -4853,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-web"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-webview"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "gtk",
  "sinomo-ui",
@@ -4875,7 +4875,7 @@ dependencies = [
 
 [[package]]
 name = "sinomo-ui-widgets"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "palette",
  "pulldown-cmark",
@@ -6823,7 +6823,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
