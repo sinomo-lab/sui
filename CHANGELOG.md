@@ -373,8 +373,9 @@ match by hand:
 - The web demo's accessibility mirror updates once the content has been still
   for a moment, and at least twice a second while it keeps moving. It was
   updated on every frame in which a node moved, so a scroll or an animation
-  rewrote the mirror sixty times a second. Automation and debug modes still
-  follow every frame.
+  rewrote the mirror sixty times a second. A window that is being resized
+  moves the mirror on the same schedule, where every frame of the resize
+  rewrote it too. Automation and debug modes still follow every frame.
 
 ### Testing
 

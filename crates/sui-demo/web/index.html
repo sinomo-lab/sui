@@ -1279,18 +1279,36 @@
         if (!mirrorFollowsEveryFrame) {
           window.__suiSnapshotNodeIntervalMs = MIRROR_QUIET_MS;
         }
-        let heldSnapshot = null;
-        let heldSince = 0;
-        let heldTimer = 0;
+        // Returns a function that calls `action` once it has itself not
+        // been called for the quiet time, and at the latest the longest lag
+        // after the first of a run of calls.
+        const whenQuiet = (action) => {
+          let since = 0;
+          let timer = 0;
+          return () => {
+            const now = performance.now();
+            if (!timer) {
+              since = now;
+            }
+            window.clearTimeout(timer);
+            timer = window.setTimeout(
+              () => {
+                timer = 0;
+                action();
+              },
+              Math.max(0, Math.min(MIRROR_QUIET_MS, MIRROR_MAX_LAG_MS - (now - since))),
+            );
+          };
+        };
 
-        const takeHeldSnapshot = () => {
-          heldTimer = 0;
+        let heldSnapshot = null;
+        const takeHeldSnapshotWhenQuiet = whenQuiet(() => {
           const json = heldSnapshot;
           heldSnapshot = null;
           if (json !== null) {
             takeSnapshot(json);
           }
-        };
+        });
 
         window.__suiPublishSnapshot = (json) => {
           const carriesNodes =
@@ -1299,16 +1317,8 @@
             takeSnapshot(json);
             return;
           }
-          const now = performance.now();
-          if (heldSnapshot === null) {
-            heldSince = now;
-          }
           heldSnapshot = json;
-          window.clearTimeout(heldTimer);
-          heldTimer = window.setTimeout(
-            takeHeldSnapshot,
-            Math.max(0, Math.min(MIRROR_QUIET_MS, MIRROR_MAX_LAG_MS - (now - heldSince))),
-          );
+          takeHeldSnapshotWhenQuiet();
         };
 
         const takeSnapshot = (json) => {
@@ -1397,7 +1407,13 @@
           window.__sui = api;
         }
 
-        window.addEventListener("resize", scheduleMirrorUpdate);
+        // A resize moves the mirror's elements with the canvas. A window
+        // that is being dragged to a new size sends the event on every
+        // frame, so the mirror follows it as it follows the node list.
+        window.addEventListener(
+          "resize",
+          mirrorFollowsEveryFrame ? scheduleMirrorUpdate : whenQuiet(scheduleMirrorUpdate),
+        );
         document.addEventListener("DOMContentLoaded", scheduleMirrorUpdate, { once: true });
       })();
     </script>

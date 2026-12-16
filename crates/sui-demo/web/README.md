@@ -69,6 +69,7 @@ scroll or an animation, the page asks the app for a node list at most every
 100 ms through `window.__suiSnapshotNodeIntervalMs`. It updates the mirror
 once the content has been still for 100 ms, and every 500 ms while it keeps
 moving, so the mirror matches the canvas again shortly after motion stops.
+A window that is being resized moves the mirror on the same schedule.
 `?semantic-dom=automation` and `?sui-debug=1` follow every frame, as tests
 that read the nodes need. `?canvas-only=1` turns the mirror off.
 
