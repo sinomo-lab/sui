@@ -159,7 +159,7 @@ fn snapshot_continuous_motion_profile() {
             frame
                 .scene
                 .translate(sui_core::Vector::new(index as f32 * 0.1, 0.0));
-            engine.begin_frame();
+            engine.begin_frame(frame.window_id);
             let start = Instant::now();
             let submission = compositor
                 .prepare_frame_submission(&frame, &mut engine, 0.0)

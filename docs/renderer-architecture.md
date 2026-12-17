@@ -158,7 +158,12 @@ There are two important caches today:
 The shaped-layout cache uses LRU eviction with limits of 4,096 entries and
 32 MiB of estimated layout-owned allocations. Shared font data is excluded
 from this estimate. Oversized layouts bypass the cache; persistent handles
-and immutable frames keep their own references.
+and immutable frames keep their own references. Text that changes from frame
+to frame leaves layouts behind that nothing asks for again, so once the cache
+holds more than 4 MiB, each new frame also drops the layouts that none of the
+last sixteen frames used. The runtime and the renderer count the frames of
+their text systems with `TextSystem::begin_frame`; windows that draw in turn
+count as one frame.
 
 Each window's CPU path caches have separate limits for tessellated meshes and
 analytic geometry: 8,192 entries and 32 MiB per cache, with eviction after 120

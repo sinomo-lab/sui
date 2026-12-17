@@ -126,6 +126,12 @@ text, layout-affecting span and paragraph styles, resolved faces, and optional
 box size. Paint-only color changes can reuse the same geometry. Cache counters
 are available through `TextSystem::layout_cache_snapshot`.
 
+The cache keeps what recent frames used and a few megabytes of older layouts.
+A `TextSystem` used outside the runtime has no frames of its own and keeps
+layouts up to its entry and byte limits; call `TextSystem::begin_frame` once
+for each frame of each window to have it drop the layouts that changing text
+leaves behind.
+
 Shaping is retained separately from final layout. Each font context owns an LRU
 of prepared paragraphs with exact typed text/style keys, plus an LRU of intrinsic
 glyph metrics keyed by resolved font ID and glyph ID. A changed width reuses the

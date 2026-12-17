@@ -321,9 +321,9 @@ fn cached_packets_keep_their_atlas_pages_live_without_rasterizing_glyphs() {
     });
     let mut engine = TextEngine::new().unwrap();
     let mut compositor = RetainedCompositorState::default();
-    engine.begin_frame();
+    engine.begin_frame(frame.window_id);
     prepare_with_compositor(&frame, &mut engine, &mut compositor).unwrap();
-    engine.begin_frame();
+    engine.begin_frame(frame.window_id);
     prepare_with_compositor(&frame, &mut engine, &mut compositor).unwrap();
     assert_eq!(compositor.last_frame_stats.packet_build_count, 0);
     assert_eq!(

@@ -497,6 +497,8 @@ impl Runtime {
         let font_registry = Arc::clone(self.resources.fonts());
         let image_registry = Arc::clone(self.resources.images());
         let window = self.window_mut(window_id)?;
+        // Lets the layout cache drop what earlier frames left behind.
+        text_system.begin_frame(window_id);
         window.repaint_for_render_options();
         window.drain_reactive_invalidations();
         Ok(window.render(text_system, font_registry, image_registry))

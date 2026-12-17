@@ -37,6 +37,7 @@ use sui_core::Result;
 use sui_core::Size;
 use sui_core::Transform;
 use sui_core::Vector;
+use sui_core::WindowId;
 use sui_scene::TextRenderCoveragePolicy;
 use sui_scene::TextRenderHinting;
 use sui_scene::TextRenderPolicy;
@@ -202,10 +203,13 @@ impl TextEngine {
         self.coverage_policy = policy.normalized();
     }
 
-    pub(crate) fn begin_frame(&mut self) {
+    pub(crate) fn begin_frame(&mut self, window_id: WindowId) {
         self.frame_stats = TextFrameStats::default();
         // New frame: advance the clock used to age atlas pages for LRU eviction.
         self.frame_counter = self.frame_counter.wrapping_add(1);
+        // Text runs that a scene carries unshaped are laid out here, and
+        // their layouts age by the frames of the windows that draw them.
+        self.system.begin_frame(window_id);
     }
 
     pub(crate) fn frame_stats(&self) -> TextFrameStats {

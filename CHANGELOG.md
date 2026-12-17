@@ -263,6 +263,15 @@ match by hand:
   paragraph. Lines wrap that much sooner and begin that much further in, from
   the left, or from the right in a right-to-left paragraph. Hit tests,
   selection, and measurement follow.
+- The text layout cache drops the layouts that changing text leaves behind.
+  A counter, a column that reflows, or a field being typed into makes a new
+  layout in every frame that nothing asks for again, and these stayed until
+  the cache reached its limit of 32 MiB. Once the cache holds more than
+  4 MiB, each new frame now drops the layouts that none of the last sixteen
+  frames used. In the web demo the animation page holds 52 MiB of memory
+  where it grew to 83 MiB. `TextSystem::begin_frame` counts the frames; the
+  runtime and the renderer call it, and a `TextSystem` used on its own keeps
+  layouts up to its limits unless it is called.
 
 ### Widgets
 

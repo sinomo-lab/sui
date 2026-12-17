@@ -111,7 +111,7 @@ impl WgpuRenderer {
             text_engine.set_text_coverage_policy(text_coverage_policy);
             text_engine.lcd_blending_supported = lcd_blending_supported;
             text_engine.set_diagnostics_enabled(diagnostics_enabled);
-            text_engine.begin_frame();
+            text_engine.begin_frame(frame.window_id);
             let compositor = self.compositors.entry(frame.window_id).or_default();
             compositor.set_diagnostics_enabled(diagnostics_enabled);
             let submission =

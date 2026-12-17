@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use sui_core::{Error, Result, Size};
+use sui_core::{Error, Result, Size, WindowId};
 
 use crate::{
     FontRegistry,
@@ -342,6 +342,22 @@ impl TextSystem {
             .unwrap_or_default()
     }
 
+    /// Tells the text system that a window begins a frame.
+    ///
+    /// The layout cache counts frames to tell the layouts in use from those
+    /// that changing text has left behind. Once it holds more than a few
+    /// megabytes, a new frame drops the layouts that none of the last
+    /// sixteen frames used, least recently used first. Windows that draw in
+    /// turn count as one frame, which ends when one of them begins its next.
+    ///
+    /// A text system that is never told of a frame keeps layouts up to its
+    /// entry and byte limits only.
+    pub fn begin_frame(&self, window_id: WindowId) {
+        if let Ok(mut cache) = self.layout_cache.lock() {
+            cache.begin_frame(window_id);
+        }
+    }
+
     fn shape_text_internal(
         &self,
         request: TextLayoutRequest,
@@ -660,5 +676,93 @@ mod cache_tests {
         let snapshot = system.layout_cache_snapshot();
         assert!(snapshot.entries > 0 && snapshot.entries < 100);
         assert_eq!(snapshot.misses, 100);
+    }
+
+    fn shape(system: &TextSystem, fonts: &FontRegistry, text: impl Into<String>) {
+        system
+            .shape_text(text, Size::new(200.0, 40.0), TextStyle::default(), fonts)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_frame_drops_the_layouts_that_changing_text_left_behind() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(
+                TextLayoutCache::with_limits(1_000, usize::MAX).with_idle_limit(0),
+            ),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        let kept = crate::cache::IDLE_LAYOUT_FRAMES as usize;
+        let frames = kept + 10;
+        // A number that is different in every frame, beside a label that stays.
+        for frame in 0..frames {
+            system.begin_frame(window);
+            shape(&system, &fonts, format!("{frame} ms"));
+            shape(&system, &fonts, "Frame time");
+        }
+
+        // The label, and the numbers of the last frames.
+        let snapshot = system.layout_cache_snapshot();
+        assert_eq!(snapshot.entries, 1 + kept);
+        assert_eq!(snapshot.hits, frames - 1);
+        shape(&system, &fonts, format!("{} ms", frames - kept));
+        shape(&system, &fonts, format!("{} ms", frames - 1));
+        assert_eq!(system.layout_cache_snapshot().hits, frames + 1);
+        shape(&system, &fonts, format!("{} ms", frames - kept - 1));
+        assert_eq!(system.layout_cache_snapshot().misses, snapshot.misses + 1);
+    }
+
+    #[test]
+    fn layouts_within_the_idle_limit_outlast_the_frames_that_used_them() {
+        let system = TextSystem::default();
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+        for index in 0..20 {
+            shape(&system, &fonts, format!("Row {index}"));
+        }
+        for _ in 0..crate::cache::IDLE_LAYOUT_FRAMES + 10 {
+            system.begin_frame(window);
+        }
+
+        let before = system.layout_cache_snapshot();
+        assert_eq!(before.entries, 20);
+        for index in 0..20 {
+            shape(&system, &fonts, format!("Row {index}"));
+        }
+        let after = system.layout_cache_snapshot();
+        assert_eq!(after.hits, before.hits + 20);
+        assert_eq!(after.misses, before.misses);
+    }
+
+    #[test]
+    fn windows_that_draw_in_turn_count_as_one_frame() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(
+                TextLayoutCache::with_limits(1_000, usize::MAX).with_idle_limit(0),
+            ),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        // More windows than the frames a layout may sit unused for: were
+        // each window's frame the cache's own, a window would find its
+        // layout dropped by the time its turn came round again.
+        let windows: Vec<WindowId> = (1..=crate::cache::IDLE_LAYOUT_FRAMES + 4)
+            .map(WindowId::new)
+            .collect();
+        // Each window lays its own text out again in each of its frames.
+        for _ in 0..6 {
+            for &window in &windows {
+                system.begin_frame(window);
+                shape(&system, &fonts, format!("Window {}", window.get()));
+            }
+        }
+
+        let snapshot = system.layout_cache_snapshot();
+        assert_eq!(snapshot.entries, windows.len());
+        assert_eq!(snapshot.misses, windows.len());
+        assert_eq!(snapshot.hits, 5 * windows.len());
     }
 }

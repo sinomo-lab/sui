@@ -7,7 +7,7 @@ use std::{
 // to be fast; every label paint looks its layout up.
 use rustc_hash::FxBuildHasher;
 
-use sui_core::{FontHandle, Size};
+use sui_core::{FontHandle, Size, WindowId};
 
 use crate::{
     font::FaceCacheKey,
@@ -210,15 +210,40 @@ impl TextLayoutCacheKey {
 const MAX_LAYOUT_ENTRIES: usize = 4_096;
 const MAX_LAYOUT_BYTES: usize = 32 * 1024 * 1024;
 
+// Text that changes from frame to frame, as a counter, a reflowing column or
+// a field being typed into does, leaves a layout behind each time that
+// nothing asks for again. Left to the limits above, those fill the cache.
+// Once the cache holds more than `MAX_IDLE_LAYOUT_BYTES`, a new frame drops
+// the layouts that none of the last `IDLE_LAYOUT_FRAMES` frames used, least
+// recently used first. What those frames used stays whatever it adds up to:
+// a frame never loses a layout it is working with, and text that moves back
+// and forth, as a column does around a shape that drifts past it, finds the
+// layouts of a moment ago.
+const MAX_IDLE_LAYOUT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const IDLE_LAYOUT_FRAMES: u64 = 16;
+
 #[derive(Debug)]
 pub(crate) struct TextLayoutCache {
-    entries: lru::LruCache<u64, Vec<TextLayoutCacheEntry>>,
+    entries: lru::LruCache<u64, TextLayoutCacheBucket>,
     entry_count: usize,
     retained_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    max_idle_bytes: usize,
+    frame: u64,
+    // The windows that have begun a frame since the cache's frame began.
+    frame_windows: Vec<WindowId>,
     hits: usize,
     misses: usize,
+}
+
+/// The layouts whose keys share a hash. Looking one up or storing one makes
+/// the bucket the most recently used, so the order of the buckets is also
+/// the order of the frames that used them last.
+#[derive(Debug, Default)]
+struct TextLayoutCacheBucket {
+    last_used_frame: u64,
+    entries: Vec<TextLayoutCacheEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -318,9 +343,49 @@ impl TextLayoutCache {
             retained_bytes: 0,
             max_entries,
             max_bytes,
+            max_idle_bytes: MAX_IDLE_LAYOUT_BYTES,
+            frame: 0,
+            frame_windows: Vec::new(),
             hits: 0,
             misses: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_idle_limit(mut self, max_idle_bytes: usize) -> Self {
+        self.max_idle_bytes = max_idle_bytes;
+        self
+    }
+
+    /// A window begins a frame. The cache's own frame ends when a window
+    /// begins its second frame within it, so that windows drawing in turn
+    /// count as one frame and none of them ages what another is using.
+    pub(crate) fn begin_frame(&mut self, window_id: WindowId) {
+        if self.frame_windows.contains(&window_id) {
+            self.frame_windows.clear();
+            self.frame += 1;
+            while self.retained_bytes > self.max_idle_bytes
+                && self.entries.peek_lru().is_some_and(|(_, bucket)| {
+                    self.frame - bucket.last_used_frame >= IDLE_LAYOUT_FRAMES
+                })
+            {
+                self.evict_lru();
+            }
+        }
+        self.frame_windows.push(window_id);
+    }
+
+    fn evict_lru(&mut self) -> bool {
+        let Some((_, bucket)) = self.entries.pop_lru() else {
+            return false;
+        };
+        self.entry_count -= bucket.entries.len();
+        self.retained_bytes -= bucket
+            .entries
+            .iter()
+            .map(|entry| entry.retained_bytes)
+            .sum::<usize>();
+        true
     }
 
     pub(crate) fn snapshot(&self) -> TextLayoutCacheSnapshot {
@@ -339,11 +404,13 @@ impl TextLayoutCache {
     ) -> Option<TextLayout> {
         let hash =
             TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
+        let frame = self.frame;
         let cached = self
             .entries
-            .get(&hash)
+            .get_mut(&hash)
             .and_then(|bucket| {
-                bucket.iter().find(|entry| {
+                bucket.last_used_frame = frame;
+                bucket.entries.iter().find(|entry| {
                     entry
                         .key
                         .matches_document(document, span_face_keys, box_size)
@@ -372,17 +439,16 @@ impl TextLayoutCache {
         if retained_bytes > self.max_bytes || self.max_entries == 0 {
             return;
         }
-        if let Some(existing) = self
+        let bucket = self
             .entries
-            .get_mut(&hash)
-            .and_then(|bucket| bucket.iter_mut().find(|entry| entry.key == key))
-        {
+            .get_or_insert_mut(hash, TextLayoutCacheBucket::default);
+        bucket.last_used_frame = self.frame;
+        if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
             existing.layout = layout;
             existing.retained_bytes = retained_bytes;
         } else {
-            let bucket = self.entries.get_or_insert_mut(hash, Vec::new);
-            bucket.push(TextLayoutCacheEntry {
+            bucket.entries.push(TextLayoutCacheEntry {
                 key,
                 layout,
                 retained_bytes,
@@ -391,14 +457,9 @@ impl TextLayoutCache {
         }
         self.retained_bytes += retained_bytes;
         while self.entry_count > self.max_entries || self.retained_bytes > self.max_bytes {
-            let Some((_, bucket)) = self.entries.pop_lru() else {
+            if !self.evict_lru() {
                 break;
-            };
-            self.entry_count -= bucket.len();
-            self.retained_bytes -= bucket
-                .iter()
-                .map(|entry| entry.retained_bytes)
-                .sum::<usize>();
+            }
         }
     }
 }
