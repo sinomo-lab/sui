@@ -268,7 +268,7 @@ match by hand:
   layout in every frame that nothing asks for again, and these stayed until
   the cache reached its limit of 32 MiB. Once the cache holds more than
   4 MiB, each new frame now drops the layouts that none of the last sixteen
-  frames used. In the web demo the animation page holds 52 MiB of memory
+  frames used. In the web demo the animation page holds 53 MiB of memory
   where it grew to 83 MiB. `TextSystem::begin_frame` counts the frames; the
   runtime and the renderer call it, and a `TextSystem` used on its own keeps
   layouts up to its limits unless it is called.
@@ -276,7 +276,7 @@ match by hand:
   and `try_from_bytes`, and so `register_font_bytes`, copied them into a new
   allocation, which had a large font in memory twice while it was registered.
   A WebAssembly module never returns that memory: the web demo, which
-  registers 26 MiB of fonts, holds 38 MiB once it has started where it held
+  registers 26 MiB of fonts, holds 39 MiB once it has started where it held
   51 MiB. `RegisteredFont::shared_bytes` and `ResolvedTextFace::shared_bytes`
   are deprecated, since what they return is now a copy. Borrow the bytes
   with `bytes`, or clone the font or the face, which shares them.
