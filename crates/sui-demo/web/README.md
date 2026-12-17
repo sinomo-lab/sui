@@ -110,6 +110,17 @@ Notes:
   so normal `trunk serve` development keeps using the original assets.
 - The watch config includes the `sinomo-ui-demo` package and the workspace root so edits in the Rust sources trigger rebuilds.
 
+Measured benchmark
+
+The frame interval the page reports says whether frames kept coming, not what
+each one cost. `tools/web-bench` drives a prepared `dist` in Chrome and
+measures the main-thread time of every frame against a 120 Hz budget, the
+page's start, and its Wasm memory, and compares two builds:
+
+  npm run web:bench -- --output target/web-bench/results
+
+See `tools/web-bench/README.md`.
+
 Editorial browser regression check
 
 With a web demo running, exercise opening the Editorial engine, animated reflow,
