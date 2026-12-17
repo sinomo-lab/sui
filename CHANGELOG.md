@@ -393,6 +393,11 @@ match by hand:
   rewrote the mirror sixty times a second. A window that is being resized
   moves the mirror on the same schedule, where every frame of the resize
   rewrote it too. Automation and debug modes still follow every frame.
+- A web app's memory grows a megabyte at a time. The allocator grows a
+  WebAssembly memory by the 64 KiB page it is short of, and a browser takes
+  about as long over each growth whatever its size, so a frame that needed a
+  megabyte more paid for sixteen of them. Each frame now makes sure of a
+  megabyte of free memory before it starts.
 
 ### Testing
 

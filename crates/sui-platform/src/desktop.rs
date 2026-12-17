@@ -1674,6 +1674,9 @@ impl DesktopApp {
             window.present_pending = false;
         }
 
+        #[cfg(target_arch = "wasm32")]
+        reserve_heap_headroom();
+
         self.update_clock();
         self.runtime.tick(self.frame_clock);
 
@@ -3292,6 +3295,25 @@ fn remove_pointer_button(buttons: PointerButtons, removed: PointerButton) -> Poi
     }
 
     next
+}
+
+/// Free heap that a web frame makes sure of before it starts.
+#[cfg(target_arch = "wasm32")]
+const HEAP_HEADROOM_BYTES: usize = 1024 * 1024;
+
+/// Makes the allocator hold [`HEAP_HEADROOM_BYTES`] of free memory in one
+/// piece. The allocator grows a WebAssembly memory by the 64 KiB page it is
+/// short of, and each growth costs the browser about as much whatever its
+/// size, so a frame that needs a megabyte more would otherwise pay for
+/// sixteen of them. Asking for the piece and giving it straight back grows
+/// the memory once, by all of it, and only when there is no such piece.
+#[cfg(target_arch = "wasm32")]
+fn reserve_heap_headroom() {
+    let mut headroom = Vec::<u8>::new();
+    // A memory that cannot grow any further leaves the frame what it has.
+    let _ = headroom.try_reserve_exact(HEAP_HEADROOM_BYTES);
+    // Without this the compiler removes an allocation that nothing reads.
+    std::hint::black_box(&headroom);
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
