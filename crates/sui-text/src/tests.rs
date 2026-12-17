@@ -12,9 +12,9 @@ fn load_test_font() -> RegisteredFont {
     RegisteredFont::from_bytes(include_bytes!("../assets/NotoSans-Regular.ttf").to_vec())
 }
 
-fn assert_same_font_data(actual: std::sync::Arc<[u8]>, expected: std::sync::Arc<[u8]>) {
+fn assert_same_font_data(actual: &[u8], expected: &[u8]) {
     assert!(
-        actual.as_ref() == expected.as_ref(),
+        actual == expected,
         "font bytes differ: actual_len={}, expected_len={}",
         actual.len(),
         expected.len()
@@ -53,7 +53,7 @@ fn load_distinct_test_fonts() -> Option<(RegisteredFont, RegisteredFont)> {
 
     for left_index in 0..fonts.len() {
         for right_index in (left_index + 1)..fonts.len() {
-            if fonts[left_index].shared_bytes() != fonts[right_index].shared_bytes()
+            if fonts[left_index].bytes() != fonts[right_index].bytes()
                 || fonts[left_index].face_index() != fonts[right_index].face_index()
             {
                 return Some((fonts[left_index].clone(), fonts[right_index].clone()));
@@ -231,9 +231,37 @@ fn text_system_uses_registered_font_handles() {
         fonts.get(handle).unwrap().face_index()
     );
     assert_same_font_data(
-        layout.run_face(0).shared_bytes(),
-        fonts.get(handle).unwrap().shared_bytes(),
+        layout.run_face(0).bytes(),
+        fonts.get(handle).unwrap().bytes(),
     );
+}
+
+#[test]
+fn a_registered_font_keeps_the_buffer_it_was_given() {
+    let bytes = include_bytes!("../assets/NotoSans-Regular.ttf").to_vec();
+    let given = bytes.as_ptr() as usize;
+    let font = RegisteredFont::try_from_bytes(bytes).unwrap();
+    // The font reads the bytes where they were, not from a copy of them.
+    assert_eq!(font.data_ptr(), given);
+
+    let system = TextSystem::new();
+    let handle = FontHandle::new(19);
+    let mut fonts = FontRegistry::new();
+    fonts.insert(handle, font);
+    let layout = system
+        .shape_text(
+            "registered",
+            Size::new(160.0, 28.0),
+            TextStyle {
+                font: Some(handle),
+                ..TextStyle::new(Color::WHITE)
+            },
+            &fonts,
+        )
+        .unwrap();
+    // So do the registry's copy of the font and the face a layout was shaped with.
+    assert_eq!(fonts.get(handle).unwrap().data_ptr(), given);
+    assert_eq!(layout.run_face(0).data_ptr(), given);
 }
 
 #[test]
@@ -266,8 +294,8 @@ fn woff_and_woff2_fonts_are_decoded_and_shape_text() {
             )
             .unwrap();
         assert_same_font_data(
-            layout.run_face(0).shared_bytes(),
-            fonts.get(handle).unwrap().shared_bytes(),
+            layout.run_face(0).bytes(),
+            fonts.get(handle).unwrap().bytes(),
         );
     }
 }
@@ -374,12 +402,9 @@ fn registered_face_cache_is_scoped_per_font_registry() {
         )
         .unwrap();
 
-    assert_same_font_data(first.run_face(0).shared_bytes(), first_font.shared_bytes());
+    assert_same_font_data(first.run_face(0).bytes(), first_font.bytes());
     assert_eq!(first.run_face(0).face_index(), first_font.face_index());
-    assert_same_font_data(
-        second.run_face(0).shared_bytes(),
-        second_font.shared_bytes(),
-    );
+    assert_same_font_data(second.run_face(0).bytes(), second_font.bytes());
     assert_eq!(second.run_face(0).face_index(), second_font.face_index());
 }
 
@@ -627,10 +652,7 @@ fn text_system_reuses_cached_registered_font_layouts_across_color_changes() {
     assert_eq!(second.id(), layout.id());
     assert_eq!(second.version(), layout.version());
     assert_eq!(second.glyphs(), layout.glyphs());
-    assert_same_font_data(
-        second.run_face(0).shared_bytes(),
-        layout.run_face(0).shared_bytes(),
-    );
+    assert_same_font_data(second.run_face(0).bytes(), layout.run_face(0).bytes());
 }
 
 #[test]
@@ -756,20 +778,20 @@ fn fallback_layout_exposes_non_explicit_faces_on_runs_and_glyphs() {
         )
         .unwrap();
 
-    let primary_bytes = explicit_font.shared_bytes();
+    let primary_bytes = explicit_font.bytes();
     assert!(layout.faces().len() >= 2);
     assert!(
         layout
             .runs()
             .iter()
             .enumerate()
-            .any(|(index, _)| { layout.run_face(index).shared_bytes() != primary_bytes })
+            .any(|(index, _)| { layout.run_face(index).bytes() != primary_bytes })
     );
     assert!(
         layout
             .glyphs()
             .iter()
-            .any(|glyph| layout.glyph_face(glyph).shared_bytes() != primary_bytes)
+            .any(|glyph| layout.glyph_face(glyph).bytes() != primary_bytes)
     );
     for glyph in layout.glyphs() {
         assert_eq!(glyph.face_index, layout.runs()[glyph.run_index].face_index);
@@ -809,13 +831,13 @@ fn fallback_faces_keep_stable_shared_bytes_across_layout_builds() {
         )
         .unwrap();
 
-    let primary_bytes = explicit_font.shared_bytes();
+    let primary_bytes = explicit_font.bytes();
     let first_fallback = first
         .glyphs()
         .iter()
         .find_map(|glyph| {
             let face = first.glyph_face(glyph);
-            (face.shared_bytes() != primary_bytes).then(|| face.clone())
+            (face.bytes() != primary_bytes).then(|| face.clone())
         })
         .expect("expected fallback glyph face in first layout");
     let second_fallback = second
@@ -823,17 +845,14 @@ fn fallback_faces_keep_stable_shared_bytes_across_layout_builds() {
         .iter()
         .find_map(|glyph| {
             let face = second.glyph_face(glyph);
-            (face.shared_bytes() != primary_bytes).then(|| face.clone())
+            (face.bytes() != primary_bytes).then(|| face.clone())
         })
         .expect("expected fallback glyph face in second layout");
 
     assert_eq!(first_fallback.face_index(), second_fallback.face_index());
     assert_eq!(first_fallback.data_len(), second_fallback.data_len());
     assert_eq!(first_fallback.data_ptr(), second_fallback.data_ptr());
-    assert_eq!(
-        first_fallback.shared_bytes(),
-        second_fallback.shared_bytes()
-    );
+    assert_eq!(first_fallback.bytes(), second_fallback.bytes());
 }
 
 #[test]

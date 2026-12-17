@@ -63,7 +63,7 @@ fn bundled_fonts_shape_mixed_scripts_using_portable_fallback_faces() {
             layout
                 .glyphs()
                 .iter()
-                .any(|glyph| { layout.glyph_face(glyph).shared_bytes().as_ref() == expected })
+                .any(|glyph| { layout.glyph_face(glyph).bytes() == expected })
         );
     }
     for direction in [

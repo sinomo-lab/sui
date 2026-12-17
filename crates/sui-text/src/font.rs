@@ -97,9 +97,72 @@ mod attrs_mapping_tests {
     }
 }
 
+/// The bytes of a font, shared by the registered font, the faces resolved
+/// from it, and the font database.
+///
+/// It holds the buffer the bytes arrived in. Copying a `Vec` into a slice
+/// of its own would have a font in memory twice while it is registered, and
+/// a WebAssembly module never gives back the memory that takes.
+///
+/// Shaping and drawing read the bytes for every glyph, so the two kinds of
+/// buffer are told apart here rather than behind a trait object.
+#[derive(Clone)]
+enum FontData {
+    Buffer(Arc<Vec<u8>>),
+    Slice(Arc<[u8]>),
+}
+
+impl FontData {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Buffer(data) => data,
+            Self::Slice(data) => data,
+        }
+    }
+
+    /// The bytes as a source for the font database, which shares them.
+    fn source(&self) -> fontdb::Source {
+        match self {
+            Self::Buffer(data) => fontdb::Source::Binary(Arc::clone(data) as _),
+            Self::Slice(data) => fontdb::Source::Binary(Arc::new(Arc::clone(data))),
+        }
+    }
+}
+
+impl From<Vec<u8>> for FontData {
+    fn from(data: Vec<u8>) -> Self {
+        Self::Buffer(Arc::new(data))
+    }
+}
+
+impl From<Arc<[u8]>> for FontData {
+    fn from(data: Arc<[u8]>) -> Self {
+        Self::Slice(data)
+    }
+}
+
+impl PartialEq for FontData {
+    fn eq(&self, other: &Self) -> bool {
+        let (left, right) = (self.bytes(), other.bytes());
+        std::ptr::eq(left, right) || left == right
+    }
+}
+
+impl Eq for FontData {}
+
+impl std::fmt::Debug for FontData {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FontData")
+            .field("len", &self.bytes().len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredFont {
-    data: Arc<[u8]>,
+    data: FontData,
     face_index: u32,
 }
 
@@ -115,7 +178,7 @@ impl RegisteredFont {
             _ => data,
         };
         Self {
-            data: Arc::<[u8]>::from(data),
+            data: FontData::from(data),
             face_index: 0,
         }
     }
@@ -136,7 +199,7 @@ impl RegisteredFont {
             ));
         }
         Ok(Self {
-            data: Arc::<[u8]>::from(data),
+            data: FontData::from(data),
             face_index: 0,
         })
     }
@@ -144,7 +207,7 @@ impl RegisteredFont {
     /// The font's family name, preferring its typographic family, when the
     /// font names one.
     pub fn family_name(&self) -> Option<String> {
-        face_family_name(&self.data, self.face_index)
+        face_family_name(self.bytes(), self.face_index)
     }
 
     pub const fn with_face_index(mut self, face_index: u32) -> Self {
@@ -153,23 +216,36 @@ impl RegisteredFont {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.data
+        self.data.bytes()
     }
 
+    /// A copy of the font's bytes.
+    #[deprecated(
+        since = "0.8.0",
+        note = "copies the font; borrow it with `bytes`, or clone the `RegisteredFont`, which shares it"
+    )]
     pub fn shared_bytes(&self) -> Arc<[u8]> {
-        Arc::clone(&self.data)
+        Arc::from(self.bytes())
     }
 
     pub fn data_ptr(&self) -> usize {
-        self.data.as_ptr() as usize
+        self.bytes().as_ptr() as usize
     }
 
     pub fn data_len(&self) -> usize {
-        self.data.len()
+        self.bytes().len()
     }
 
     pub const fn face_index(&self) -> u32 {
         self.face_index
+    }
+
+    /// A face of this font, sharing its bytes.
+    fn face(&self, face_index: u32) -> ResolvedTextFace {
+        ResolvedTextFace {
+            data: self.data.clone(),
+            face_index,
+        }
     }
 }
 
@@ -227,29 +303,45 @@ impl FontRegistry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTextFace {
-    data: Arc<[u8]>,
+    data: FontData,
     face_index: u32,
 }
 
 impl ResolvedTextFace {
     pub fn from_bytes(data: Arc<[u8]>, face_index: u32) -> Self {
-        Self { data, face_index }
+        Self {
+            data: FontData::from(data),
+            face_index,
+        }
+    }
+
+    /// A face of a font the font database holds, with a copy of its bytes.
+    fn from_database(font_data: &[u8], face_index: u32) -> Self {
+        Self {
+            data: FontData::from(font_data.to_vec()),
+            face_index,
+        }
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.data
+        self.data.bytes()
     }
 
     pub fn data_ptr(&self) -> usize {
-        self.data.as_ptr() as usize
+        self.bytes().as_ptr() as usize
     }
 
     pub fn data_len(&self) -> usize {
-        self.data.len()
+        self.bytes().len()
     }
 
+    /// A copy of the face's bytes.
+    #[deprecated(
+        since = "0.8.0",
+        note = "copies the font; borrow it with `bytes`, or clone the `ResolvedTextFace`, which shares it"
+    )]
     pub fn shared_bytes(&self) -> Arc<[u8]> {
-        Arc::clone(&self.data)
+        Arc::from(self.bytes())
     }
 
     pub const fn face_index(&self) -> u32 {
@@ -474,9 +566,7 @@ impl FontContext {
         let face = self
             .font_system
             .db()
-            .with_face_data(font_id, |font_data, face_index| {
-                ResolvedTextFace::from_bytes(Arc::<[u8]>::from(font_data.to_vec()), face_index)
-            })
+            .with_face_data(font_id, ResolvedTextFace::from_database)
             .ok_or_else(|| {
                 Error::new("failed to access font face data from cosmic-text database")
             })?;
@@ -539,9 +629,7 @@ impl TextSystemState {
             .ok_or_else(|| Error::new("failed to locate a font for text rendering"))?;
 
         let default_face = font_db
-            .with_face_data(default_font, |font_data, face_index| {
-                ResolvedTextFace::from_bytes(Arc::<[u8]>::from(font_data.to_vec()), face_index)
-            })
+            .with_face_data(default_font, ResolvedTextFace::from_database)
             .ok_or_else(|| Error::new("failed to access fallback system font data"))?;
         let mut shared_faces = HashMap::new();
         shared_faces.insert(default_font, default_face.clone());
@@ -565,17 +653,13 @@ impl TextSystemState {
         let mut explicit_faces = HashMap::new();
 
         for (handle, font) in &font_registry.fonts {
-            let ids =
-                font_db.load_font_source(fontdb::Source::Binary(Arc::new(font.shared_bytes())));
+            let ids = font_db.load_font_source(font.data.source());
             let mut family_name = None;
             for id in ids {
                 let face_info = font_db.face(id).ok_or_else(|| {
                     Error::new("failed to register custom font face in text database")
                 })?;
-                explicit_faces.insert(
-                    id,
-                    ResolvedTextFace::from_bytes(font.shared_bytes(), face_info.index),
-                );
+                explicit_faces.insert(id, font.face(face_info.index));
 
                 if face_info.index == font.face_index() {
                     family_name = Some(
