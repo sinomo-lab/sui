@@ -242,9 +242,9 @@ The first built-in consumers are intentionally narrow:
 | `Switch` | Emissive on-state indicator styling. |
 | `Popover` | Elevated surface/border styling and an optional arrival pulse. |
 
-Pass the configured `DefaultTheme` with `.theme(theme)` or `.theme_when(...)`.
-Built-in widgets currently receive themes explicitly; application-wide
-inherited theme propagation is not implemented.
+Give the configured `DefaultTheme` to the window or to a `ThemeScope`, and the
+built-in widgets under it follow it. `.theme(theme)` on one widget is an
+exception to the theme it would inherit.
 
 Widgets outside this list continue to use the ordinary palette. That is a
 graceful fallback, not an indication that setting `theme.hdr.mode` converts the

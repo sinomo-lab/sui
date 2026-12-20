@@ -118,9 +118,9 @@ That leads to the following baseline rules for first-party widgets:
 - Checkbox, radio, and switch rows should remain visually plain at rest while preserving a generous hit target. Unselected indicators keep a 3:1 control outline so their boundary is always perceivable. Framed choice rows are an explicit appearance for inspector and settings surfaces rather than the universal default.
 - Shared themes define a compact semantic color language, not per-widget paint recipes. Specialized widgets own partial appearance objects, resolve unset fields from semantic theme roles, and allow applications or widget factories to override every specialized color without adopting SUI's default theme system.
 
-These defaults are not meant to replace a future inherited theming system. They are the baseline that makes SUI usable before global theme propagation exists, and they should therefore live in first-party widgets rather than in example code alone.
+These defaults live in the first-party widgets rather than in example code, and the theme that carries them belongs to the widget library, not to the runtime. The runtime lets a window or a widget provide a value of any type to everything under it. The theme is one such value, so an application that draws with its own widgets does not need it.
 
-The current public API for this is `DefaultTheme` in `sinomo-ui-widgets` and the top-level `sui` facade. Applications can clone `DefaultTheme::default()` or start from `DefaultTheme::dark()`, adjust semantic color tokens, palette, metrics, or typography tokens, and apply the result to built-in widgets explicitly.
+The public API for this is `DefaultTheme` in `sinomo-ui-widgets` and the top-level `sui` facade. Applications can clone `DefaultTheme::default()` or start from `DefaultTheme::dark()`, adjust semantic color tokens, palette, metrics, or typography tokens, and give the result to a window or, with `ThemeScope`, to part of one. The built-in widgets under it follow it.
 
 Styling stays extensible without a container type. An application or a third-party widget library defines style types of its own and provides them the way the theme is provided, so its widgets read them by type and SUI does not need to predefine their fields.
 

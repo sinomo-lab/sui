@@ -160,6 +160,8 @@ This crate owns:
 - affine transformed subtrees with coordinated paint, hit testing, event
   coordinates, semantics, IME, and damage bounds
 - scene and semantics generation
+- typed inherited values: what a window or a widget provides to the widgets
+  under it, found by type and followed through layout and paint
 - runtime-side diagnostics and snapshots
 
 `Widget`, `WidgetPod`, `MeasureCtx`, `PaintCtx`, event contexts, and graph
@@ -171,6 +173,11 @@ The runtime does not require widgets to expose every internal child, store
 children locally, dispatch events internally in a specific way, or keep all child
 systems on the same thread/process/machine. A widget may expose logical children
 that are retained, generated, virtualized, remote, or partial.
+
+An inherited value is found by its type, and the runtime does not know what
+any of them means. It has no theme: a theme is one such value, defined by the
+widget library that reads it. A change of any inherited value already reaches
+the widgets that read it, so a new kind of value needs no runtime support.
 
 Do not add `Widget: Send + Sync`. Thread-friendly behavior should be expressed
 through widget-owned synchronization, runtime wakeups, immutable snapshots, and
@@ -211,6 +218,21 @@ scene painting, but custom widgets may use different internal models.
 Its `Canvas` hosts normal retained widget content on the runtime transform
 protocol, with uniform zoom by default and per-placement screen-space/custom
 policies.
+
+The theme belongs to this crate and to nothing below it. `DefaultTheme` is the
+style language the built-in widgets share, and it reaches them as an inherited
+value of the runtime: `ThemeScope`, `ThemeContext`, and `WidgetTheme` are
+conveniences over `Provide` and `ctx.inherited::<DefaultTheme>()`. An
+application that draws with its own widgets can leave the theme alone, and a
+widget library adds style values of its own by providing its own types the
+same way.
+
+A theme describes a part of the interface, so it is given to a window or to a
+subtree. What sets one built-in widget apart from the widgets around it is a
+property of that widget: a setter that takes the value, a setter that makes
+the value from the widget's theme (`color_with_theme`,
+`scroll_bar_colors_with_theme`), or an appearance type such as `CanvasColors`
+or `ScrollBarColors` whose unset fields resolve from the theme.
 
 ### `sinomo-ui-nodes`
 
@@ -290,6 +312,10 @@ the demo previews (`hdr_theme_mode`), the live performance overlay
     widgets look icons up in it by name. Icon crates such as
     `sinomo-ui-tabler` implement it; only applications, the demo, and the
     language binding packages depend on one.
+15. `sinomo-ui-runtime` carries inherited values by type and names no theme.
+    Theme types, theme scopes, and the widgets that read them belong to
+    `sinomo-ui-widgets`. Another widget library defines inherited types of
+    its own instead of extending the runtime or `DefaultTheme`.
 
 ## Practical Ownership Guide
 
@@ -299,6 +325,8 @@ the demo previews (`hdr_theme_mode`), the live performance overlay
   do not add a new string custom event.
 - Change `WindowId` target semantics: update `sinomo-ui-core`, `sinomo-ui-runtime`, `sinomo-ui-platform`, and docs together.
 - Change widget participation in layout, paint, semantics, routing, or child enumeration: `sinomo-ui-runtime` and `sinomo-ui-widgets`.
+- Add or change a theme token, or the way a built-in widget takes its style:
+  `sinomo-ui-widgets`. A new kind of inherited value needs no runtime change.
 - Change layout primitives: `sinomo-ui-layout`.
 - Change node graph editing, rendering, controls, or minimap behavior:
   `sinomo-ui-nodes`.
@@ -330,6 +358,8 @@ pipeline's vertex representation when moving rendering code.
 ## Common Mistakes To Avoid
 
 - Do not add widget-specific policy to `sinomo-ui-runtime` when it belongs in `sinomo-ui-widgets`.
+- Do not add theme types or theme-aware behavior to `sinomo-ui-runtime`. It carries inherited values by type, and the theme is one of them.
+- Do not remap shared theme roles to restyle one built-in widget. Give the widget a property or an appearance type for that part.
 - Do not require `Widget: Send + Sync` to make SUI thread-friendly.
 - Do not wrap `Event` and `SceneFrame` in a second surface protocol layer.
 - Do not put widget IDs, event contexts, or renderer concepts in `sinomo-ui-animation`.

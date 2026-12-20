@@ -18,6 +18,12 @@ with `ctx.inherited::<T>()`. A `DefaultTheme` goes to a window or to a
 
 ### Themes
 
+- The theme belongs to the built-in widgets, and the
+  [crate guide](docs/crate-architecture.md) now says so: the runtime carries
+  inherited values by type and names no theme, and `DefaultTheme`,
+  `ThemeScope`, and the widgets that read them live in `sinomo-ui-widgets`.
+  An application that draws with its own widgets can leave the theme alone,
+  and a widget library adds style values by providing types of its own.
 - `ScrollBarColors` gives a scroll bar colors of its own: the track, the
   thumb at rest, under the pointer and while it is dragged, and the thumb's
   outline. A field left unset keeps following the theme, and the alpha of a
