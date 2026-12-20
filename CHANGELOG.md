@@ -4,6 +4,15 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## [Unreleased]
+
+### Themes
+
+- `FloatingWorkspace::scroll_bar_colors` and
+  `FloatingWorkspace::scroll_bar_colors_with_theme` set the colors of the
+  scroll bars a view's frame shows when its content overflows it. Until now
+  those bars could only follow the workspace's theme.
+
 ## [0.8.1] - 2026-12-20
 
 A scroll bar takes colors of its own on the widget that shows it, and an

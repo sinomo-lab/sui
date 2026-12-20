@@ -3321,7 +3321,7 @@ impl ScrollBar {
 
     /// Takes its colors from where the widget that builds the bar takes
     /// them.
-    fn colors_from(mut self, colors: &ScrollBarColorSource) -> Self {
+    pub(crate) fn colors_from(mut self, colors: &ScrollBarColorSource) -> Self {
         self.colors = colors.clone();
         self
     }

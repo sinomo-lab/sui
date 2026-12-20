@@ -171,9 +171,10 @@ field directly. Theme values remain defaults, not a mandatory styling engine.
 A scroll bar is styled the same way, on the widget that shows it.
 `ScrollBarColors` names the track, the thumb at rest, under the pointer and
 while it is dragged, and the thumb's outline. `ScrollBar::colors` sets them on
-a bar, and `ScrollView`, `VirtualScrollView`, `VirtualList`, `Table`, and
-`VirtualTable` take them with `scroll_bar_colors`. The `_with_theme` form
-makes the colors from the widget's theme, so they follow a theme change:
+a bar, and `ScrollView`, `VirtualScrollView`, `VirtualList`, `Table`,
+`VirtualTable`, and `FloatingWorkspace` take them with `scroll_bar_colors`.
+The `_with_theme` form makes the colors from the widget's theme, so they
+follow a theme change:
 
 ```rust
 use sui::prelude::*;

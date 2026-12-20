@@ -23,7 +23,7 @@ use sui_scene::{LayerCompositionMode, StrokeStyle};
 use crate::frame::{physical_pixels, stroke_border};
 use crate::{
     ButtonAppearance, DefaultTheme, IconButton, IconGlyph, ThemeContext, Themed, WidgetTheme,
-    containers::{ScrollBar, ScrollState, ScrollView},
+    containers::{ScrollBar, ScrollBarColorSource, ScrollBarColors, ScrollState, ScrollView},
     text_align::paint_text_line,
 };
 
@@ -454,17 +454,19 @@ struct FloatingWorkspaceGesture {
 }
 
 /// The theme a [`FloatingWorkspace`] shares with the frames of its views,
-/// which paint for it. The workspace's `theme` and `theme_when` set it, also
-/// after views are added, and each frame builds its close button and scroll
-/// bars from it again when it changes.
+/// which paint for it, and the colors it gives their scroll bars. The
+/// workspace's setters change them, also after views are added, and each
+/// frame builds its close button and scroll bars again when they change.
 #[derive(Clone, Default)]
 struct FloatingTheme(Rc<RefCell<FloatingThemeSource>>);
 
 #[derive(Default)]
 struct FloatingThemeSource {
     theme: WidgetTheme,
-    /// Counts the changes to `theme`, so that a frame can tell whether the
-    /// parts it built still take their theme from where the workspace does.
+    scroll_bar_colors: ScrollBarColorSource,
+    /// Counts the changes to `theme` and `scroll_bar_colors`, so that a
+    /// frame can tell whether the parts it built still take them from where
+    /// the workspace does.
     revision: u64,
 }
 
@@ -478,6 +480,12 @@ impl FloatingTheme {
     fn set_reader(&self, reader: impl Fn() -> DefaultTheme + 'static) {
         let mut source = self.0.borrow_mut();
         source.theme.set_reader(reader);
+        source.revision += 1;
+    }
+
+    fn set_scroll_bar_colors(&self, colors: ScrollBarColorSource) {
+        let mut source = self.0.borrow_mut();
+        source.scroll_bar_colors = colors;
         source.revision += 1;
     }
 
@@ -496,6 +504,11 @@ impl FloatingTheme {
     /// Where the parts a frame builds take their theme from.
     fn source(&self) -> WidgetTheme {
         self.0.borrow().theme.clone()
+    }
+
+    /// Where the scroll bars a frame builds take their colors from.
+    fn scroll_bar_colors(&self) -> ScrollBarColorSource {
+        self.0.borrow().scroll_bar_colors.clone()
     }
 }
 
@@ -539,6 +552,27 @@ impl FloatingWorkspace {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self
+    }
+
+    /// Sets colors of their own for the scroll bars of the workspace's
+    /// views, which show when a view's content overflows it. A field left
+    /// unset keeps following the workspace's theme. See [`ScrollBarColors`].
+    pub fn scroll_bar_colors(self, colors: ScrollBarColors) -> Self {
+        self.theme
+            .set_scroll_bar_colors(ScrollBarColorSource::Fixed(colors));
+        self
+    }
+
+    /// Makes the colors of the views' scroll bars from the workspace's
+    /// theme, and again whenever that theme changes. A field `colors` leaves
+    /// unset keeps following the theme.
+    pub fn scroll_bar_colors_with_theme(
+        self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.theme
+            .set_scroll_bar_colors(ScrollBarColorSource::with_theme(colors));
         self
     }
 
@@ -1233,7 +1267,7 @@ impl FloatingViewHost {
             .viewport_size_hint(true)
             .name("Floating view content");
         let (vertical_scroll_bar, horizontal_scroll_bar) =
-            Self::scroll_bars(&theme.source(), &scroll_state);
+            Self::scroll_bars(&theme.source(), &theme.scroll_bar_colors(), &scroll_state);
         Self {
             parts_revision: theme.revision(),
             theme,
@@ -1248,29 +1282,38 @@ impl FloatingViewHost {
     }
 
     /// The vertical and horizontal scroll bars beside the view's content.
-    fn scroll_bars(theme: &WidgetTheme, scroll_state: &ScrollState) -> (SingleChild, SingleChild) {
+    fn scroll_bars(
+        theme: &WidgetTheme,
+        colors: &ScrollBarColorSource,
+        scroll_state: &ScrollState,
+    ) -> (SingleChild, SingleChild) {
         (
             SingleChild::new(
                 ScrollBar::vertical(scroll_state.clone())
                     .theme_from(theme)
+                    .colors_from(colors)
                     .name("Vertical scroll bar"),
             ),
             SingleChild::new(
                 ScrollBar::horizontal(scroll_state.clone())
                     .theme_from(theme)
+                    .colors_from(colors)
                     .name("Horizontal scroll bar"),
             ),
         )
     }
 
-    /// Builds the scroll bars again if the workspace's theme was set after
-    /// they were built.
+    /// Builds the scroll bars again if the workspace's theme or its scroll
+    /// bar colors were set after they were built.
     fn refresh_parts(&mut self) {
         let revision = self.theme.revision();
         if revision != self.parts_revision {
             self.parts_revision = revision;
-            (self.vertical_scroll_bar, self.horizontal_scroll_bar) =
-                Self::scroll_bars(&self.theme.source(), &self.scroll_state);
+            (self.vertical_scroll_bar, self.horizontal_scroll_bar) = Self::scroll_bars(
+                &self.theme.source(),
+                &self.theme.scroll_bar_colors(),
+                &self.scroll_state,
+            );
         }
     }
 
@@ -2634,7 +2677,7 @@ mod tests {
         SplitPaneSide, SplitState, SplitStateSnapshot, SplitView, floating_view_title_bar_rect,
     };
     use crate::DefaultTheme;
-    use crate::containers::SizedBox;
+    use crate::containers::{ScrollBarColors, SizedBox};
     use sui_core::{
         Color, Event, KeyState, KeyboardEvent, Point, PointerButton, PointerButtons, PointerEvent,
         PointerEventKind, Rect, Result, ScrollDelta, SemanticsActionRequest, SemanticsNode,
@@ -3819,6 +3862,52 @@ mod tests {
     }
 
     #[test]
+    fn floating_workspace_hands_its_scroll_bar_colors_to_the_bars_of_its_views() -> Result<()> {
+        let thumb = Color::rgba(0.0, 1.0, 0.0, 1.0);
+        let colors = ScrollBarColors {
+            thumb: Some(thumb),
+            ..ScrollBarColors::default()
+        };
+        // A view whose content overflows it both ways, so it shows both bars.
+        let overflowing = || {
+            let mut workspace = FloatingWorkspace::new(FloatingWorkspaceState::new());
+            workspace.push_view(
+                FloatingViewConfig::new("Inspector", Rect::new(24.0, 24.0, 240.0, 180.0)),
+                ConstraintProbe::new(
+                    "Overflowing content",
+                    Size::new(420.0, 300.0),
+                    Color::rgba(0.22, 0.48, 0.72, 1.0),
+                    Rc::new(RefCell::new(Vec::new())),
+                ),
+            );
+            workspace
+        };
+        let thumbs_painted = |workspace: FloatingWorkspace| -> Result<usize> {
+            let (mut runtime, window_id) =
+                build_runtime(SizedBox::new().width(520.0).height(360.0).child(workspace));
+            let output = runtime.render(window_id)?;
+            Ok(solid_fill_colors(&output)
+                .iter()
+                .filter(|color| color.with_alpha(1.0) == thumb)
+                .count())
+        };
+
+        assert_eq!(
+            thumbs_painted(overflowing())?,
+            0,
+            "no bar paints that color by itself"
+        );
+        // The colors are set after the view was added, and still reach the
+        // vertical and the horizontal bar of its frame.
+        assert_eq!(thumbs_painted(overflowing().scroll_bar_colors(colors))?, 2);
+        assert_eq!(
+            thumbs_painted(overflowing().scroll_bar_colors_with_theme(move |_| colors))?,
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
     fn floating_workspace_active_resize_clips_preview_without_host_scroll_bars() -> Result<()> {
         let state = FloatingWorkspaceState::new();
         let seen_constraints = Rc::new(RefCell::new(Vec::new()));
@@ -4209,8 +4298,26 @@ mod tests {
 mod theme_scope_tests {
     use sui_core::{Rect, Size};
 
+    use sui_layout::Constraints;
+    use sui_reactive::Signal;
+    use sui_runtime::{MeasureCtx, PaintCtx, Widget};
+
     use super::{FloatingViewConfig, FloatingWorkspace, FloatingWorkspaceState, SplitView};
-    use crate::{SizedBox, theme_scope_testing::assert_follows_theme_scope};
+    use crate::theme_scope_testing::{assert_follows_theme_scope, assert_paints_like_after};
+    use crate::{DefaultTheme, ScrollBarColors, SizedBox, ThemeScope};
+
+    /// Content that keeps its size whatever room it is offered, so that it
+    /// overflows the view it is in and the view's frame shows scroll bars.
+    /// It paints nothing, as content the caller supplies keeps its own theme.
+    struct Oversized(Size);
+
+    impl Widget for Oversized {
+        fn measure(&mut self, _ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+            self.0
+        }
+
+        fn paint(&self, _ctx: &mut PaintCtx) {}
+    }
 
     #[test]
     fn floating_workspaces_take_the_theme_of_their_scope() {
@@ -4227,10 +4334,41 @@ mod theme_scope_tests {
                     )
                     .with_view(
                         FloatingViewConfig::new("Preview", Rect::new(280.0, 40.0, 200.0, 160.0)),
-                        SizedBox::new().size(Size::new(600.0, 500.0)),
+                        Oversized(Size::new(600.0, 500.0)),
                     )
             },
             FloatingWorkspace::theme,
+        );
+    }
+
+    #[test]
+    fn floating_workspace_scroll_bar_colors_made_from_the_theme_follow_the_scope() {
+        fn accent_thumb(theme: &DefaultTheme) -> ScrollBarColors {
+            ScrollBarColors {
+                thumb: Some(theme.palette.accent),
+                ..ScrollBarColors::default()
+            }
+        }
+        // A view whose content overflows it, so its frame shows scroll bars.
+        fn workspace() -> FloatingWorkspace {
+            FloatingWorkspace::new(FloatingWorkspaceState::new()).with_view(
+                FloatingViewConfig::new("Preview", Rect::new(40.0, 40.0, 200.0, 160.0)),
+                Oversized(Size::new(600.0, 500.0)),
+            )
+        }
+        let dark = DefaultTheme::dark();
+        let theme = Signal::new(DefaultTheme::default());
+        let change = theme.clone();
+        assert_paints_like_after(
+            "a workspace whose bar colors are made from the theme, after the theme changed",
+            ThemeScope::new(
+                theme,
+                workspace().scroll_bar_colors_with_theme(accent_thumb),
+            ),
+            move || {
+                change.set(dark);
+            },
+            ThemeScope::fixed(dark, workspace().scroll_bar_colors(accent_thumb(&dark))),
         );
     }
 
