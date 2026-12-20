@@ -4,9 +4,16 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## [Unreleased]
+## [0.8.1] - 2026-12-20
 
-### Upgrading from 0.8
+A scroll bar takes colors of its own on the widget that shows it, and an
+icon button, an action card, and a browser tab bar each gain a property that
+used to need a theme remapped for the one widget. The facade's unused `Theme`
+container is removed.
+
+### Upgrading from 0.8.0
+
+Update the SUI crates together to `0.8.1`.
 
 `Theme`, `ThemeExtension`, and `ThemeExtensions` are removed from the `sui`
 facade. Nothing in SUI read them: they were a container an application passed
@@ -1187,3 +1194,4 @@ Initial public alpha release of the Rust workspace.
 [0.7.0]: https://github.com/sinomo-lab/sui/compare/v0.6.1...v0.7.0
 [0.7.1]: https://github.com/sinomo-lab/sui/compare/v0.7.0...v0.7.1
 [0.8.0]: https://github.com/sinomo-lab/sui/compare/v0.7.1...v0.8.0
+[0.8.1]: https://github.com/sinomo-lab/sui/compare/v0.8.0...v0.8.1
