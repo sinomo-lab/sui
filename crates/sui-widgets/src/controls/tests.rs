@@ -2287,6 +2287,43 @@ fn disabled_icon_button_exposes_semantics_and_ignores_activation() -> Result<()>
 }
 
 #[test]
+fn icon_button_size_made_from_the_theme_follows_the_theme() {
+    use crate::theme_scope_testing::{assert_paints_like, assert_paints_like_after};
+
+    fn search() -> IconButton {
+        IconButton::new(IconGlyph::Search, "Search")
+    }
+    let compact = DefaultTheme::compact();
+    let touch = DefaultTheme::touch();
+    assert!(
+        touch.metrics.touch_target_size > touch.metrics.icon_button_size,
+        "the touch target is larger than the button, so its size shows"
+    );
+
+    assert_paints_like(
+        "a button sized from the theme set on it",
+        search()
+            .theme(touch)
+            .size_with_theme(|theme| theme.metrics.touch_target_size),
+        search().theme(touch).size(touch.metrics.touch_target_size),
+    );
+
+    let theme = Signal::new(compact);
+    let change = theme.clone();
+    assert_paints_like_after(
+        "a button sized from the theme it inherits, after that theme changed",
+        crate::ThemeScope::new(
+            theme,
+            search().size_with_theme(|theme| theme.metrics.touch_target_size),
+        ),
+        move || {
+            change.set(touch);
+        },
+        crate::ThemeScope::fixed(touch, search().size(touch.metrics.touch_target_size)),
+    );
+}
+
+#[test]
 fn density_modes_resize_core_controls() {
     let compact = DefaultTheme::compact();
     let touch = DefaultTheme::touch();

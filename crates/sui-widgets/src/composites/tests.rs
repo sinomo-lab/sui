@@ -404,6 +404,32 @@ fn eliding_segments_fit_their_labels_before_eliding_them() -> Result<(), String>
 }
 
 #[test]
+fn browser_tab_bar_takes_its_minimum_tab_width_from_the_bar() {
+    use crate::theme_scope_testing::assert_paints_like;
+
+    let theme = DefaultTheme::default();
+    let bar = || BrowserTabBar::new("Documents").tabs(["a", "b"]);
+    assert!(theme.metrics.tab_min_width > 24.0);
+
+    // The bar lays out as it does in a theme with that minimum.
+    let mut narrow = theme;
+    narrow.metrics.tab_min_width = 24.0;
+    assert_paints_like(
+        "a bar with a minimum tab width of its own",
+        bar().theme(theme).min_tab_width(24.0),
+        bar().theme(narrow),
+    );
+    // Short labels fill the theme's minimum, so a smaller one narrows the bar.
+    assert!(
+        render(bar().theme(theme).min_tab_width(24.0))
+            .frame
+            .viewport
+            .width
+            < render(bar().theme(theme)).frame.viewport.width
+    );
+}
+
+#[test]
 fn browser_tab_labels_are_clipped_unless_they_elide() {
     const NAME: &str = "a-rather-long-document-name.rs";
     let tabs = |text_overflow| {
@@ -2949,6 +2975,63 @@ fn action_card_exposes_accessible_description() {
     );
     assert!(card.actions.contains(&SemanticsAction::Focus));
     assert!(card.actions.contains(&SemanticsAction::Activate));
+}
+
+#[test]
+fn action_card_leaves_out_its_chevron_and_accent_rail_when_asked() {
+    let theme = DefaultTheme::default();
+    let metrics = theme.metrics;
+    let card = || ActionCard::new("Paint", "Pixel canvas workspace").theme(theme);
+    let bounds = Rect::new(0.0, 0.0, 320.0, 104.0);
+
+    // Without the chevron the text takes the space that was kept for it.
+    let plain = card();
+    let bare = card().without_chevron();
+    let plain_text = plain.text_bounds(bounds, plain.resolved_metrics(&theme));
+    let bare_text = bare.text_bounds(bounds, bare.resolved_metrics(&theme));
+    assert!(metrics.action_card_trailing_gap > 0.0);
+    assert!(
+        (bare_text.width() - plain_text.width() - metrics.action_card_trailing_gap).abs() < 0.01,
+        "{plain_text:?} {bare_text:?}"
+    );
+    // A card sizes itself as it does with those metrics at zero.
+    let mut zeroed = theme;
+    zeroed.metrics.action_card_chevron_size = 0.0;
+    zeroed.metrics.action_card_trailing_gap = 0.0;
+    zeroed.metrics.action_card_accent_width = 0.0;
+    assert_eq!(
+        render(card().without_chevron().without_accent_rail())
+            .frame
+            .viewport,
+        render(card().theme(zeroed)).frame.viewport
+    );
+
+    // The rail is the one fill that stands at the card's leading edge, inset
+    // from its top and bottom, whatever its width.
+    let rail_height = bounds.height() - metrics.action_card_accent_inset * 2.0;
+    let rails = |card: ActionCard| {
+        let output = render(crate::SizedBox::new().size(bounds.size).child(card));
+        let mut rails = 0;
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillPath { path, .. } = command
+                && path.bounds().x().abs() < 0.01
+                && (path.bounds().height() - rail_height).abs() < 0.01
+            {
+                rails += 1;
+            }
+        });
+        rails
+    };
+    assert_eq!(rails(card()), 1);
+    assert_eq!(rails(card().without_accent_rail()), 0);
+    // Fewer commands are painted without the chevron.
+    let commands = |card: ActionCard| {
+        let output = render(crate::SizedBox::new().size(bounds.size).child(card));
+        let mut commands = 0;
+        output.frame.scene.visit_commands(&mut |_| commands += 1);
+        commands
+    };
+    assert!(commands(card().without_chevron()) < commands(card()));
 }
 
 #[test]

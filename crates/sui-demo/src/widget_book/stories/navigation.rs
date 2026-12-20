@@ -120,15 +120,28 @@ fn tabs(ctx: &StoryCtx) -> Vec<Section> {
 }
 
 fn browser_tab_bar(_ctx: &StoryCtx) -> Vec<Section> {
-    vec![example(
-        "",
-        sized(
-            560.0,
-            BrowserTabBar::new("Open documents")
-                .tabs(["main.rs", "theme.rs", "widget_book.rs", "README.md"])
-                .selected(Some(1)),
+    vec![
+        example(
+            "",
+            sized(
+                560.0,
+                BrowserTabBar::new("Open documents")
+                    .tabs(["main.rs", "theme.rs", "widget_book.rs", "README.md"])
+                    .selected(Some(1)),
+            ),
         ),
-    )]
+        // Short names in tabs narrower than the theme's minimum.
+        example(
+            "Minimum tab width",
+            sized(
+                560.0,
+                BrowserTabBar::new("Open notes")
+                    .tabs(["a", "b", "c", "d"])
+                    .selected(Some(0))
+                    .min_tab_width(56.0),
+            ),
+        ),
+    ]
 }
 
 fn breadcrumb(_ctx: &StoryCtx) -> Vec<Section> {

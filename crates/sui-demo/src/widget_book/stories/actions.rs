@@ -210,6 +210,14 @@ fn icon_button(ctx: &StoryCtx) -> Vec<Section> {
                         IconButton::new(IconGlyph::Add, "Add large"),
                     )),
                 ),
+                (
+                    // As large as the theme's touch target, whatever the theme.
+                    "Touch target",
+                    boxed(
+                        IconButton::new(IconGlyph::Add, "Add at touch size")
+                            .size_with_theme(|theme| theme.metrics.touch_target_size),
+                    ),
+                ),
             ],
         ),
         example(
@@ -310,6 +318,36 @@ fn action_card(_ctx: &StoryCtx) -> Vec<Section> {
                         card("Sync library", "Connect storage to enable.")
                             .icon(IconGlyph::Storage)
                             .enabled(false),
+                    ),
+                ),
+            ],
+        ),
+        strip(
+            "Parts",
+            vec![
+                (
+                    "Without chevron",
+                    boxed(
+                        card("Sign in", "Use an account you already have.")
+                            .icon(IconGlyph::Link)
+                            .without_chevron(),
+                    ),
+                ),
+                (
+                    "Without accent rail",
+                    boxed(
+                        card("Open folder", "Browse files on this device.")
+                            .icon(IconGlyph::Folder)
+                            .without_accent_rail(),
+                    ),
+                ),
+                (
+                    "Without either",
+                    boxed(
+                        card("Skip for now", "Set this up later.")
+                            .without_icon()
+                            .without_chevron()
+                            .without_accent_rail(),
                     ),
                 ),
             ],

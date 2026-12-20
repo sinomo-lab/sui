@@ -30,6 +30,17 @@ with `ctx.inherited::<T>()`. A `DefaultTheme` goes to a window or to a
   theme and follow it. Until now the only way to recolor one view's scroll
   bars was to give the view a theme with remapped palette roles.
 
+### Widgets
+
+- `IconButton::size_with_theme` makes the button's size from its theme, such
+  as `|theme| theme.metrics.touch_target_size`, and follows the theme.
+- `ActionCard::without_chevron` leaves out the chevron and the space kept for
+  it, and `ActionCard::without_accent_rail` leaves out the rail along the
+  leading edge.
+- `BrowserTabBar::min_tab_width` sets the narrowest a tab may be in place of
+  the theme's minimum tab width, so a bar in a narrow pane can let its tabs
+  shrink further.
+
 ## [0.8.0] - 2026-12-16
 
 This release makes `Flex` lay out the way CSS flexbox does, which moves some

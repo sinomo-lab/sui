@@ -55,6 +55,8 @@ pub struct ActionCard {
     pub(super) tone: SemanticTone,
     pub(super) accent: Option<Color>,
     pub(super) decorative: Option<DecorativeHue>,
+    pub(super) chevron: bool,
+    pub(super) accent_rail: bool,
     pub(super) padding: Option<Insets>,
     pub(super) min_width: Option<f32>,
     pub(super) min_height: Option<f32>,
@@ -81,6 +83,8 @@ impl ActionCard {
             tone: SemanticTone::Accent,
             accent: None,
             decorative: None,
+            chevron: true,
+            accent_rail: true,
             padding: None,
             min_width: None,
             min_height: None,
@@ -141,6 +145,19 @@ impl ActionCard {
         self
     }
 
+    /// Leaves out the chevron at the card's trailing edge, and the space kept
+    /// for it, so the text runs to the card's padding.
+    pub fn without_chevron(mut self) -> Self {
+        self.chevron = false;
+        self
+    }
+
+    /// Leaves out the accent rail along the card's leading edge.
+    pub fn without_accent_rail(mut self) -> Self {
+        self.accent_rail = false;
+        self
+    }
+
     pub fn padding(mut self, padding: Insets) -> Self {
         self.padding = Some(padding);
         self
@@ -195,6 +212,20 @@ impl ActionCard {
 
     pub(super) fn resolved_theme(&self) -> DefaultTheme {
         self.theme.get()
+    }
+
+    /// The theme's metrics, without the space of the parts the card leaves
+    /// out.
+    pub(super) fn resolved_metrics(&self, theme: &DefaultTheme) -> ControlMetrics {
+        let mut metrics = theme.metrics;
+        if !self.chevron {
+            metrics.action_card_chevron_size = 0.0;
+            metrics.action_card_trailing_gap = 0.0;
+        }
+        if !self.accent_rail {
+            metrics.action_card_accent_width = 0.0;
+        }
+        metrics
     }
 
     pub(super) fn resolved_padding(&self, metrics: ControlMetrics) -> Insets {
@@ -388,7 +419,7 @@ impl Widget for ActionCard {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
-        let metrics = theme.metrics;
+        let metrics = self.resolved_metrics(&theme);
         let padding = self.resolved_padding(metrics);
         let title_style = self.resolved_title_style();
         let description_style = self.resolved_description_style();
@@ -431,7 +462,7 @@ impl Widget for ActionCard {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let palette = theme.palette;
-        let metrics = theme.metrics;
+        let metrics = self.resolved_metrics(&theme);
         let enabled = self.is_enabled();
         let hover = if enabled {
             self.hover_animation.get(ctx)
@@ -507,10 +538,12 @@ impl Widget for ActionCard {
             metrics.action_card_accent_width,
             accent_height,
         );
-        ctx.fill(
-            Path::rounded_rect(accent_rail, metrics.action_card_accent_width * 0.5),
-            accent,
-        );
+        if self.accent_rail {
+            ctx.fill(
+                Path::rounded_rect(accent_rail, metrics.action_card_accent_width * 0.5),
+                accent,
+            );
+        }
 
         if let Some(icon) = self.icon {
             let icon_box_size = metrics
@@ -653,27 +686,29 @@ impl Widget for ActionCard {
         }
         ctx.pop_clip();
 
-        let chevron_size = metrics
-            .action_card_chevron_size
-            .min(content.width())
-            .min(content.height())
-            .max(0.0);
-        let chevron = Rect::new(
-            content.max_x() - chevron_size,
-            content.y() + ((content.height() - chevron_size) * 0.5),
-            chevron_size,
-            chevron_size,
-        );
-        draw_icon_glyph(
-            ctx,
-            IconGlyph::ChevronRight,
-            chevron,
-            if enabled {
-                mix_color(palette.placeholder, accent, hover * 0.45).with_alpha(0.74)
-            } else {
-                palette.placeholder.with_alpha(0.32)
-            },
-        );
+        if self.chevron {
+            let chevron_size = metrics
+                .action_card_chevron_size
+                .min(content.width())
+                .min(content.height())
+                .max(0.0);
+            let chevron = Rect::new(
+                content.max_x() - chevron_size,
+                content.y() + ((content.height() - chevron_size) * 0.5),
+                chevron_size,
+                chevron_size,
+            );
+            draw_icon_glyph(
+                ctx,
+                IconGlyph::ChevronRight,
+                chevron,
+                if enabled {
+                    mix_color(palette.placeholder, accent, hover * 0.45).with_alpha(0.74)
+                } else {
+                    palette.placeholder.with_alpha(0.32)
+                },
+            );
+        }
     }
 
     fn layer_options(&self) -> LayerOptions {

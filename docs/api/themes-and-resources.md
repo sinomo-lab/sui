@@ -321,6 +321,7 @@ function of the theme for them:
 | `RichText::document_with_theme` | Its document. |
 | `ColorSwatch::from_theme`, `ColorSwatch::color_with_theme` | The color the swatch shows. |
 | `BrushPreview::spec_with_theme` | The brush it previews. |
+| `IconButton::size_with_theme` | The button's size. |
 | `ScrollBar::colors_with_theme`, `scroll_bar_colors_with_theme` | The colors of a scroll bar. |
 
 ```rust

@@ -1147,7 +1147,7 @@ pub struct IconButton {
     semantic_description: Option<String>,
     appearance: ButtonAppearance,
     tone: SemanticTone,
-    size: Option<f32>,
+    size: Option<ThemedValue<f32>>,
     icon_size: Option<f32>,
     selected: bool,
     selected_reader: Option<Box<dyn Fn() -> bool>>,
@@ -1250,7 +1250,21 @@ impl IconButton {
     }
 
     pub fn size(mut self, size: f32) -> Self {
-        self.size = Some(size.max(0.0));
+        self.size = Some(ThemedValue::Fixed(size.max(0.0)));
+        self
+    }
+
+    /// Makes the button's size from its theme, and again whenever that theme
+    /// changes: the theme's touch target, for one.
+    ///
+    /// ```ignore
+    /// use sui::prelude::*;
+    ///
+    /// let back = IconButton::new(IconGlyph::ChevronLeft, "Back")
+    ///     .size_with_theme(|theme| theme.metrics.touch_target_size);
+    /// ```
+    pub fn size_with_theme(mut self, size: impl Fn(&DefaultTheme) -> f32 + 'static) -> Self {
+        self.size = Some(ThemedValue::with_theme(move |theme| size(theme).max(0.0)));
         self
     }
 
@@ -1336,7 +1350,8 @@ impl IconButton {
     fn resolved_size(&self) -> f32 {
         let theme = self.resolved_theme();
         self.size
-            .unwrap_or(theme.metrics.icon_button_size)
+            .as_ref()
+            .map_or(theme.metrics.icon_button_size, |size| size.get(&self.theme))
             .max(theme.metrics.min_height)
     }
 

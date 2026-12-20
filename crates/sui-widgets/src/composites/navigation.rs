@@ -854,6 +854,7 @@ pub struct BrowserTabBar {
     pub(super) name: String,
     pub(super) tabs: Vec<String>,
     max_tab_width: f32,
+    min_tab_width: Option<f32>,
     text_overflow: TextOverflow,
     pub(super) tabs_reader: Option<Box<dyn Fn() -> Vec<String>>>,
     pub(super) selected: Option<usize>,
@@ -919,6 +920,7 @@ impl BrowserTabBar {
             name: name.into(),
             tabs: Vec::new(),
             max_tab_width: f32::INFINITY,
+            min_tab_width: None,
             text_overflow: TextOverflow::Clip,
             tabs_reader: None,
             selected: None,
@@ -1176,6 +1178,14 @@ impl BrowserTabBar {
     /// Bound document labels while keeping the close control visible.
     pub fn max_tab_width(mut self, width: f32) -> Self {
         self.max_tab_width = width.max(0.0);
+        self
+    }
+
+    /// Set the narrowest a tab may be, in place of the theme's minimum tab
+    /// width: a bar in a narrow pane can let its tabs shrink further. A
+    /// [`max_tab_width`](Self::max_tab_width) below it gives way to it.
+    pub fn min_tab_width(mut self, width: f32) -> Self {
+        self.min_tab_width = Some(width.max(0.0));
         self
     }
 
@@ -1704,13 +1714,14 @@ impl Widget for BrowserTabBar {
             .iter()
             .map(|tab| measure_text(ctx, tab, &style))
             .collect();
+        let min_tab_width = self.min_tab_width.unwrap_or(theme.metrics.tab_min_width);
         self.widths = self
             .label_measurements
             .iter()
             .map(|measurement| {
                 (measurement.width + padding.left + padding.right + close_extent)
-                    .max(theme.metrics.tab_min_width)
-                    .min(self.max_tab_width.max(theme.metrics.tab_min_width))
+                    .max(min_tab_width)
+                    .min(self.max_tab_width.max(min_tab_width))
             })
             .collect();
 
