@@ -7,7 +7,7 @@ use sui::{
 };
 use sui_testing::prelude::*;
 
-use super::page::{BUILT_ITEMS, PageItem, page_items, story_block};
+use super::page::{BUILT_ITEMS, Deferred, Filtered, PageItem, page_items, story_block};
 use super::registry::{Category, StoryCtx, stories, story};
 use super::shell::RAIL_SCROLL_NAME;
 use super::{
@@ -660,6 +660,149 @@ fn scrolling_the_page_moves_the_current_rail_entry_and_keeps_it_visible() -> Res
         "the rail scrolls to keep the current entry visible: link={:?} rail={:?}",
         link.bounds,
         rail.bounds
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scroll_that_changes_the_current_entry_repaints_the_rail_alone() -> Result<()> {
+    let (mut runtime, window_id) =
+        build_runtime(Size::new(1280.0, 800.0), build_widget_book_gallery())?;
+    let mut output = runtime.render(window_id)?;
+    let bounds = gallery_bounds(&output.semantics);
+    let rail = node(
+        &output.semantics,
+        SemanticsRole::ScrollView,
+        RAIL_SCROLL_NAME,
+    )
+    .expect("rail present")
+    .id;
+    let first_link = |output: &RenderOutput| {
+        output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Link)
+            .map(|link| link.bounds.y())
+    };
+
+    // Wheel down until the current entry changes while the rail stays put.
+    let mut repainted = None;
+    for _ in 0..40 {
+        let mut wheel = PointerEvent::new(PointerEventKind::Scroll, center(bounds));
+        wheel.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, -120.0)));
+        runtime.handle_event(window_id, Event::Pointer(wheel))?;
+        let before = (selected_rail_links(&output.semantics), first_link(&output));
+        output = runtime.render(window_id)?;
+        if selected_rail_links(&output.semantics) != before.0 && first_link(&output) == before.1 {
+            repainted = Some(output.frame.layer_updates.clone());
+            break;
+        }
+    }
+    let layer_updates =
+        repainted.expect("a scroll changed the current entry without moving the rail");
+    // A repaint of the whole window updates no layer of its own.
+    let updated = layer_updates
+        .iter()
+        .map(|update| update.owner)
+        .collect::<Vec<_>>();
+    assert!(
+        updated.contains(&rail),
+        "the rail's own layer is painted again: {updated:?}"
+    );
+    Ok(())
+}
+
+/// The page wraps each item it holds; what an item painted moves with it
+/// while the page scrolls, through those wrappers.
+#[test]
+fn page_items_that_only_moved_keep_what_they_painted() -> Result<()> {
+    struct Painted(std::rc::Rc<std::cell::Cell<usize>>);
+    impl sui::Widget for Painted {
+        fn supports_output_reuse(&self) -> bool {
+            true
+        }
+        fn measure(&mut self, _: &mut sui::MeasureCtx, constraints: sui::Constraints) -> Size {
+            constraints.clamp(Size::new(200.0, 15.0))
+        }
+        fn paint(&self, ctx: &mut sui::PaintCtx) {
+            self.0.set(self.0.get() + 1);
+            ctx.fill_bounds(sui::Color::BLACK);
+        }
+    }
+    let paints = std::rc::Rc::new(std::cell::Cell::new(0));
+    // An item holds more than one widget, as the book's items do.
+    let page = (0..4).fold(
+        sui::VirtualScrollView::new()
+            .estimated_item_heights(|_, measured| measured.unwrap_or(30.0)),
+        |page, _| {
+            let paints = std::rc::Rc::clone(&paints);
+            page.with_child(Filtered::new(
+                || true,
+                0.0,
+                Deferred::new(move || {
+                    sui::WidgetPod::new(
+                        sui::Stack::vertical()
+                            .with_child(Painted(std::rc::Rc::clone(&paints)))
+                            .with_child(Painted(paints)),
+                    )
+                }),
+            ))
+        },
+    );
+    let (mut runtime, window_id) = build_runtime(Size::new(200.0, 80.0), page)?;
+    runtime.render(window_id)?;
+    let painted = paints.get();
+    assert_eq!(painted, 8, "every item is near the viewport");
+
+    let mut wheel = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
+    wheel.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, -4.0)));
+    runtime.handle_event(window_id, Event::Pointer(wheel))?;
+    runtime.render(window_id)?;
+    assert_eq!(paints.get(), painted, "no item painted again");
+    Ok(())
+}
+
+/// A frame of a scroll draws again much of what the frame before it drew:
+/// what widgets painted and what the renderer built, moved to where it now
+/// stands. However the page came to an offset, it must draw the same there.
+#[test]
+fn a_page_scrolled_in_steps_draws_what_one_scrolled_there_at_once_draws() -> Result<()> {
+    let scrolled = |steps: &[f32]| -> Result<sui_testing::Screenshot> {
+        let app = open_book(Size::new(1280.0, 720.0))?;
+        let window = app.main_window()?;
+        let gallery = window
+            .get_by_role(SemanticsRole::ScrollView)
+            .with_name(GALLERY_SCROLL_NAME);
+        let mut screenshot = window.capture_screenshot()?;
+        for step in steps {
+            gallery.scroll_pixels(Vector::new(0.0, -*step))?;
+            // Every step is drawn, so each frame has the one before to reuse.
+            screenshot = window.capture_screenshot()?;
+        }
+        Ok(screenshot)
+    };
+    let differing = |expected: &sui_testing::Screenshot, actual: &sui_testing::Screenshot| {
+        assert_eq!(
+            (expected.width(), expected.height()),
+            (actual.width(), actual.height())
+        );
+        expected
+            .pixels()
+            .iter()
+            .zip(actual.pixels())
+            .filter(|(expected, actual)| expected.abs_diff(**actual) > 1)
+            .count()
+    };
+
+    let at_once = scrolled(&[1080.0])?;
+    assert_ne!(differing(&scrolled(&[])?, &at_once), 0, "the page scrolled");
+    let in_steps = scrolled(&[120.0; 9])?;
+    assert_eq!(differing(&at_once, &in_steps), 0, "scrolled in wheel steps");
+    let there_and_back = scrolled(&[240.0, 1800.0, -600.0, -360.0])?;
+    assert_eq!(
+        differing(&at_once, &there_and_back),
+        0,
+        "scrolled past and back"
     );
     Ok(())
 }

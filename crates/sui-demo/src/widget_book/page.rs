@@ -353,13 +353,13 @@ impl Widget for BoxedChild {
 
 /// Builds its child the first time it is measured, so a page item costs
 /// nothing until the page shows it.
-struct Deferred {
+pub(crate) struct Deferred {
     build: Option<Box<dyn FnOnce() -> WidgetPod>>,
     child: Option<SingleChild>,
 }
 
 impl Deferred {
-    fn new<F>(build: F) -> Self
+    pub(crate) fn new<F>(build: F) -> Self
     where
         F: FnOnce() -> WidgetPod + 'static,
     {
@@ -371,6 +371,12 @@ impl Deferred {
 }
 
 impl Widget for Deferred {
+    // It paints only the child it built, and building the child changes the
+    // widget graph.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         if let Some(build) = self.build.take() {
             self.child = Some(SingleChild::from_pod(build()));
@@ -443,6 +449,12 @@ impl Filtered {
 }
 
 impl Widget for Filtered {
+    // What it paints follows `shown`, which measure sets. The book asks
+    // for the whole window to be measured and painted when a filter changes.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.shown = (self.visible)();
         if !self.shown {

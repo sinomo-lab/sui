@@ -222,6 +222,11 @@ impl MaximumWidth {
 }
 
 impl Widget for MaximumWidth {
+    // Lays out and paints its child and nothing else.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let max_width = if constraints.max.width.is_finite() {
             constraints.max.width.min(self.max_width)
@@ -290,6 +295,11 @@ impl VerticalScrollPane {
 }
 
 impl Widget for VerticalScrollPane {
+    // Lays out and paints its two children and nothing else.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let scroll_bar_size = self.scroll_bar.measure(
             ctx,
@@ -619,6 +629,11 @@ impl CenteredContentWidth {
 }
 
 impl Widget for CenteredContentWidth {
+    // Lays out and paints its child and nothing else.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn event(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
@@ -684,6 +699,11 @@ impl NamedSection {
 }
 
 impl Widget for NamedSection {
+    // Its name never changes, and its child is all it paints.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn event(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {

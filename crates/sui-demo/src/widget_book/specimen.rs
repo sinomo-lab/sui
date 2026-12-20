@@ -296,6 +296,11 @@ impl SpecimenGrid {
 }
 
 impl Widget for SpecimenGrid {
+    // Paints the children its last arrange placed.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let available_width = if constraints.max.width.is_finite() {
             constraints.max.width
@@ -397,6 +402,11 @@ impl Stage {
 }
 
 impl Widget for Stage {
+    // Paints from its bounds and the theme it inherits.
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let horizontal = self.padding.left + self.padding.right;
         let vertical = self.padding.top + self.padding.bottom;

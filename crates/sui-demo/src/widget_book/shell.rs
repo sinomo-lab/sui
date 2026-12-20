@@ -10,7 +10,7 @@ use sui::prelude::*;
 use sui::{
     InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, PointerButton,
     PointerEventKind, Rect, SemanticsAction, SemanticsActionRequest, SemanticsNode, SemanticsRole,
-    Vector, WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line,
+    Vector, WidgetId, WidgetPodMutVisitor, WidgetPodVisitor, paint_text_line,
 };
 
 use super::page::{
@@ -74,6 +74,7 @@ pub(crate) fn build_shell(
         jump_origin: Cell::new(None),
         jump_landing: Cell::new(false),
         entry_extents: RefCell::new(Vec::new()),
+        rail_list: Cell::new(None),
     });
     let page = build_page(Rc::clone(&state), scroll_state.clone()).on_offset_change_with_ctx({
         let nav = Rc::clone(&nav);
@@ -328,6 +329,8 @@ pub(crate) struct NavShared {
     /// Rail entry extents relative to the rail list's top, from its last
     /// arrange; entries follow page order without the page intro.
     entry_extents: RefCell<Vec<(f32, f32)>>,
+    /// The rail's list of entries, once it has been arranged.
+    rail_list: Cell<Option<WidgetId>>,
 }
 
 impl NavShared {
@@ -374,8 +377,25 @@ impl NavShared {
             if self.reveal_active_entry() {
                 request_book_refresh(ctx);
             } else {
-                request_book_repaint(ctx);
+                self.request_rail_repaint(ctx);
             }
+        }
+    }
+
+    /// Repaints the rail's entries, which are all that shows the current
+    /// item. The page scrolls under them on most frames, and repainting the
+    /// whole book each time the current item changed would repaint the page
+    /// and its chrome with it.
+    fn request_rail_repaint(&self, ctx: &mut EventCtx) {
+        let Some(rail_list) = self.rail_list.get() else {
+            request_book_repaint(ctx);
+            return;
+        };
+        for kind in [InvalidationKind::Paint, InvalidationKind::Semantics] {
+            ctx.request(InvalidationRequest::new(
+                InvalidationTarget::Widget(rail_list),
+                kind,
+            ));
         }
     }
 
@@ -452,6 +472,7 @@ impl Widget for BookNav {
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.nav.rail_list.set(Some(ctx.widget_id()));
         let mut extents = self.nav.entry_extents.borrow_mut();
         extents.clear();
         let mut y = bounds.y();
