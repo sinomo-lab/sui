@@ -2,7 +2,7 @@ use crate::draw::{inset_rect, mix_color};
 use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use sui_core::{
-    CursorIcon, DragEvent, DragEventKind, Event, InvalidationKind, InvalidationRequest,
+    Color, CursorIcon, DragEvent, DragEventKind, Event, InvalidationKind, InvalidationRequest,
     InvalidationTarget, KeyState, Path, Point, PointerButton, PointerEvent, PointerEventKind,
     PointerKind, Rect, ScrollDelta, SemanticsAction, SemanticsActionRequest, SemanticsNode,
     SemanticsRole, SemanticsValue, Size, Vector, WakeEvent, WidgetId, WindowEvent,
@@ -3144,8 +3144,108 @@ fn set_focus_animation_target(
     )
 }
 
+/// Colors of a scroll bar, set on the widget that shows the bar. A field left
+/// unset resolves from the semantic roles of that widget's theme on every
+/// paint, so a bar with some colors of its own follows the theme in the
+/// others.
+///
+/// A bar draws each part at the opacity of its state: an overlay bar is
+/// fainter at rest than under the pointer. The alpha of a color set here
+/// scales that opacity, so a transparent `track` leaves the thumb alone.
+///
+/// ```ignore
+/// use sui::prelude::*;
+///
+/// // A track and a thumb of the view's own, in every theme.
+/// let fixed = ScrollView::vertical(rows).scroll_bar_colors(ScrollBarColors {
+///     track: Some(Color::TRANSPARENT),
+///     thumb: Some(Color::rgba(0.5, 0.5, 0.5, 1.0)),
+///     ..ScrollBarColors::default()
+/// });
+///
+/// // Colors made from the theme the view inherits, and made again when that
+/// // theme changes.
+/// let muted = ScrollView::vertical(rows).scroll_bar_colors_with_theme(|theme| ScrollBarColors {
+///     thumb: Some(theme.palette.border),
+///     ..ScrollBarColors::default()
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScrollBarColors {
+    /// The track the thumb moves in.
+    pub track: Option<Color>,
+    /// The thumb at rest.
+    pub thumb: Option<Color>,
+    /// The thumb under the pointer, or with keyboard focus.
+    pub thumb_hover: Option<Color>,
+    /// The thumb while it is dragged.
+    pub thumb_active: Option<Color>,
+    /// The outline of the thumb.
+    pub border: Option<Color>,
+}
+
+/// Where a widget that shows a scroll bar takes the bar's colors from.
+#[derive(Clone, Default)]
+pub(crate) enum ScrollBarColorSource {
+    /// The roles of the widget's theme alone.
+    #[default]
+    Theme,
+    /// Colors that stay as they are.
+    Fixed(ScrollBarColors),
+    /// Colors made from the widget's theme.
+    WithTheme(Rc<dyn Fn(&DefaultTheme) -> ScrollBarColors>),
+}
+
+impl ScrollBarColorSource {
+    pub(crate) fn with_theme(make: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static) -> Self {
+        Self::WithTheme(Rc::new(make))
+    }
+
+    /// The colors the widget has of its own, in `theme`.
+    pub(crate) fn resolve(&self, theme: &DefaultTheme) -> ScrollBarColors {
+        match self {
+            Self::Theme => ScrollBarColors::default(),
+            Self::Fixed(colors) => *colors,
+            Self::WithTheme(make) => make(theme),
+        }
+    }
+}
+
+/// One color of a scroll bar, with the share of its state's opacity the
+/// color is drawn at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScrollBarPart {
+    pub(crate) color: Color,
+    pub(crate) opacity: f32,
+}
+
+impl ScrollBarPart {
+    /// The color `set` on the widget, at that color's own alpha, or else the
+    /// theme's `role` at full strength.
+    pub(crate) fn new(set: Option<Color>, role: Color) -> Self {
+        match set {
+            Some(color) => Self {
+                color,
+                opacity: color.alpha.clamp(0.0, 1.0),
+            },
+            None => Self {
+                color: role,
+                opacity: 1.0,
+            },
+        }
+    }
+
+    fn mix(self, to: Self, amount: f32) -> Self {
+        Self {
+            color: mix_color(self.color, to.color, amount),
+            opacity: self.opacity + (to.opacity - self.opacity) * amount.clamp(0.0, 1.0),
+        }
+    }
+}
+
 pub struct ScrollBar {
     theme: WidgetTheme,
+    colors: ScrollBarColorSource,
     state: ScrollState,
     axis: ScrollBarAxis,
     name: Option<String>,
@@ -3165,6 +3265,7 @@ impl ScrollBar {
     pub fn vertical(state: ScrollState) -> Self {
         Self {
             theme: WidgetTheme::default(),
+            colors: ScrollBarColorSource::Theme,
             state,
             axis: ScrollBarAxis::Vertical,
             name: None,
@@ -3198,6 +3299,30 @@ impl ScrollBar {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self
+    }
+
+    /// Sets colors of the bar's own. A field left unset keeps following the
+    /// bar's theme. See [`ScrollBarColors`].
+    pub fn colors(mut self, colors: ScrollBarColors) -> Self {
+        self.colors = ScrollBarColorSource::Fixed(colors);
+        self
+    }
+
+    /// Makes the bar's colors from its theme, and again whenever that theme
+    /// changes. A field `colors` leaves unset keeps following the theme.
+    pub fn colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.colors = ScrollBarColorSource::with_theme(colors);
+        self
+    }
+
+    /// Takes its colors from where the widget that builds the bar takes
+    /// them.
+    fn colors_from(mut self, colors: &ScrollBarColorSource) -> Self {
+        self.colors = colors.clone();
         self
     }
 
@@ -3670,26 +3795,34 @@ impl Widget for ScrollBar {
             ScrollBarAppearance::Gutter => 0.9,
             ScrollBarAppearance::Overlay => 0.42 + 0.36 * interaction,
         };
+        // Each part is the color set on the bar, or else the theme's role.
+        let colors = self.colors.resolve(&theme);
+        let track_part = ScrollBarPart::new(colors.track, palette.control_active);
+        let thumb_part = ScrollBarPart::new(colors.thumb, palette.placeholder)
+            .mix(
+                ScrollBarPart::new(colors.thumb_hover, palette.border_strong),
+                self.hover_animation
+                    .get(ctx)
+                    .max(self.focus_animation.get(ctx)),
+            )
+            .mix(
+                ScrollBarPart::new(colors.thumb_active, palette.text_muted),
+                self.drag_animation.get(ctx),
+            );
+        let border_part = ScrollBarPart::new(colors.border, palette.border);
         ctx.fill(
             Path::rounded_rect(track, track_radius),
-            palette.control_active.with_alpha(track_alpha),
+            track_part
+                .color
+                .with_alpha(track_alpha * track_part.opacity),
         );
         let thumb = snap_to_pixels(ctx, thumb);
         ctx.fill(
             Path::rounded_rect(thumb, thumb_radius),
-            mix_color(
-                mix_color(
-                    palette.placeholder,
-                    palette.border_strong,
-                    self.hover_animation
-                        .get(ctx)
-                        .max(self.focus_animation.get(ctx)),
-                ),
-                palette.text_muted,
-                self.drag_animation.get(ctx),
-            )
-            .clamped()
-            .with_alpha(thumb_alpha),
+            thumb_part
+                .color
+                .clamped()
+                .with_alpha(thumb_alpha * thumb_part.opacity),
         );
         stroke_border(
             ctx,
@@ -3697,7 +3830,9 @@ impl Widget for ScrollBar {
             thumb_radius,
             physical_pixels(ctx, theme.metrics.border_width.max(1.0)),
             mix_color(
-                palette.border.with_alpha(border_alpha),
+                border_part
+                    .color
+                    .with_alpha(border_alpha * border_part.opacity),
                 palette.focus_ring,
                 self.focus_animation.get(ctx),
             )
@@ -3808,10 +3943,12 @@ pub(crate) struct ScrollBars {
 impl ScrollBars {
     /// Bars that take their theme from where the scroll view that builds
     /// them takes its own: the theme or the reader set on the view, or else
-    /// the theme they inherit, which is the one the view inherits.
+    /// the theme they inherit, which is the one the view inherits. They take
+    /// the `colors` set on the view as well.
     pub(crate) fn themed(
         state: ScrollState,
         theme: &WidgetTheme,
+        colors: &ScrollBarColorSource,
         name: Option<&str>,
         axes: ScrollAxes,
     ) -> Self {
@@ -3824,6 +3961,7 @@ impl ScrollBars {
             SingleChild::new_with_paint_boundary(
                 ScrollBar::vertical(state.clone())
                     .theme_from(theme)
+                    .colors_from(colors)
                     .name(vertical_name)
                     .overlay(),
             )
@@ -3836,6 +3974,7 @@ impl ScrollBars {
             SingleChild::new_with_paint_boundary(
                 ScrollBar::horizontal(state)
                     .theme_from(theme)
+                    .colors_from(colors)
                     .name(horizontal_name)
                     .overlay(),
             )
@@ -3978,6 +4117,7 @@ impl ScrollBars {
 
 pub struct ScrollView {
     theme: WidgetTheme,
+    scroll_bar_colors: ScrollBarColorSource,
     name: Option<String>,
     state: ScrollState,
     overflow_x: Overflow,
@@ -4006,6 +4146,7 @@ impl ScrollView {
     {
         Self {
             theme: WidgetTheme::default(),
+            scroll_bar_colors: ScrollBarColorSource::Theme,
             name: None,
             state: ScrollState::new(),
             overflow_x: Overflow::Clip,
@@ -4134,6 +4275,27 @@ impl ScrollView {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self.bars = None;
+        self
+    }
+
+    /// Sets colors of the view's built-in scroll bars. A field left unset keeps following the
+    /// view's theme. See [`ScrollBarColors`].
+    pub fn scroll_bar_colors(mut self, colors: ScrollBarColors) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::Fixed(colors);
+        // Built bars are made again, with the new colors.
+        self.bars = None;
+        self
+    }
+
+    /// Makes the colors of the view's built-in scroll bars from the view's theme, and again
+    /// whenever that theme changes. A field `colors` leaves unset keeps
+    /// following the theme.
+    pub fn scroll_bar_colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::with_theme(colors);
         self.bars = None;
         self
     }
@@ -4302,6 +4464,7 @@ impl ScrollView {
             self.bars = Some(ScrollBars::themed(
                 self.state.clone(),
                 &self.theme,
+                &self.scroll_bar_colors,
                 self.name.as_deref(),
                 axes,
             ));
@@ -4506,6 +4669,7 @@ impl ScrollView {
 
 pub struct VirtualScrollView {
     theme: WidgetTheme,
+    scroll_bar_colors: ScrollBarColorSource,
     name: Option<String>,
     padding: Insets,
     spacing: f32,
@@ -4579,6 +4743,7 @@ impl VirtualScrollView {
     pub fn new() -> Self {
         Self {
             theme: WidgetTheme::default(),
+            scroll_bar_colors: ScrollBarColorSource::Theme,
             name: None,
             padding: Insets::ZERO,
             spacing: 0.0,
@@ -4670,6 +4835,27 @@ impl VirtualScrollView {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self.bars = None;
+        self
+    }
+
+    /// Sets colors of the view's built-in scroll bar. A field left unset keeps following the
+    /// view's theme. See [`ScrollBarColors`].
+    pub fn scroll_bar_colors(mut self, colors: ScrollBarColors) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::Fixed(colors);
+        // A built bar is made again, with the new colors.
+        self.bars = None;
+        self
+    }
+
+    /// Makes the colors of the view's built-in scroll bar from the view's theme, and again
+    /// whenever that theme changes. A field `colors` leaves unset keeps
+    /// following the theme.
+    pub fn scroll_bar_colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::with_theme(colors);
         self.bars = None;
         self
     }
@@ -4768,6 +4954,7 @@ impl VirtualScrollView {
             self.bars = Some(ScrollBars::themed(
                 self.state.clone(),
                 &self.theme,
+                &self.scroll_bar_colors,
                 self.name.as_deref(),
                 ScrollAxes::Vertical,
             ));
@@ -6356,8 +6543,8 @@ mod tests {
 
     use super::{
         Align, Background, ContentExtent, Dock, FixedPaneSplit, Flex, MeasuredBottomDock, Overflow,
-        Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollState,
-        ScrollView, SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow,
+        Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollBarColors,
+        ScrollState, ScrollView, SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow,
         VirtualScrollView,
     };
     use crate::{DefaultTheme, SplitView};
@@ -12239,6 +12426,138 @@ mod tests {
     }
 
     #[test]
+    fn scroll_bar_paints_the_colors_set_on_it_in_each_state() {
+        let theme = DefaultTheme::default();
+        let colors = ScrollBarColors {
+            track: Some(Color::rgba(1.0, 0.0, 0.0, 1.0)),
+            thumb: Some(Color::rgba(0.0, 1.0, 0.0, 1.0)),
+            thumb_hover: Some(Color::rgba(0.0, 0.0, 1.0, 1.0)),
+            thumb_active: Some(Color::rgba(1.0, 1.0, 0.0, 1.0)),
+            border: None,
+        };
+        let state = ScrollState::new();
+        state.sync_metrics(
+            ScrollAxes::Vertical,
+            Size::new(80.0, 40.0),
+            Size::new(80.0, 120.0),
+        );
+        let point = Point::new(theme.metrics.scroll_bar_thickness * 0.5, 8.0);
+        let (mut runtime, window_id) = build_runtime(
+            ScrollBar::vertical(state)
+                .theme(theme)
+                .colors(colors)
+                .name("Scroll bar"),
+        );
+
+        // A bar in a gutter draws its track at 0.7 and its thumb at 0.95.
+        let rest = solid_fill_colors(&runtime.render(window_id).expect("render should succeed"));
+        assert!(rest.contains(&Color::rgba(1.0, 0.0, 0.0, 0.7)), "{rest:?}");
+        assert!(rest.contains(&Color::rgba(0.0, 1.0, 0.0, 0.95)), "{rest:?}");
+        // The roles those colors stand in for are not painted.
+        assert!(!rest.contains(&theme.palette.control_active.with_alpha(0.7)));
+        assert!(!rest.contains(&theme.palette.placeholder.with_alpha(0.95)));
+
+        runtime
+            .handle_event(
+                window_id,
+                Event::Pointer(PointerEvent::new(PointerEventKind::Move, point)),
+            )
+            .expect("hover event should be handled");
+        runtime.tick(theme.motion.hover_duration());
+        assert_eq!(handle_ready_events(&mut runtime), 0);
+        let hovered = solid_fill_colors(&runtime.render(window_id).expect("render should succeed"));
+        assert!(
+            hovered.contains(&Color::rgba(0.0, 0.0, 1.0, 0.95)),
+            "{hovered:?}"
+        );
+
+        let mut down = PointerEvent::new(PointerEventKind::Down, point);
+        down.pointer_id = 1;
+        down.button = Some(PointerButton::Primary);
+        down.buttons = PointerButtons::new(1);
+        runtime
+            .handle_event(window_id, Event::Pointer(down))
+            .expect("drag event should be handled");
+        runtime.tick(theme.motion.hover_duration() + theme.motion.press_duration());
+        assert_eq!(handle_ready_events(&mut runtime), 0);
+        let dragged = solid_fill_colors(&runtime.render(window_id).expect("render should succeed"));
+        assert!(
+            dragged.contains(&Color::rgba(1.0, 1.0, 0.0, 0.95)),
+            "{dragged:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_bar_color_alpha_scales_the_opacity_of_its_part() {
+        let theme = DefaultTheme::default();
+        let state = ScrollState::new();
+        state.sync_metrics(
+            ScrollAxes::Vertical,
+            Size::new(80.0, 40.0),
+            Size::new(80.0, 120.0),
+        );
+        let (output, _) = render_root(ScrollBar::vertical(state).theme(theme).colors(
+            ScrollBarColors {
+                track: Some(Color::TRANSPARENT),
+                thumb: Some(Color::rgba(0.0, 1.0, 0.0, 0.5)),
+                ..ScrollBarColors::default()
+            },
+        ));
+        let fills = solid_fill_colors(&output);
+
+        // Half of the thumb's 0.95, and nothing of the track's 0.7.
+        assert!(
+            fills.contains(&Color::rgba(0.0, 1.0, 0.0, 0.95 * 0.5)),
+            "{fills:?}"
+        );
+        assert!(
+            fills.iter().all(|color| (color.alpha - 0.7).abs() > 0.01),
+            "a transparent track stays transparent: {fills:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_views_hand_their_scroll_bar_colors_to_their_bars() {
+        fn in_viewport(view: impl Widget + 'static) -> SizedBox {
+            SizedBox::new().size(Size::new(120.0, 100.0)).child(view)
+        }
+        fn tall() -> SizedBox {
+            SizedBox::new().width(80.0).height(2000.0)
+        }
+        fn rows() -> VirtualScrollView {
+            (0..40).fold(VirtualScrollView::new(), |view, _| {
+                view.with_child(SizedBox::new().height(40.0))
+            })
+        }
+        let thumb = Color::rgba(0.0, 1.0, 0.0, 1.0);
+        let colors = ScrollBarColors {
+            thumb: Some(thumb),
+            ..ScrollBarColors::default()
+        };
+        let paints_thumb = |root: SizedBox| {
+            let (output, _) = render_root(root);
+            solid_fill_colors(&output)
+                .iter()
+                .any(|color| color.with_alpha(1.0) == thumb)
+        };
+
+        assert!(
+            !paints_thumb(in_viewport(ScrollView::vertical(tall()))),
+            "no bar paints that color by itself"
+        );
+        assert!(paints_thumb(in_viewport(
+            ScrollView::vertical(tall()).scroll_bar_colors(colors)
+        )));
+        assert!(paints_thumb(in_viewport(
+            ScrollView::vertical(tall()).scroll_bar_colors_with_theme(move |_| colors)
+        )));
+        assert!(paints_thumb(in_viewport(rows().scroll_bar_colors(colors))));
+        assert!(paints_thumb(in_viewport(
+            rows().scroll_bar_colors_with_theme(move |_| colors)
+        )));
+    }
+
+    #[test]
     fn scroll_bar_focus_stroke_uses_theme_motion() {
         let theme = DefaultTheme::default();
         let state = ScrollState::new();
@@ -12393,8 +12712,14 @@ mod tests {
 mod theme_scope_tests {
     use sui_core::Size;
 
-    use super::{ScrollAxes, ScrollBar, ScrollState, ScrollView, SizedBox, VirtualScrollView};
-    use crate::theme_scope_testing::assert_follows_theme_scope;
+    use sui_reactive::Signal;
+
+    use super::{
+        ScrollAxes, ScrollBar, ScrollBarColors, ScrollState, ScrollView, SizedBox,
+        VirtualScrollView,
+    };
+    use crate::theme_scope_testing::{assert_follows_theme_scope, assert_paints_like_after};
+    use crate::{DefaultTheme, ThemeScope};
 
     /// A scroll state whose content is three times the height and width of
     /// its viewport, so a bar bound to it paints a thumb.
@@ -12417,6 +12742,55 @@ mod theme_scope_tests {
         assert_follows_theme_scope(
             || ScrollBar::horizontal(overflowing_state()).name("Horizontal"),
             ScrollBar::theme,
+        );
+    }
+
+    #[test]
+    fn scroll_bar_colors_made_from_the_theme_follow_the_scope() {
+        fn accent_thumb(theme: &DefaultTheme) -> ScrollBarColors {
+            ScrollBarColors {
+                thumb: Some(theme.palette.accent),
+                ..ScrollBarColors::default()
+            }
+        }
+        let dark = DefaultTheme::dark();
+        let theme = Signal::new(DefaultTheme::default());
+        let change = theme.clone();
+        assert_paints_like_after(
+            "a bar whose colors are made from the theme, after the theme changed",
+            ThemeScope::new(
+                theme,
+                ScrollBar::vertical(overflowing_state())
+                    .name("Vertical")
+                    .colors_with_theme(accent_thumb),
+            ),
+            move || {
+                change.set(dark);
+            },
+            ThemeScope::fixed(
+                dark,
+                ScrollBar::vertical(overflowing_state())
+                    .name("Vertical")
+                    .colors(accent_thumb(&dark)),
+            ),
+        );
+        let theme = Signal::new(DefaultTheme::default());
+        let change = theme.clone();
+        assert_paints_like_after(
+            "a view whose bar colors are made from the theme, after the theme changed",
+            ThemeScope::new(
+                theme,
+                ScrollView::new(SizedBox::new().width(200.0).height(2000.0))
+                    .scroll_bar_colors_with_theme(accent_thumb),
+            ),
+            move || {
+                change.set(dark);
+            },
+            ThemeScope::fixed(
+                dark,
+                ScrollView::new(SizedBox::new().width(200.0).height(2000.0))
+                    .scroll_bar_colors(accent_thumb(&dark)),
+            ),
         );
     }
 

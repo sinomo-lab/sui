@@ -44,8 +44,9 @@ pub use composites::{
 };
 pub use containers::{
     Align, Background, ContentExtent, CursorRegion, Dock, FixedPaneSplit, Flex, MeasuredBottomDock,
-    Overflow, Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollState,
-    ScrollView, SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow, VirtualScrollView,
+    Overflow, Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar,
+    ScrollBarColors, ScrollState, ScrollView, SemanticRegion, SizedBox, Stack, SwitchView,
+    TrailingSlotRow, VirtualScrollView,
 };
 pub use controls::{
     BUILTIN_ICON_GLYPHS, Button, ButtonAppearance, Checkbox, CheckboxIndicatorState,
@@ -659,8 +660,8 @@ pub mod prelude {
         RichLink, RichListItem, RichSpanStyle, RichSyntaxHighlighter, RichSyntaxSpan,
         RichSyntaxTokenKind, RichTable, RichTableAlignment, RichTableCell, RichText,
         RichTextSourceMap, RichTextSourceSpan, SafeArea, SafeAreaEdges, SafeAreaInsets,
-        ScrollAlignment, ScrollAxes, ScrollBar, ScrollState, ScrollView, SectionLabel,
-        SegmentedControl, SegmentedControlItem, Select, SelectionChange,
+        ScrollAlignment, ScrollAxes, ScrollBar, ScrollBarColors, ScrollState, ScrollView,
+        SectionLabel, SegmentedControl, SegmentedControlItem, Select, SelectionChange,
         SelectionClipboardBehavior, SelectionEntry, SelectionIntent, SelectionOrder,
         SelectionOwnerId, SelectionPayload, SelectionPoint, SelectionScope, Selector,
         SemanticRegion, SemanticTone, SemanticsCtx, Separator, ShadowBox, ShadowParams,

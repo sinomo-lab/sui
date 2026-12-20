@@ -83,9 +83,9 @@ pub(super) const STORIES: [Story; 12] = [
     Story {
         id: "scroll-view",
         title: "Scroll view",
-        api: "ScrollView, VirtualScrollView",
-        summary: "Bounded, scrollable content; the virtual variant lays out only visible children.",
-        keywords: "scroll overflow virtual estimate",
+        api: "ScrollView, VirtualScrollView, ScrollBarColors",
+        summary: "Bounded, scrollable content; the virtual variant lays out only visible children. A view can give its scroll bars colors of their own.",
+        keywords: "scroll overflow virtual estimate scrollbar colors thumb track",
         category: Category::Layout,
         build: scroll_view,
     },
@@ -1122,6 +1122,25 @@ fn scroll_view(ctx: &StoryCtx) -> Vec<Section> {
                         .width(240.0)
                         .height(140.0)
                         .child(Surface::field(estimated_rows).fill()),
+                ),
+            ),
+            (
+                "Scroll bar colors",
+                boxed(
+                    SizedBox::new().width(240.0).height(140.0).child(
+                        Surface::field(
+                            // The thumb in the theme's accent, in every theme.
+                            ScrollView::vertical(Padding::all(10.0, rows("Accent bar item")))
+                                .name("Scroll view with bar colors")
+                                .scroll_bar_colors_with_theme(|theme| ScrollBarColors {
+                                    thumb: Some(theme.palette.accent),
+                                    thumb_hover: Some(theme.palette.accent_hover),
+                                    thumb_active: Some(theme.palette.accent_pressed),
+                                    ..ScrollBarColors::default()
+                                }),
+                        )
+                        .fill(),
+                    ),
                 ),
             ),
         ],

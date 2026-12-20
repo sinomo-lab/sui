@@ -28,8 +28,8 @@ use sui_scene::LayerCompositionMode;
 use crate::{
     DefaultTheme, WidgetTheme,
     containers::{
-        ScrollAxes, ScrollBars, ScrollInvalidationCtx, ScrollState, ScrollWidgetCtx,
-        request_scroll_bar_refresh,
+        ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBars, ScrollInvalidationCtx,
+        ScrollState, ScrollWidgetCtx, request_scroll_bar_refresh,
     },
     data::{draw_surface, paint_data_row_state},
 };
@@ -1125,6 +1125,7 @@ type VirtualListContextEdge = Box<dyn FnMut(&mut EventCtx)>;
 /// pinned rows are never recycled.
 pub struct VirtualList<K, T> {
     theme: WidgetTheme,
+    scroll_bar_colors: ScrollBarColorSource,
     name: String,
     source: Arc<dyn VirtualCollectionSource<K, T>>,
     state: VirtualListState<K>,
@@ -1181,6 +1182,7 @@ where
     {
         Self {
             theme: WidgetTheme::default(),
+            scroll_bar_colors: ScrollBarColorSource::Theme,
             name: name.into(),
             source: Arc::new(source),
             state: VirtualListState::new(),
@@ -1241,6 +1243,27 @@ where
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(reader);
+        self.bars = None;
+        self
+    }
+
+    /// Sets colors of the list's built-in scroll bar. A field left unset keeps following the
+    /// list's theme. See [`ScrollBarColors`].
+    pub fn scroll_bar_colors(mut self, colors: ScrollBarColors) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::Fixed(colors);
+        // A built bar is made again, with the new colors.
+        self.bars = None;
+        self
+    }
+
+    /// Makes the colors of the list's built-in scroll bar from the list's theme, and again
+    /// whenever that theme changes. A field `colors` leaves unset keeps
+    /// following the theme.
+    pub fn scroll_bar_colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::with_theme(colors);
         self.bars = None;
         self
     }
@@ -1399,6 +1422,7 @@ where
             self.bars = Some(ScrollBars::themed(
                 self.state.scroll.clone(),
                 &self.theme,
+                &self.scroll_bar_colors,
                 Some(&self.name),
                 ScrollAxes::Vertical,
             ));
@@ -3004,6 +3028,47 @@ mod tests {
             CollectionSync::Reset { keys, .. }
                 if keys.len() == super::COLLECTION_JOURNAL_LIMIT + 1
         ));
+    }
+
+    #[test]
+    fn virtual_list_hands_its_scroll_bar_colors_to_its_bar() {
+        let thumb = sui_core::Color::rgba(0.0, 1.0, 0.0, 1.0);
+        let paints_thumb = |colors: Option<crate::ScrollBarColors>| {
+            let model = VirtualCollectionModel::from_items(
+                "rows",
+                [(1_u64, (1, 40.0)), (2, (2, 40.0)), (3, (3, 40.0))],
+            )
+            .unwrap();
+            let list = VirtualList::new("Rows", model, |_key, value| RowBox { value });
+            let list = match colors {
+                Some(colors) => list.scroll_bar_colors(colors),
+                None => list,
+            };
+            let (mut runtime, window_id) =
+                build_runtime(SizedBox::new().size(Size::new(120.0, 80.0)).child(list));
+            let output = runtime.render(window_id).unwrap();
+            let mut painted = false;
+            output.frame.scene.visit_commands(&mut |command| {
+                if let sui_scene::SceneCommand::FillRect {
+                    brush: sui_scene::Brush::Solid(color),
+                    ..
+                }
+                | sui_scene::SceneCommand::FillPath {
+                    brush: sui_scene::Brush::Solid(color),
+                    ..
+                } = command
+                {
+                    painted |= color.with_alpha(1.0) == thumb;
+                }
+            });
+            painted
+        };
+
+        assert!(!paints_thumb(None), "no bar paints that color by itself");
+        assert!(paints_thumb(Some(crate::ScrollBarColors {
+            thumb: Some(thumb),
+            ..crate::ScrollBarColors::default()
+        })));
     }
 
     #[test]

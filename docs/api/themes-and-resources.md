@@ -168,6 +168,34 @@ The same pattern is available through `CanvasRulerColors` and
 widget factory, use a different theme system entirely, or set every color
 field directly. Theme values remain defaults, not a mandatory styling engine.
 
+A scroll bar is styled the same way, on the widget that shows it.
+`ScrollBarColors` names the track, the thumb at rest, under the pointer and
+while it is dragged, and the thumb's outline. `ScrollBar::colors` sets them on
+a bar, and `ScrollView`, `VirtualScrollView`, `VirtualList`, `Table`, and
+`VirtualTable` take them with `scroll_bar_colors`. The `_with_theme` form
+makes the colors from the widget's theme, so they follow a theme change:
+
+```rust
+use sui::prelude::*;
+
+fn log(rows: impl Widget + 'static) -> impl Widget {
+    ScrollView::vertical(rows).scroll_bar_colors_with_theme(|theme| ScrollBarColors {
+        track: Some(Color::TRANSPARENT),
+        thumb: Some(theme.palette.border_strong),
+        ..ScrollBarColors::default()
+    })
+}
+```
+
+A bar draws each part at the opacity of its state, fainter at rest than under
+the pointer, and the alpha of a color set this way scales that opacity. A
+table draws the thumb alone, so `thumb` is the field it uses.
+
+Set a part's color on the widget rather than changing shared palette roles in
+a theme given to that widget. Which roles a built-in widget reads for a part
+is not part of its contract, and a theme is for a region of the interface: a
+window, or the subtree under a `ThemeScope`.
+
 ## Applying a Theme
 
 A `ThemeScope` gives a theme to every widget under it, however deep. The
@@ -293,6 +321,7 @@ function of the theme for them:
 | `RichText::document_with_theme` | Its document. |
 | `ColorSwatch::from_theme`, `ColorSwatch::color_with_theme` | The color the swatch shows. |
 | `BrushPreview::spec_with_theme` | The brush it previews. |
+| `ScrollBar::colors_with_theme`, `scroll_bar_colors_with_theme` | The colors of a scroll bar. |
 
 ```rust
 use sui::prelude::*;

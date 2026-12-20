@@ -16,6 +16,20 @@ with `ctx.inherited::<T>()`. A `DefaultTheme` goes to a window or to a
 `ThemeScope` the same way. See
 [Style Values of Your Own](docs/api/themes-and-resources.md#style-values-of-your-own).
 
+### Themes
+
+- `ScrollBarColors` gives a scroll bar colors of its own: the track, the
+  thumb at rest, under the pointer and while it is dragged, and the thumb's
+  outline. A field left unset keeps following the theme, and the alpha of a
+  color scales the opacity the bar draws that part at. `ScrollBar::colors`
+  sets them on a bar, and `ScrollView`, `VirtualScrollView`, and
+  `VirtualList` take them for their bars with `scroll_bar_colors`. `Table`
+  and `VirtualTable` have the same setter; they draw the thumb alone, so
+  `thumb` is the field they use. The `colors_with_theme` and
+  `scroll_bar_colors_with_theme` forms make the colors from the widget's
+  theme and follow it. Until now the only way to recolor one view's scroll
+  bars was to give the view a theme with remapped palette roles.
+
 ## [0.8.0] - 2026-12-16
 
 This release makes `Flex` lay out the way CSS flexbox does, which moves some

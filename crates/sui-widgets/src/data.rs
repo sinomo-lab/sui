@@ -34,7 +34,7 @@ use crate::{
         CollectionAnchor, CollectionAnchorGravity, CollectionExtentIndex, CollectionWindow,
         ScrollAlignment, VirtualViewportSnapshot,
     },
-    containers::{ScrollAxes, ScrollState},
+    containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
     text_align::{paint_text, vertically_centered_text_rect_y},
 };
@@ -3436,6 +3436,7 @@ impl TableRow {
 #[doc(alias = "DataGrid")]
 pub struct Table {
     theme: WidgetTheme,
+    scroll_bar_colors: ScrollBarColorSource,
     enabled: Binding<bool>,
     name: String,
     name_reader: Option<Box<dyn Fn() -> String>>,
@@ -3461,6 +3462,7 @@ impl Table {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             theme: WidgetTheme::default(),
+            scroll_bar_colors: ScrollBarColorSource::Theme,
             enabled: Binding::new(true),
             name: name.into(),
             name_reader: None,
@@ -3493,6 +3495,27 @@ impl Table {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self
+    }
+
+    /// Sets the color of the table's scroll thumb. A table draws the thumb
+    /// alone, so `thumb` is the field that applies; left unset, the thumb
+    /// keeps following the table's theme. While the table is disabled the
+    /// color loses strength, as the table's borders do. See
+    /// [`ScrollBarColors`].
+    pub fn scroll_bar_colors(mut self, colors: ScrollBarColors) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::Fixed(colors);
+        self
+    }
+
+    /// Makes the color of the table's scroll thumb from the table's theme,
+    /// and again whenever that theme changes. A table draws the thumb alone,
+    /// so `thumb` is the field that applies.
+    pub fn scroll_bar_colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::with_theme(colors);
         self
     }
 
@@ -4061,13 +4084,20 @@ impl Widget for Table {
         }
 
         ctx.pop_clip();
+        // A thumb color of the table's own is made from the table's theme,
+        // and loses strength as the borders do while the table is disabled.
+        let set = self.scroll_bar_colors.resolve(&self.resolved_theme()).thumb;
+        let mut thumb_color = ScrollBarPart::new(set, palette.border_hover);
+        if set.is_some() && !self.enabled.get() {
+            thumb_color.opacity *= theme.interaction.disabled_content_opacity;
+        }
         draw_vertical_scroll_thumb(
             ctx,
             &theme,
             body,
             self.content_height(),
             self.scroll_y,
-            palette.border_hover,
+            thumb_color,
         );
     }
 
@@ -4332,6 +4362,7 @@ struct VirtualTableColumnResize {
 
 pub struct VirtualTable {
     theme: WidgetTheme,
+    scroll_bar_colors: ScrollBarColorSource,
     name: String,
     columns: Vec<VirtualTableColumn>,
     state: Option<VirtualTableState>,
@@ -4380,6 +4411,7 @@ impl VirtualTable {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             theme: WidgetTheme::default(),
+            scroll_bar_colors: ScrollBarColorSource::Theme,
             name: name.into(),
             columns: Vec::new(),
             state: None,
@@ -4432,6 +4464,25 @@ impl VirtualTable {
         F: Fn() -> DefaultTheme + 'static,
     {
         self.theme.set_reader(theme);
+        self
+    }
+
+    /// Sets the color of the table's scroll thumb. A table draws the thumb
+    /// alone, so `thumb` is the field that applies; left unset, the thumb
+    /// keeps following the table's theme. See [`ScrollBarColors`].
+    pub fn scroll_bar_colors(mut self, colors: ScrollBarColors) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::Fixed(colors);
+        self
+    }
+
+    /// Makes the color of the table's scroll thumb from the table's theme,
+    /// and again whenever that theme changes. A table draws the thumb alone,
+    /// so `thumb` is the field that applies.
+    pub fn scroll_bar_colors_with_theme(
+        mut self,
+        colors: impl Fn(&DefaultTheme) -> ScrollBarColors + 'static,
+    ) -> Self {
+        self.scroll_bar_colors = ScrollBarColorSource::with_theme(colors);
         self
     }
 
@@ -5633,7 +5684,10 @@ impl Widget for VirtualTable {
             body,
             self.content_height(),
             self.scroll_y,
-            palette.placeholder,
+            ScrollBarPart::new(
+                self.scroll_bar_colors.resolve(&theme).thumb,
+                palette.placeholder,
+            ),
         );
     }
 
@@ -6481,7 +6535,7 @@ fn draw_vertical_scroll_thumb(
     viewport: Rect,
     content_height: f32,
     scroll_y: f32,
-    color: Color,
+    thumb_color: ScrollBarPart,
 ) {
     let Some(thumb) =
         VerticalScrollThumb::resolve(theme, ctx.bounds(), viewport, content_height, scroll_y)
@@ -6490,7 +6544,9 @@ fn draw_vertical_scroll_thumb(
     };
     ctx.fill(
         Path::rounded_rect(thumb.thumb, theme.metrics.data_scroll_thumb_radius),
-        color.with_alpha(theme.metrics.data_scroll_thumb_opacity),
+        thumb_color
+            .color
+            .with_alpha(theme.metrics.data_scroll_thumb_opacity * thumb_color.opacity),
     );
 }
 
@@ -10429,6 +10485,89 @@ mod tests {
             theme.palette.text
         );
         assert!(solid_fill_colors(&breadcrumb).contains(&theme.palette.surface));
+    }
+
+    #[test]
+    fn tables_paint_the_scroll_thumb_color_set_on_them() {
+        let theme = DefaultTheme::default();
+        let thumb = Color::rgba(0.0, 1.0, 0.0, 1.0);
+        let colors = crate::ScrollBarColors {
+            thumb: Some(thumb),
+            ..crate::ScrollBarColors::default()
+        };
+        let expected = thumb.with_alpha(theme.metrics.data_scroll_thumb_opacity);
+        let opacity = theme.metrics.data_scroll_thumb_opacity;
+
+        let rows = (0..10).map(|index| TableRow::new([format!("Row {index}"), format!("{index}")]));
+        let fills = solid_fill_colors(&render(
+            SizedBox::new().width(320.0).height(120.0).child(
+                Table::new("Materials")
+                    .theme(theme)
+                    .scroll_bar_colors(colors)
+                    .columns([
+                        TableColumn::new("Name").width(160.0),
+                        TableColumn::new("Passes").width(80.0),
+                    ])
+                    .rows(rows),
+            ),
+        ));
+        assert!(fills.contains(&expected), "{fills:?}");
+        assert!(!fills.contains(&theme.palette.border_hover.with_alpha(opacity)));
+
+        let fills = solid_fill_colors(&render(
+            SizedBox::new().width(360.0).height(160.0).child(
+                VirtualTable::new("Files")
+                    .theme(theme)
+                    .scroll_bar_colors_with_theme(move |_| colors)
+                    .columns([VirtualTableColumn::new("Name").min_width(160.0)])
+                    .row_count(100)
+                    .row_height(20.0)
+                    .header_height(24.0)
+                    .row_name(|index| format!("Row {index}")),
+            ),
+        ));
+        assert!(fills.contains(&expected), "{fills:?}");
+        assert!(!fills.contains(&theme.palette.placeholder.with_alpha(opacity)));
+    }
+
+    #[test]
+    fn disabled_table_softens_a_scroll_thumb_color_set_on_it() {
+        let theme = DefaultTheme::default();
+        let thumb = Color::rgba(0.0, 1.0, 0.0, 1.0);
+        let table = |enabled: bool| {
+            let rows =
+                (0..10).map(|index| TableRow::new([format!("Row {index}"), format!("{index}")]));
+            solid_fill_colors(&render(
+                SizedBox::new().width(320.0).height(120.0).child(
+                    Table::new("Materials")
+                        .theme(theme)
+                        .enabled(enabled)
+                        .scroll_bar_colors_with_theme(move |given| {
+                            // The table's own theme, not its disabled form.
+                            assert_eq!(given.palette.text, theme.palette.text);
+                            crate::ScrollBarColors {
+                                thumb: Some(thumb),
+                                ..crate::ScrollBarColors::default()
+                            }
+                        })
+                        .columns([
+                            TableColumn::new("Name").width(160.0),
+                            TableColumn::new("Passes").width(80.0),
+                        ])
+                        .rows(rows),
+                ),
+            ))
+        };
+        let opacity = theme.metrics.data_scroll_thumb_opacity;
+        let softened = opacity * theme.interaction.disabled_content_opacity;
+
+        assert!(table(true).contains(&thumb.with_alpha(opacity)));
+        let disabled = table(false);
+        assert!(
+            disabled.contains(&thumb.with_alpha(softened)),
+            "{disabled:?}"
+        );
+        assert!(!disabled.contains(&thumb.with_alpha(opacity)));
     }
 
     #[test]

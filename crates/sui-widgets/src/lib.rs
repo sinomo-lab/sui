@@ -84,8 +84,9 @@ pub use composites::{
 };
 pub use containers::{
     Align, Background, ContentExtent, CursorRegion, Dock, FixedPaneSplit, Flex, MeasuredBottomDock,
-    Overflow, Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar, ScrollState,
-    ScrollView, SemanticRegion, SizedBox, Stack, SwitchView, TrailingSlotRow, VirtualScrollView,
+    Overflow, Padding, RebuildOnChange, RebuildOnConstraints, ScrollAxes, ScrollBar,
+    ScrollBarColors, ScrollState, ScrollView, SemanticRegion, SizedBox, Stack, SwitchView,
+    TrailingSlotRow, VirtualScrollView,
 };
 pub use controls::{
     BUILTIN_ICON_GLYPHS, Button, ButtonAppearance, Checkbox, CheckboxIndicatorState,
