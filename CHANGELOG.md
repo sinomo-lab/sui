@@ -37,9 +37,19 @@ Scrolling does less work on each frame.
 - Requests from widgets that are not drawn, such as rows a scroll moved out
   of a virtual list or rows the list measured before it shows them, no longer
   make the window paint everything again.
+- The renderer draws content that only moved from the geometry it built for
+  it, offset on the GPU, where it built the geometry again on every frame of a
+  scroll. Every position in the content must have moved by exactly the same
+  whole number of device pixels, so what is drawn does not depend on where
+  the geometry was built. Content is also built again when it draws under a
+  transform or a path clip, and while it crosses the edge of a clip that stays
+  in place, such as the edge of a scroll view.
 - A read of an observed value that repeats, as a theme read does on every
   paint, takes the subscription registry once and no longer scans the widget's
   subscriptions.
+- The renderer normalizes each retained text packet once per frame, a moved
+  scene keeps its bounds without visiting its commands, and comparing two
+  layouts no longer walks up the graph for every widget that moved.
 
 ## [0.8.1] - 2026-12-20
 

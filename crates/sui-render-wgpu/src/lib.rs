@@ -11,6 +11,7 @@ mod geometry;
 mod gpu;
 mod interop;
 mod output;
+mod packet_move;
 mod path_cache;
 mod paths;
 mod primitives;

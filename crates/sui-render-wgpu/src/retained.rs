@@ -527,6 +527,10 @@ pub(crate) struct RetainedDirectPacket {
     /// Atlas page slots (see `TextAtlasKind::page_slot`) its glyphs sample.
     pub(crate) text_pages: u8,
     pub(crate) atlas_versions: [u64; crate::text::TEXT_ATLAS_PAGE_SLOTS],
+    /// How far what the packet draws now stands from where its draw ops
+    /// were built, in the packet's coordinate space. Content that only
+    /// moved, as it does under a scroll, is drawn from the same draw ops.
+    pub(crate) content_offset: Vector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -559,6 +563,33 @@ impl RetainedDirectPacket {
             self.text_pages & (1 << slot) == 0
                 || engine.atlas.slot_generation(slot) == Some(self.atlas_versions[slot])
         })
+    }
+
+    /// How far `snapshot` stands from where the packet was built, when the
+    /// packet's draw ops still draw it: zero for the content it was built
+    /// from, and a whole number of pixels for content that only moved.
+    fn reuse_offset(
+        &self,
+        snapshot: &PacketSnapshot,
+        space: PacketCoordinateSpace,
+        raster_context: RasterContext,
+        engine: &TextEngine,
+        scale_factor: f32,
+    ) -> Option<Vector> {
+        if self.coordinate_space != space
+            || self.raster_context != raster_context
+            || !self.atlas_is_current(engine)
+        {
+            return None;
+        }
+        // Exact equality establishes every input of the draw ops without
+        // hashing identical content.
+        if self.initial_state == snapshot.initial_state
+            && (self.scene.shares_commands_with(&snapshot.scene) || self.scene == snapshot.scene)
+        {
+            return Some(Vector::ZERO);
+        }
+        crate::packet_move::moved_offset(self, snapshot, scale_factor)
     }
 }
 
@@ -597,6 +628,10 @@ pub(crate) struct PacketSnapshot {
     pub(crate) scene: Scene,
     pub(crate) initial_state: ResolvedRasterState,
     pub(crate) inherited_clip_count: usize,
+    /// How long normalizing took, once the packet has been normalized for
+    /// its layer. A packet is normalized once: doing it again would move it
+    /// twice.
+    pub(crate) normalized_in_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1325,6 +1360,7 @@ impl RetainedCompositorState {
         global_rebuild: bool,
         frame_stats: &mut RetainedCompositorFrameStats,
     ) -> Result<()> {
+        let mut snapshot = snapshot;
         for packet in &snapshot.root.packets {
             self.protect_reused_packet_pages(
                 frame,
@@ -1334,11 +1370,11 @@ impl RetainedCompositorState {
                 feather_width,
             );
         }
-        for layer in snapshot.layers.values() {
+        for layer in snapshot.layers.values_mut() {
             let (origin, pixel_origin) = self.layer_packet_origins(layer);
-            for packet in &layer.packets {
-                // Only retained text can hold atlas pages alive. Avoid cloning
-                // and normalizing every geometry packet for this prepass.
+            for packet in &mut layer.packets {
+                // Only retained text can hold atlas pages alive. Avoid
+                // normalizing every geometry packet for this prepass.
                 if self
                     .packets
                     .get(&packet.id)
@@ -1346,16 +1382,20 @@ impl RetainedCompositorState {
                 {
                     continue;
                 }
-                let normalized = normalize_packet_snapshot(
-                    packet.clone(),
+                // The packet stays normalized for the update below.
+                let started = self.diagnostics_enabled.then(Instant::now);
+                normalize_packet_snapshot_in_place(
+                    packet,
                     PacketCoordinateSpace::LayerLocal,
                     origin,
                     pixel_origin,
                     frame.scale_factor,
                 );
+                packet.normalized_in_ms =
+                    Some(started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0));
                 self.protect_reused_packet_pages(
                     frame,
-                    &normalized,
+                    packet,
                     PacketCoordinateSpace::LayerLocal,
                     text_engine,
                     feather_width,
@@ -1544,12 +1584,15 @@ impl RetainedCompositorState {
             return;
         };
         if packet.text_pages == 0
-            || packet.coordinate_space != space
-            || !packet.atlas_is_current(engine)
-            || packet.initial_state != snapshot.initial_state
-            || (!packet.scene.shares_commands_with(&snapshot.scene)
-                && packet.scene != snapshot.scene)
-            || packet.raster_context != RasterContext::new(frame, feather_width, engine)
+            || packet
+                .reuse_offset(
+                    snapshot,
+                    space,
+                    RasterContext::new(frame, feather_width, engine),
+                    engine,
+                    frame.scale_factor,
+                )
+                .is_none()
         {
             return;
         }
@@ -1573,28 +1616,36 @@ impl RetainedCompositorState {
         feather_width: f32,
         stats: &mut RetainedCompositorFrameStats,
     ) -> Result<()> {
-        let normalize_started = self.diagnostics_enabled.then(Instant::now);
-        let snapshot = normalize_packet_snapshot(
-            snapshot,
-            coordinate_space,
-            normalization_origin,
-            pixel_snap_origin,
-            raster_scale_factor,
-        );
-        let normalize_time_ms = normalize_started
-            .map(|started| started.elapsed().as_secs_f64() * 1000.0)
-            .unwrap_or(0.0);
+        let (snapshot, normalize_time_ms) = match snapshot.normalized_in_ms {
+            Some(normalize_time_ms) => (snapshot, normalize_time_ms),
+            None => {
+                let normalize_started = self.diagnostics_enabled.then(Instant::now);
+                let snapshot = normalize_packet_snapshot(
+                    snapshot,
+                    coordinate_space,
+                    normalization_origin,
+                    pixel_snap_origin,
+                    raster_scale_factor,
+                );
+                let normalize_time_ms = normalize_started
+                    .map(|started| started.elapsed().as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0);
+                (snapshot, normalize_time_ms)
+            }
+        };
         let raster_context = RasterContext::new(frame, feather_width, text_engine);
-        // Exact equality has already established all signature inputs. Reuse
-        // the immutable packet generation without hashing identical content.
-        if let Some(packet) = self.packets.get(&snapshot.id)
-            && packet.coordinate_space == coordinate_space
-            && packet.raster_context == raster_context
-            && packet.atlas_is_current(text_engine)
-            && packet.initial_state == snapshot.initial_state
-            && (packet.scene.shares_commands_with(&snapshot.scene)
-                || packet.scene == snapshot.scene)
+        // Reuse the immutable packet generation for the content it was built
+        // from, and for that content moved by whole pixels.
+        if let Some(packet) = self.packets.get_mut(&snapshot.id)
+            && let Some(offset) = packet.reuse_offset(
+                &snapshot,
+                coordinate_space,
+                raster_context,
+                text_engine,
+                raster_scale_factor,
+            )
         {
+            packet.content_offset = offset;
             return Ok(());
         }
         // Compare rather than hash: the raster context covers the viewport,
@@ -1678,6 +1729,7 @@ impl RetainedCompositorState {
                     }),
                     draw_ops: Arc::new(draw_ops),
                     composed: Default::default(),
+                    content_offset: Vector::ZERO,
                 },
             );
         }
@@ -1748,9 +1800,21 @@ impl RetainedCompositorState {
                         {
                             continue;
                         }
+                        let moved = Transform::translation_vector(packet.content_offset);
                         match packet.coordinate_space {
-                            PacketCoordinateSpace::World => {
+                            PacketCoordinateSpace::World
+                                if packet.content_offset == Vector::ZERO =>
+                            {
                                 draw_ops.append_fragment(&packet.draw_ops);
+                            }
+                            PacketCoordinateSpace::World => {
+                                draw_ops.append_transformed_fragment(
+                                    &packet.draw_ops,
+                                    moved,
+                                    1.0,
+                                    &[],
+                                    viewport,
+                                )?;
                             }
                             PacketCoordinateSpace::LayerLocal => {
                                 let (transform, clip_stack, opacity) = match packet.id.container {
@@ -1781,7 +1845,7 @@ impl RetainedCompositorState {
                                 };
                                 draw_ops.append_transformed_fragment(
                                     &packet.draw_ops,
-                                    transform,
+                                    moved.then(transform),
                                     opacity,
                                     &clip_stack,
                                     viewport,
@@ -1855,10 +1919,17 @@ impl RetainedCompositorState {
                                     .unwrap_or((Transform::IDENTITY, Vec::new(), 1.0)),
                             },
                         };
+                        // Content that moved since the packet was built is
+                        // drawn from where it now stands.
+                        let transform = if packet.content_offset == Vector::ZERO {
+                            transform
+                        } else {
+                            Transform::translation_vector(packet.content_offset).then(transform)
+                        };
                         // Rectangular clips stay out of the composed geometry and
-                        // become scissors at submission. A packet whose layer only
-                        // moved then keeps its geometry and GPU buffers and is
-                        // offset by the GPU instead of recomposed.
+                        // become scissors at submission. A packet whose layer or
+                        // content only moved then keeps its geometry and GPU
+                        // buffers and is offset by the GPU instead of recomposed.
                         let rect_clip = rectangular_clip(&clips);
                         let key = CompositionKey {
                             transform,
@@ -1973,6 +2044,7 @@ pub(crate) fn flush_container_segment(
         scene: std::mem::take(segment_scene),
         initial_state,
         inherited_clip_count,
+        normalized_in_ms: None,
     });
 }
 
@@ -2154,6 +2226,23 @@ pub(crate) fn normalize_packet_snapshot(
     pixel_snap_origin: Vector,
     raster_scale_factor: f32,
 ) -> PacketSnapshot {
+    normalize_packet_snapshot_in_place(
+        &mut snapshot,
+        coordinate_space,
+        normalization_origin,
+        pixel_snap_origin,
+        raster_scale_factor,
+    );
+    snapshot
+}
+
+pub(crate) fn normalize_packet_snapshot_in_place(
+    snapshot: &mut PacketSnapshot,
+    coordinate_space: PacketCoordinateSpace,
+    normalization_origin: Vector,
+    pixel_snap_origin: Vector,
+    raster_scale_factor: f32,
+) {
     let has_text = snapshot.scene.commands().iter().any(|command| {
         matches!(
             command,
@@ -2228,7 +2317,6 @@ pub(crate) fn normalize_packet_snapshot(
         snapshot.initial_state.text_raster_transform = Transform::IDENTITY;
         snapshot.initial_state.pixel_snap_offset = Vector::ZERO;
     }
-    snapshot
 }
 
 pub(crate) fn physical_pixel_phase(origin: Vector, raster_scale_factor: f32) -> Vector {
@@ -3282,6 +3370,132 @@ pub(crate) mod tests {
                 .properties
                 .translation,
             Vector::new(36.0, 0.0)
+        );
+    }
+
+    /// A window of `height` showing eighty rows, ten apart, scrolled up by
+    /// `offset`: in a layer that clips them to the window, as a scroll view
+    /// paints, or straight in the window's own scene.
+    fn build_scrolled_rows_frame(offset: f32, height: f32, layered: bool) -> SceneFrame {
+        let viewport = Size::new(160.0, height);
+        let window = Rect::new(0.0, 0.0, viewport.width, viewport.height);
+        let mut rows = Scene::new();
+        if layered {
+            rows.push(SceneCommand::PushClip { rect: window });
+        }
+        for row in 0..80 {
+            rows.push(SceneCommand::FillRect {
+                rect: Rect::new(8.0, row as f32 * 10.0 - offset, 100.0, 8.0),
+                brush: Color::rgba(0.1, 0.2 + row as f32 * 0.005, 0.4, 1.0).into(),
+            });
+        }
+        if layered {
+            rows.push(SceneCommand::PopClip);
+        }
+        let layer_id = WidgetId::new(71);
+        let descriptor = sui_scene::SceneLayerDescriptor::new(
+            SceneLayerId::from_widget(layer_id),
+            layer_id,
+            window,
+        )
+        .with_content_bounds(window)
+        .with_paint_bounds(window);
+        let (scene, layer_updates) = if layered {
+            let mut scene = Scene::new();
+            scene.push(SceneCommand::Layer(SceneLayer::from_descriptor(
+                descriptor.clone(),
+                rows,
+            )));
+            (
+                scene,
+                vec![SceneLayerUpdate::from_descriptor(
+                    SceneLayerUpdateKind::Content,
+                    descriptor,
+                )],
+            )
+        } else {
+            (rows, Vec::new())
+        };
+        SceneFrame {
+            window_id: WindowId::new(26),
+            viewport,
+            surface_size: viewport,
+            scale_factor: 1.0,
+            dirty_regions: Vec::new(),
+            layer_updates,
+            scene,
+            font_registry: Arc::new(FontRegistry::new()),
+            image_registry: Arc::new(ImageRegistry::new()),
+            text_layout_registry: Arc::new(TextLayoutRegistry::default()),
+        }
+    }
+
+    /// Scrolls the rows through `offsets` in one compositor. Returns how
+    /// many packets the last frame built, and checks that frame against one
+    /// built from nothing.
+    fn packets_built_after_scrolling(offsets: &[f32], height: f32, layered: bool) -> usize {
+        let mut text_engine = TextEngine::new().unwrap();
+        let mut compositor = RetainedCompositorState::default();
+        let mut scrolled = DrawOpArena::default();
+        for offset in offsets {
+            let frame = build_scrolled_rows_frame(*offset, height, layered);
+            scrolled = compositor
+                .prepare_frame(&frame, &mut text_engine, DEFAULT_FEATHER_WIDTH)
+                .unwrap();
+        }
+        let last = build_scrolled_rows_frame(*offsets.last().unwrap(), height, layered);
+        let fresh = RetainedCompositorState::default()
+            .prepare_frame(&last, &mut text_engine, DEFAULT_FEATHER_WIDTH)
+            .unwrap();
+        assert_eq!(scrolled.scene_vertices.len(), fresh.scene_vertices.len());
+        for (moved, built) in scrolled.scene_vertices.iter().zip(&fresh.scene_vertices) {
+            assert_eq!(moved.color, built.color);
+            for axis in 0..2 {
+                assert!(
+                    (moved.position[axis] - built.position[axis]).abs() <= 1.0e-5,
+                    "a reused packet draws where a built one would: {:?} and {:?}",
+                    moved.position,
+                    built.position
+                );
+            }
+        }
+        compositor.last_frame_stats.packet_build_count
+    }
+
+    #[test]
+    fn packets_whose_content_only_moved_are_drawn_again_at_an_offset() {
+        // Eighty rows make five packets of sixteen. In the window's own
+        // scene nothing holds them in place, and all five move.
+        assert_eq!(packets_built_after_scrolling(&[0.0], 400.0, false), 5);
+        assert_eq!(packets_built_after_scrolling(&[0.0, 10.0], 400.0, false), 0);
+        // Each frame is compared with what the packet was built from, so
+        // moves do not add up their rounding, and moving back is no move.
+        assert_eq!(
+            packets_built_after_scrolling(&[0.0, 10.0, 30.0, 20.0], 400.0, false),
+            0
+        );
+        assert_eq!(
+            packets_built_after_scrolling(&[0.0, 10.0, 0.0], 400.0, false),
+            0
+        );
+
+        // Under a clip that stays in place, the first packet holds the clip
+        // itself and the third crosses its lower edge: both are built again.
+        // The second stays whole and the last two stay hidden.
+        assert_eq!(packets_built_after_scrolling(&[0.0, 10.0], 400.0, true), 2);
+        // Scrolled far enough, the second packet reaches the upper edge.
+        assert_eq!(packets_built_after_scrolling(&[0.0, 140.0], 400.0, true), 4);
+    }
+
+    #[test]
+    fn packets_moved_by_part_of_a_pixel_are_built_again() {
+        assert_eq!(packets_built_after_scrolling(&[0.0, 10.5], 400.0, false), 5);
+        assert_eq!(packets_built_after_scrolling(&[0.0, 10.5], 400.0, true), 5);
+        // However small the part: where a glyph or an edge lands on the pixel
+        // grid would depend on where the packet was built.
+        assert_eq!(
+            packets_built_after_scrolling(&[0.0, 10.0 + 1.0 / 4096.0], 400.0, false),
+            5
         );
     }
 

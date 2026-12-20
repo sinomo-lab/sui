@@ -158,8 +158,11 @@ fn snapshot_spans_replay_only_the_animated_layer_and_release_removed_content() {
         let mut frame = layered_frame(window, 0);
         let mut particles = Scene::new();
         for particle in 0..3 {
+            // Each particle moves at its own speed: particles that all moved
+            // alike would be drawn again from the packet built for them.
+            let travelled = index as f32 * (1.0 + particle as f32 * 0.5);
             particles.push(SceneCommand::FillRoundedRect {
-                rect: Rect::new(10.0 + index as f32 + particle as f32 * 20.0, 50.0, 4.8, 4.8),
+                rect: Rect::new(10.0 + travelled + particle as f32 * 20.0, 50.0, 4.8, 4.8),
                 radii: [2.4; 4],
                 brush: Color::WHITE.into(),
                 border: None,
@@ -199,6 +202,87 @@ fn snapshot_spans_replay_only_the_animated_layer_and_release_removed_content() {
         .render(&SceneFrame::new(window, Size::new(200.0, 140.0)))
         .unwrap();
     assert_eq!(renderer.compositors[&window].snapshot_cache_len(), 0);
+}
+
+#[test]
+fn content_that_only_moves_is_drawn_from_the_packet_built_for_it() {
+    let window = WindowId::new(9230);
+    let owner = WidgetId::new(9231);
+    let mut renderer = WgpuRenderer::new();
+    // Each step is a whole number of pixels, forwards and back again.
+    for (index, travelled) in [0.0, 3.0, 40.0, 41.0, 12.0, 0.0].into_iter().enumerate() {
+        let mut frame = layered_frame(window, 0);
+        let mut particles = Scene::new();
+        for particle in 0..3 {
+            particles.push(SceneCommand::FillRoundedRect {
+                rect: Rect::new(10.0 + particle as f32 * 20.0, 20.0 + travelled, 4.8, 4.8),
+                radii: [2.4; 4],
+                brush: Color::WHITE.into(),
+                border: None,
+                shadow: None,
+            });
+        }
+        frame
+            .scene
+            .push(SceneCommand::Layer(SceneLayer::from_descriptor(
+                SceneLayerDescriptor::new(
+                    SceneLayerId::from_widget(owner),
+                    owner,
+                    Rect::new(0.0, 0.0, 200.0, 140.0),
+                ),
+                particles,
+            )));
+        renderer.render(&frame).unwrap();
+        if index > 0 {
+            let stats = renderer.last_frame_stats(window).unwrap();
+            assert_eq!(
+                stats.retained_packet_build_count, 0,
+                "the moved particles were built again"
+            );
+        }
+        // What is drawn is what a renderer that never saw them move draws.
+        let mut reference = WgpuRenderer::new();
+        reference.render(&frame).unwrap();
+        assert_rgba_images_match(
+            &reference.capture_rgba(window).unwrap(),
+            &renderer.capture_rgba(window).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn a_clear_fills_the_frame_wherever_the_content_after_it_moves() {
+    let window = WindowId::new(9232);
+    let owner = WidgetId::new(9233);
+    let mut renderer = WgpuRenderer::new();
+    for travelled in [0.0, 20.0, 10.0] {
+        let mut frame = layered_frame(window, 0);
+        // A clear has no place of its own: it fills the frame, so it does
+        // not move when the rectangle painted after it does.
+        let mut content = Scene::new();
+        content.push(SceneCommand::Clear(Color::rgba(0.9, 0.1, 0.1, 1.0)));
+        content.push(SceneCommand::FillRect {
+            rect: Rect::new(10.0, 20.0 + travelled, 100.0, 60.0),
+            brush: Color::WHITE.into(),
+        });
+        frame
+            .scene
+            .push(SceneCommand::Layer(SceneLayer::from_descriptor(
+                SceneLayerDescriptor::new(
+                    SceneLayerId::from_widget(owner),
+                    owner,
+                    Rect::new(0.0, 0.0, 200.0, 140.0),
+                ),
+                content,
+            )));
+        renderer.render(&frame).unwrap();
+        let mut reference = WgpuRenderer::new();
+        reference.render(&frame).unwrap();
+        assert_rgba_images_match(
+            &reference.capture_rgba(window).unwrap(),
+            &renderer.capture_rgba(window).unwrap(),
+        );
+    }
 }
 
 #[test]

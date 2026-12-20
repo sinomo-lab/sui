@@ -3,7 +3,7 @@
 #[cfg(test)]
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use sui_core::{Color, Rect, Transform};
+use sui_core::{Color, Rect, Transform, Vector};
 use sui_scene::{Brush, SceneCommand};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -81,6 +81,20 @@ impl TextBackground {
                 .filter_map(|(rect, color)| Some((rect.intersection(bounds)?, *color)))
                 .collect(),
         );
+    }
+
+    /// Whether this is `built` with every region moved by exactly `delta`:
+    /// the backdrop moved along with the text drawn over it.
+    pub(crate) fn is_moved_from(&self, built: &Self, delta: Vector) -> bool {
+        self.clear == built.clear
+            && self.regions.len() == built.regions.len()
+            && self.regions.iter().zip(built.regions.iter()).all(
+                |((now, now_color), (was, was_color))| {
+                    now_color == was_color
+                        && now.size == was.size
+                        && now.origin - was.origin == delta
+                },
+            )
     }
 
     pub(crate) fn transform(&mut self, transform: Transform) {
