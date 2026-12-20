@@ -4614,10 +4614,11 @@ impl ScrollView {
         if next != self.offset {
             self.offset = next;
             self.publish_state(ctx, viewport);
+            // Arranging again moves the content, and the runtime paints the
+            // view again for that. A paint request would have every widget
+            // under the view painted again, where the ones that only moved
+            // keep what they painted.
             ctx.request_arrange();
-            if !self.retain_content {
-                ctx.request_paint();
-            }
             ctx.request(InvalidationRequest::new(
                 InvalidationTarget::Widget(self.child.child().id()),
                 InvalidationKind::Transform,
@@ -4722,6 +4723,10 @@ pub struct VirtualScrollView {
     /// measure from scratch. Layout cannot ask for another pass, so the view
     /// asks on the next animation frame.
     measure_on_next_frame: bool,
+    /// A measure that estimates heights moved the children or changed
+    /// which are in range. The arrange that follows asks for a paint of the
+    /// view's area.
+    layout_moved_children: bool,
 }
 
 /// Gives the height of a child from its index and its last measured height.
@@ -4774,6 +4779,7 @@ impl VirtualScrollView {
             retried_range: None,
             measure_requested: false,
             measure_on_next_frame: false,
+            layout_moved_children: false,
         }
     }
 
@@ -5441,7 +5447,7 @@ impl VirtualScrollView {
             || previous_item_offsets != self.item_offsets
             || previous_visible_range != self.visible_range
         {
-            ctx.request_paint();
+            self.layout_moved_children = true;
         }
         size
     }
@@ -5808,7 +5814,6 @@ impl Widget for ScrollView {
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
-        let previous_offset = self.offset;
         self.gutter = scroll_bar_gutter(
             self.scroll_bars,
             self.scroll_axes(),
@@ -5818,11 +5823,6 @@ impl Widget for ScrollView {
         );
         let viewport = self.viewport_rect(bounds);
         self.sync_state(ctx, viewport.size);
-        // A bound scroll bar writes through shared state. Keep flattened content
-        // dirty when redraw handling eagerly consumes this arrange pass.
-        if self.offset != previous_offset && !self.retain_content {
-            ctx.request_paint();
-        }
         let measured = self.child.child().measured_size();
         let child_size = Size::new(
             if self.overflow_x == Overflow::Clip {
@@ -5917,6 +5917,9 @@ impl Widget for ScrollView {
 }
 
 impl Widget for VirtualScrollView {
+    fn supports_output_reuse(&self) -> bool {
+        !self.theme.has_reader()
+    }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let viewport = self.viewport_rect(ctx.bounds());
         if let Event::Pointer(pointer) = event {
@@ -6106,12 +6109,18 @@ impl Widget for VirtualScrollView {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
         let viewport = self.viewport_rect(bounds);
-        let previous_offset_y = self.offset_y;
-        self.sync_state(ctx, viewport.size);
-        // Shared-state movement changes both row positions and the visible window.
-        if (self.offset_y - previous_offset_y).abs() > f32::EPSILON {
-            ctx.request_paint();
+        if std::mem::take(&mut self.layout_moved_children) {
+            // A paint of the view's area keeps what the children that only
+            // moved painted, where a paint of the whole view would not.
+            ctx.request(
+                InvalidationRequest::new(
+                    InvalidationTarget::Widget(ctx.widget_id()),
+                    InvalidationKind::Paint,
+                )
+                .with_region(bounds),
+            );
         }
+        self.sync_state(ctx, viewport.size);
         let previous_visible_range = self.visible_range.clone();
         let previous_arranged_offset_y = self.last_arranged_offset_y;
         self.update_visible_range(viewport.height());
@@ -7139,6 +7148,48 @@ mod tests {
             self.counts.borrow_mut()[self.index] += 1;
             ctx.fill_bounds(self.color);
         }
+    }
+
+    /// A widget 80 by 15 that keeps its painted output and counts its paints.
+    struct ReusedPaintCounter {
+        counts: Rc<RefCell<Vec<usize>>>,
+        index: usize,
+    }
+
+    impl Widget for ReusedPaintCounter {
+        fn supports_output_reuse(&self) -> bool {
+            true
+        }
+
+        fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            constraints.clamp(Size::new(80.0, 15.0))
+        }
+
+        fn paint(&self, ctx: &mut PaintCtx) {
+            self.counts.borrow_mut()[self.index] += 1;
+            ctx.fill_bounds(Color::rgba(0.2, 0.2, 0.8, 1.0));
+        }
+    }
+
+    /// Adds `rows` rows 30 high to `view`. A row holds two counters, as rows
+    /// hold more than one widget: row `n` counts at `2n` and `2n + 1`.
+    fn with_counted_rows(
+        view: VirtualScrollView,
+        rows: usize,
+        counts: &Rc<RefCell<Vec<usize>>>,
+    ) -> VirtualScrollView {
+        (0..rows).fold(view, |view, row| {
+            let counter = |index| ReusedPaintCounter {
+                counts: Rc::clone(counts),
+                index,
+            };
+            view.with_child(Padding::new(
+                Insets::ZERO,
+                Stack::vertical()
+                    .with_child(counter(2 * row))
+                    .with_child(counter(2 * row + 1)),
+            ))
+        })
     }
 
     struct LayeredScrollPaintBox {
@@ -11030,6 +11081,74 @@ mod tests {
                         4.0,
                     ))
         }));
+    }
+
+    #[test]
+    fn virtual_scroll_view_children_that_only_moved_keep_their_painted_output() {
+        let tops = |output: &RenderOutput| {
+            let mut tops = Vec::new();
+            output.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::FillRect { rect, .. } = command
+                    && rect.height() == 15.0
+                {
+                    tops.push(rect.y());
+                }
+            });
+            tops
+        };
+        let counts = Rc::new(RefCell::new(vec![0usize; 8]));
+        // The view asks each row it moves to paint again; what the row holds
+        // keeps its output.
+        let view = with_counted_rows(VirtualScrollView::new(), 4, &counts);
+        let (mut runtime, window_id) =
+            build_runtime(SizedBox::new().size(Size::new(80.0, 80.0)).child(view));
+        let before = tops(&runtime.render(window_id).unwrap());
+        assert_eq!(*counts.borrow(), vec![1; 8]);
+
+        let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
+        scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -4.0)));
+        runtime
+            .handle_event(window_id, Event::Pointer(scroll))
+            .unwrap();
+        let after = tops(&runtime.render(window_id).unwrap());
+
+        // What the rows hold is drawn where it now stands from what it
+        // painted.
+        assert_eq!(*counts.borrow(), vec![1; 8]);
+        assert_eq!(before, (0..8).map(|i| i as f32 * 15.0).collect::<Vec<_>>());
+        assert_eq!(
+            after,
+            (0..8).map(|i| i as f32 * 15.0 - 4.0).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn virtual_scroll_view_with_estimates_keeps_the_output_of_rows_a_scroll_only_moved() {
+        let counts = Rc::new(RefCell::new(vec![0usize; 40]));
+        let view = with_counted_rows(
+            VirtualScrollView::new().estimated_item_heights(|_, measured| measured.unwrap_or(20.0)),
+            20,
+            &counts,
+        );
+        let (mut runtime, window_id) =
+            build_runtime(SizedBox::new().size(Size::new(80.0, 80.0)).child(view));
+        let _ = runtime.render(window_id).unwrap();
+        let painted = |counts: &[usize]| counts.iter().filter(|count| **count > 0).count();
+        let opened = painted(&counts.borrow());
+
+        // Each step brings in rows the view has not measured: it measures
+        // them, and the rows already in range move without painting again.
+        for _ in 0..6 {
+            wheel_rows(&mut runtime, window_id, -30.0);
+            let _ = runtime.render(window_id).unwrap();
+            frames_until_idle(&mut runtime, window_id);
+        }
+        let counts = counts.borrow();
+        assert!(painted(&counts) > opened, "the scroll brought rows in");
+        assert!(
+            counts.iter().all(|count| *count <= 1),
+            "each row painted once: {counts:?}"
+        );
     }
 
     #[test]

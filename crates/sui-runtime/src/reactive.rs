@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use rustc_hash::FxHashMap;
 use sui_core::{InvalidationKind, InvalidationRequest, InvalidationTarget, WidgetId, WindowId};
 use sui_reactive::{Change, Observable, Observer, SourceId, Subscription};
 
@@ -270,12 +271,14 @@ fn record_observation(key: WidgetSubscriptionKey, widget_id: WidgetId) -> u8 {
     })
 }
 
-fn widget_subscriptions()
--> &'static Mutex<HashMap<WidgetId, HashMap<WidgetSubscriptionKey, WidgetSubscription>>> {
-    static WIDGET_SUBSCRIPTIONS: OnceLock<
-        Mutex<HashMap<WidgetId, HashMap<WidgetSubscriptionKey, WidgetSubscription>>>,
-    > = OnceLock::new();
-    WIDGET_SUBSCRIPTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Each widget's subscriptions. Paint reads this once for every value a
+/// widget follows, so its keys, which are plain ids, take the cheap hash.
+type WidgetSubscriptions =
+    FxHashMap<WidgetId, FxHashMap<WidgetSubscriptionKey, WidgetSubscription>>;
+
+fn widget_subscriptions() -> &'static Mutex<WidgetSubscriptions> {
+    static WIDGET_SUBSCRIPTIONS: OnceLock<Mutex<WidgetSubscriptions>> = OnceLock::new();
+    WIDGET_SUBSCRIPTIONS.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn is_local_output_observation(kind: InvalidationKind, phases: u8) -> bool {
@@ -354,7 +357,7 @@ pub(crate) fn subscription_count(widget_id: WidgetId) -> usize {
         .lock()
         .unwrap()
         .get(&widget_id)
-        .map_or(0, HashMap::len)
+        .map_or(0, FxHashMap::len)
 }
 
 pub(crate) fn observe<T, O>(
@@ -376,16 +379,25 @@ where
         let mut all_subscriptions = widget_subscriptions()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let subscriptions = all_subscriptions.entry(widget_id).or_default();
-        subscriptions.retain(|candidate, _| {
-            candidate.window_id == window_id
-                || candidate.source_id != key.source_id
-                || candidate.kind != kind
-        });
-        if let Some(subscription) = subscriptions.get_mut(&key) {
+        // A widget holds a source's subscription for one window at a time:
+        // subscribing below first drops the one another window left. So a
+        // subscription found for this window has none to drop beside it,
+        // and a read that repeats, as on every paint, stops here.
+        if let Some(subscription) = all_subscriptions
+            .get_mut(&widget_id)
+            .and_then(|subscriptions| subscriptions.get_mut(&key))
+        {
             subscription.phases.fetch_or(phase, Ordering::Relaxed);
             true
         } else {
+            all_subscriptions
+                .entry(widget_id)
+                .or_default()
+                .retain(|candidate, _| {
+                    candidate.window_id == window_id
+                        || candidate.source_id != key.source_id
+                        || candidate.kind != kind
+                });
             false
         }
     };

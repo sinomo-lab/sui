@@ -245,6 +245,14 @@ pub trait Widget {
     /// caching its ancestors. Explicit subtree/window requests always rerun them.
     /// A source observed only in paint or semantics invalidates that callback,
     /// not its descendants. Mutating child state requires a child/subtree request.
+    ///
+    /// A widget that only moved keeps what it painted, drawn where it now
+    /// stands, so what it paints must not depend on where it stands. This
+    /// holds for a move by a whole number of device pixels of a widget that
+    /// paints under no transform of its own. Some requests move what a widget
+    /// holds and keep the painted output of the widgets under it that moved:
+    /// a measure, an arrange or a paint of part of its area requested by a
+    /// widget in [`LayerCompositionMode::Scroll`], and a transform request.
     fn supports_output_reuse(&self) -> bool {
         false
     }
@@ -1691,25 +1699,39 @@ impl WidgetPod {
         let cached = output_cache.as_ref().and_then(|cache| {
             cache.paint(self.id, key, &parent_ctx.text_system.text_layout_registry())
         });
-        if let Some(fragment) = &cached
+        if let Some((fragment, delta)) = &cached
             && relative_transform.is_identity()
             && !(emit_layer
                 && presentation_transform.is_identity()
                 && self.current_layer_options().emits_layer())
         {
             crate::layout_work::record(|work| work.paint_cache_hits += 1);
-            parent_ctx.record_widget_paint_bounds(
-                self.id,
-                fragment
-                    .scene
-                    .paint_bounds()
-                    .unwrap_or(self.layout_state.arranged_bounds),
-            );
-            parent_ctx.scene.append_ref(&fragment.scene);
-            parent_ctx
-                .widget_paint_bounds
-                .extend_from_slice(&fragment.bounds);
-            parent_ctx.extend_ime_composition_rect(fragment.ime);
+            if *delta == Vector::ZERO {
+                parent_ctx.record_widget_paint_bounds(
+                    self.id,
+                    fragment
+                        .scene
+                        .paint_bounds()
+                        .unwrap_or(self.layout_state.arranged_bounds),
+                );
+                parent_ctx.scene.append_ref(&fragment.scene);
+                parent_ctx
+                    .widget_paint_bounds
+                    .extend_from_slice(&fragment.bounds);
+                parent_ctx.extend_ime_composition_rect(fragment.ime);
+            } else {
+                // The widget only moved: its output moves with it.
+                let (scene, bounds, ime) = fragment.moved(*delta);
+                parent_ctx.record_widget_paint_bounds(
+                    self.id,
+                    scene
+                        .paint_bounds()
+                        .unwrap_or(self.layout_state.arranged_bounds),
+                );
+                parent_ctx.scene.append(scene);
+                parent_ctx.widget_paint_bounds.extend(bounds);
+                parent_ctx.extend_ime_composition_rect(ime);
+            }
             return;
         }
         let mut child_ctx = PaintCtx::new_with_transform(
@@ -1727,14 +1749,19 @@ impl WidgetPod {
         child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = output_cache.clone();
         let (mut scene, images, mut widget_paint_bounds, mut ime_composition_rect) =
-            if let Some(fragment) = cached {
+            if let Some((fragment, delta)) = cached {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
-                (
-                    fragment.scene.clone(),
-                    Vec::new(),
-                    fragment.bounds.clone(),
-                    fragment.ime,
-                )
+                if delta == Vector::ZERO {
+                    (
+                        fragment.scene.clone(),
+                        Vec::new(),
+                        fragment.bounds.clone(),
+                        fragment.ime,
+                    )
+                } else {
+                    let (scene, bounds, ime) = fragment.moved(delta);
+                    (scene, Vec::new(), bounds, ime)
+                }
             } else {
                 crate::layout_work::record(|work| work.paint_executions += 1);
                 let started = start_widget_timing();

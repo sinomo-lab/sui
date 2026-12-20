@@ -3,7 +3,7 @@
 use lru::LruCache;
 use std::{cell::RefCell, mem::size_of, rc::Rc, sync::Arc};
 use sui_core::{
-    DpiInfo, Rect, SemanticsAction, SemanticsNode, SemanticsValue, Transform, WidgetId,
+    DpiInfo, Rect, SemanticsAction, SemanticsNode, SemanticsValue, Transform, Vector, WidgetId,
 };
 use sui_scene::{Brush, ImageRegistry, Scene, SceneCommand};
 use sui_text::{FontRegistry, TextLayoutRegistry};
@@ -24,12 +24,14 @@ impl OutputScope {
         let mut cache = self.cache.borrow_mut();
         (cache.active && cache.generation == self.generation).then(|| f(&mut cache))
     }
+    /// What the widget painted last, and how far to move it: the widget may
+    /// stand elsewhere than where it painted it.
     pub fn paint(
         &self,
         id: WidgetId,
         key: GeometryKey,
         registry: &TextLayoutRegistry,
-    ) -> Option<Rc<PaintFragment>> {
+    ) -> Option<(Rc<PaintFragment>, Vector)> {
         self.current(|cache| cache.paint(id, key, registry))
             .flatten()
     }
@@ -62,8 +64,46 @@ pub(crate) struct PaintFragment {
     pub scene: Scene,
     pub bounds: Vec<(WidgetId, Rect)>,
     pub ime: Option<Rect>,
+    /// Whether moving every command moves what is drawn the same way. Under
+    /// a transform a command moves in that transform's space instead.
+    movable: bool,
 }
+
+/// A move by a whole number of device pixels, within this much, keeps
+/// everything a widget snapped to the pixel grid on the grid. The slack is
+/// for the rounding of the two positions the move is measured between.
+const WHOLE_PIXEL_SLACK: f32 = 1.0 / 512.0;
+
+/// How far output painted for `from` moves to stand for `to`, when the two
+/// differ by nothing but a move by whole device pixels.
+fn whole_pixel_move(from: &GeometryKey, to: &GeometryKey, scale_factor: f32) -> Option<Vector> {
+    if from.transform != to.transform
+        || !to.transform.is_identity()
+        || from.bounds.size != to.bounds.size
+    {
+        return None;
+    }
+    let delta = to.bounds.origin - from.bounds.origin;
+    let whole = |distance: f32| {
+        let pixels = distance * scale_factor;
+        pixels.is_finite() && (pixels - pixels.round()).abs() <= WHOLE_PIXEL_SLACK
+    };
+    (whole(delta.x) && whole(delta.y)).then_some(delta)
+}
+
 impl PaintFragment {
+    /// The fragment as it is `delta` away from where it was painted.
+    pub fn moved(&self, delta: Vector) -> (Scene, Vec<(WidgetId, Rect)>, Option<Rect>) {
+        let mut scene = self.scene.clone();
+        scene.translate(delta);
+        let bounds = self
+            .bounds
+            .iter()
+            .map(|(id, bounds)| (*id, bounds.translate(delta)))
+            .collect();
+        (scene, bounds, self.ime.map(|ime| ime.translate(delta)))
+    }
+
     pub fn charge(scene: &Scene, bounds: &[(WidgetId, Rect)]) -> Option<usize> {
         let mut bytes = 512 + 2 * std::mem::size_of_val(scene.commands()) + bounds.len() * 64;
         for command in scene.commands() {
@@ -152,6 +192,15 @@ impl<T: Clone> Entries<T> {
         if let Some((_, _, bytes)) = self.lru.pop(&id) {
             self.bytes -= bytes;
         }
+    }
+    /// The entry and the geometry it was stored for, without counting as a
+    /// use of it.
+    fn peek(&self, id: WidgetId) -> Option<(GeometryKey, &T)> {
+        self.lru.peek(&id).map(|(key, value, _)| (*key, value))
+    }
+    /// The entry, whatever geometry it was stored for.
+    fn touch(&mut self, id: WidgetId) -> Option<T> {
+        self.lru.get(&id).map(|(_, value, _)| value.clone())
     }
     fn get(&mut self, id: WidgetId, key: GeometryKey) -> Option<T> {
         if self.lru.peek(&id).is_some_and(|(old, _, _)| *old != key) {
@@ -296,13 +345,30 @@ impl OutputCache {
         id: WidgetId,
         key: GeometryKey,
         registry: &TextLayoutRegistry,
-    ) -> Option<Rc<PaintFragment>> {
+    ) -> Option<(Rc<PaintFragment>, Vector)> {
         if !self.paint_active {
             return None;
         }
-        let fragment = self.paints.get(id, key)?;
+        let (stored, fragment) = self.paints.peek(id)?;
+        // A widget that only moved, as when what holds it scrolls, would
+        // paint what it painted before at its new place. The entry keeps the
+        // output as painted, so moves never add up their rounding.
+        let delta = if stored == key {
+            Some(Vector::ZERO)
+        } else if fragment.movable {
+            self.context
+                .as_ref()
+                .and_then(|context| whole_pixel_move(&stored, &key, context.dpi.scale_factor))
+        } else {
+            None
+        };
+        let Some(delta) = delta else {
+            self.paints.remove(id);
+            return None;
+        };
+        let fragment = self.paints.touch(id)?;
         if fragment.text_is_current(registry) {
-            Some(fragment)
+            Some((fragment, delta))
         } else {
             self.paints.remove(id);
             None
@@ -324,6 +390,10 @@ impl OutputCache {
                 scene: scene.clone(),
                 bounds: bounds.to_vec(),
                 ime,
+                movable: !scene
+                    .commands()
+                    .iter()
+                    .any(|command| matches!(command, SceneCommand::PushTransform { .. })),
             };
             self.paints.put(id, key, Rc::new(fragment), bytes);
         }
@@ -527,6 +597,207 @@ mod tests {
             semantics.iter().map(|c| c.get()).collect::<Vec<_>>(),
             [3, 3, 4]
         );
+    }
+
+    #[test]
+    fn widgets_that_a_scroll_container_only_moved_keep_their_painted_output() {
+        use crate::{
+            Application, ArrangeCtx, EventCtx, EventPhase, LayerOptions, MeasureCtx,
+            PaintBoundaryMode, PaintCtx, Widget, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
+            WindowBuilder,
+        };
+        use std::cell::Cell;
+        use sui_core::{
+            Color, Event, Point, PointerEvent, PointerEventKind, ScrollDelta, Size, Vector,
+        };
+        use sui_layout::Constraints;
+        use sui_scene::{LayerCompositionMode, SceneCommand};
+
+        struct Row {
+            paints: Rc<Cell<usize>>,
+            transformed: bool,
+        }
+        impl Widget for Row {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                c.clamp(Size::new(100.0, 20.0))
+            }
+            fn paint(&self, c: &mut PaintCtx) {
+                self.paints.set(self.paints.get() + 1);
+                if self.transformed {
+                    c.push_transform(Transform::scale(1.0, 1.0));
+                    c.fill_bounds(Color::BLACK);
+                    c.pop_transform();
+                } else {
+                    c.fill_bounds(Color::WHITE);
+                }
+            }
+        }
+        /// Moves its rows up by the wheel's distance and arranges again.
+        struct Scroller {
+            rows: Vec<WidgetPod>,
+            offset: f32,
+            scrolls: bool,
+        }
+        impl Widget for Scroller {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn layer_options(&self) -> LayerOptions {
+                LayerOptions {
+                    paint_boundary: PaintBoundaryMode::Explicit,
+                    composition_mode: if self.scrolls {
+                        LayerCompositionMode::Scroll
+                    } else {
+                        LayerCompositionMode::Normal
+                    },
+                }
+            }
+            fn event(&mut self, c: &mut EventCtx, event: &Event) {
+                if let Event::Pointer(pointer) = event
+                    && let Some(ScrollDelta::Pixels(delta)) = pointer.scroll_delta
+                    && c.phase() != EventPhase::Capture
+                {
+                    self.offset += delta.y;
+                    c.request_arrange();
+                }
+            }
+            fn measure(&mut self, c: &mut MeasureCtx, k: Constraints) -> Size {
+                for row in &mut self.rows {
+                    row.measure(c, k);
+                }
+                k.clamp(Size::new(100.0, 60.0))
+            }
+            fn arrange(&mut self, c: &mut ArrangeCtx, r: Rect) {
+                for (i, row) in self.rows.iter_mut().enumerate() {
+                    let y = r.y() + i as f32 * 20.0 - self.offset;
+                    row.arrange(c, Rect::new(r.x(), y, 100.0, 20.0));
+                }
+            }
+            fn paint(&self, c: &mut PaintCtx) {
+                c.push_clip_rect(c.bounds());
+                for row in &self.rows {
+                    row.paint(c);
+                }
+                c.pop_clip();
+            }
+            fn visit_children(&self, v: &mut dyn WidgetPodVisitor) {
+                for row in &self.rows {
+                    v.visit(row);
+                }
+            }
+            fn visit_children_mut(&mut self, v: &mut dyn WidgetPodMutVisitor) {
+                for row in &mut self.rows {
+                    v.visit(row);
+                }
+            }
+        }
+        struct Root(WidgetPod);
+        impl Widget for Root {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn measure(&mut self, c: &mut MeasureCtx, k: Constraints) -> Size {
+                self.0.measure(c, k)
+            }
+            fn arrange(&mut self, c: &mut ArrangeCtx, r: Rect) {
+                self.0.arrange(c, r);
+            }
+            fn paint(&self, c: &mut PaintCtx) {
+                self.0.paint(c);
+            }
+            fn visit_children(&self, v: &mut dyn WidgetPodVisitor) {
+                v.visit(&self.0);
+            }
+            fn visit_children_mut(&mut self, v: &mut dyn WidgetPodMutVisitor) {
+                v.visit(&mut self.0);
+            }
+        }
+
+        let scroll_by = |scrolls: bool, distances: &[f32]| {
+            let paints: Vec<_> = (0..3).map(|_| Rc::new(Cell::new(0))).collect();
+            let rows = paints
+                .iter()
+                .enumerate()
+                .map(|(i, paints)| {
+                    WidgetPod::new(Row {
+                        paints: paints.clone(),
+                        // The last row draws under a transform.
+                        transformed: i == 2,
+                    })
+                })
+                .collect();
+            let mut runtime = Application::new()
+                .window(WindowBuilder::new().root(Root(WidgetPod::new(Scroller {
+                    rows,
+                    offset: 0.0,
+                    scrolls,
+                }))))
+                .build()
+                .unwrap();
+            let window = runtime.window_ids()[0];
+            let mut output = runtime.render(window).unwrap();
+            for distance in distances {
+                let mut wheel = PointerEvent::new(PointerEventKind::Scroll, Point::new(10.0, 10.0));
+                wheel.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, *distance)));
+                runtime.handle_event(window, Event::Pointer(wheel)).unwrap();
+                output = runtime.render(window).unwrap();
+            }
+            let mut tops = Vec::new();
+            output.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::FillRect { rect, .. } = command {
+                    tops.push(rect.y());
+                }
+            });
+            (paints.iter().map(|c| c.get()).collect::<Vec<_>>(), tops)
+        };
+
+        // Rows moved by whole pixels are drawn where they now stand without
+        // painting again. A row that draws under a transform paints again.
+        let (paints, tops) = scroll_by(true, &[8.0]);
+        assert_eq!(paints, [1, 1, 2]);
+        assert_eq!(tops, [-8.0, 12.0, 32.0]);
+        // Each move starts from what the row painted, however often it moves.
+        let (paints, tops) = scroll_by(true, &[8.0, 8.0, -4.0]);
+        assert_eq!(paints, [1, 1, 4]);
+        assert_eq!(tops, [-12.0, 8.0, 28.0]);
+        // A move by part of a pixel paints again: a row may have snapped
+        // what it drew to the pixel grid.
+        let (paints, tops) = scroll_by(true, &[8.5]);
+        assert_eq!(paints, [2, 2, 2]);
+        assert_eq!(tops, [-8.5, 11.5, 31.5]);
+        // Arranging any other widget again still paints all it holds again.
+        let (paints, tops) = scroll_by(false, &[8.0]);
+        assert_eq!(paints, [2, 2, 2]);
+        assert_eq!(tops, [-8.0, 12.0, 32.0]);
+    }
+
+    #[test]
+    fn output_moves_by_whole_device_pixels_only() {
+        let at = |x: f32, y: f32, width: f32| GeometryKey {
+            bounds: Rect::new(x, y, width, 20.0),
+            transform: Transform::IDENTITY,
+        };
+        let from = at(10.0, 30.0, 80.0);
+        assert_eq!(
+            whole_pixel_move(&from, &at(10.0, -90.0, 80.0), 1.0),
+            Some(Vector::new(0.0, -120.0))
+        );
+        // Half a point is a whole pixel on a display that doubles them.
+        assert_eq!(whole_pixel_move(&from, &at(10.0, 30.5, 80.0), 1.0), None);
+        assert_eq!(
+            whole_pixel_move(&from, &at(10.0, 30.5, 80.0), 2.0),
+            Some(Vector::new(0.0, 0.5))
+        );
+        // A resize, or a transform, is more than a move.
+        assert_eq!(whole_pixel_move(&from, &at(10.0, 40.0, 81.0), 1.0), None);
+        let scaled = GeometryKey {
+            transform: Transform::scale(2.0, 2.0),
+            ..from
+        };
+        assert_eq!(whole_pixel_move(&scaled, &scaled, 1.0), None);
     }
 
     #[test]

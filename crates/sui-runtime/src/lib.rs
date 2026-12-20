@@ -1236,6 +1236,17 @@ struct LayerDescriptorRefresh {
 struct GraphChangeSet {
     // Exact changed nodes, before promotion to a scene-layer repaint boundary.
     output_widgets: Vec<WidgetId>,
+    /// The changed nodes whose painted output is stale. A widget that only
+    /// moved is not among them: its output moves with it. Its parent is,
+    /// unless it moved the same way, for the parent's output holds the
+    /// widget where it was.
+    paint_output_widgets: Vec<WidgetId>,
+    /// The widgets that moved and changed in no other way.
+    moved_widgets: FxHashSet<WidgetId>,
+    /// Whether the changes were found by comparing the graph with the one
+    /// before. Every widget drawn in either frame is then in one of the two,
+    /// and the changes cover where a widget the layout took out was drawn.
+    compared: bool,
     repaint_widgets: Vec<WidgetId>,
     transform_widgets: Vec<LayerTranslation>,
 }
@@ -4136,10 +4147,14 @@ impl WindowState {
                 }
             }
         }
-        if (explicit_full_paint && explicit_full_semantics)
-            || (!changes.output_widgets.is_empty()
-                && changes.output_widgets.len().saturating_mul(2) >= self.graph.nodes.len())
-        {
+        // Widgets that only moved keep their painted output, so a scroll
+        // that moves half the graph is a broad change to semantics alone.
+        let broad = |changed: &[WidgetId]| {
+            !changed.is_empty() && changed.len().saturating_mul(2) >= self.graph.nodes.len()
+        };
+        let broad_paint = broad(&changes.paint_output_widgets);
+        let broad_semantics = broad(&changes.output_widgets);
+        if (explicit_full_paint || broad_paint) && (explicit_full_semantics || broad_semantics) {
             cache.disable_paint();
             cache.disable_semantics();
             return;
@@ -4154,18 +4169,30 @@ impl WindowState {
         }
         let mut paint_dirty = HashSet::new();
         let mut semantics_dirty = HashSet::new();
-        let mut full_paint = invalidations.is_empty() && self.schedule.paint;
-        let mut full_semantics = invalidations.is_empty() && self.schedule.semantics;
+        let mut full_paint = broad_paint || (invalidations.is_empty() && self.schedule.paint);
+        let mut full_semantics =
+            broad_semantics || (invalidations.is_empty() && self.schedule.semantics);
         // A flat child's geometry change can repaint the root scene, but it does
-        // not invalidate every sibling's retained callback output.
-        for id in &changes.output_widgets {
-            paint_dirty.insert(*id);
-            semantics_dirty.insert(*id);
-            if let Some(path) = self.graph.path_to(*id) {
-                paint_dirty.extend(path.iter().copied());
-                semantics_dirty.extend(path);
+        // not invalidate every sibling's retained callback output. A cache
+        // that is given up for this frame needs no list of what it lost.
+        if !full_paint {
+            for id in &changes.paint_output_widgets {
+                paint_dirty.insert(*id);
+                if let Some(path) = self.graph.path_to(*id) {
+                    paint_dirty.extend(path);
+                }
             }
         }
+        if !full_semantics {
+            for id in &changes.output_widgets {
+                semantics_dirty.insert(*id);
+                if let Some(path) = self.graph.path_to(*id) {
+                    semantics_dirty.extend(path);
+                }
+            }
+        }
+        // A scroll repeats its requests with every wheel event of a frame.
+        let mut handled = FxHashSet::default();
         for request in invalidations {
             let (paint, semantics) = match request.kind {
                 InvalidationKind::Paint | InvalidationKind::Effect => (true, false),
@@ -4180,18 +4207,65 @@ impl WindowState {
             let local = local_output
                 .get(&(id, request.kind))
                 .is_some_and(|count| counts.get(&(id, request.kind)) == Some(count));
+            if changes.compared && !self.graph.contains(id) {
+                // A widget in neither graph was not drawn, and one the layout
+                // took out is covered by the changes: what such a widget
+                // asks for concerns no output. A scroll leaves requests from
+                // rows it moved out of a list, and from rows a list measured
+                // before it shows them.
+                continue;
+            }
             if !self.graph.contains(id) || (id == self.root.id() && !local) {
                 full_paint |= paint;
                 full_semantics |= semantics;
                 continue;
             }
+            let paint = paint && !full_paint;
+            let semantics = semantics && !full_semantics;
+            if !(paint || semantics)
+                || !handled.insert((id, request.kind, request.region.is_some()))
+            {
+                continue;
+            }
+            // A transform loses the widget's own painted output and keeps
+            // that of everything under it, so its subtree is not listed.
             let nodes = if local {
                 vec![id]
-            } else {
+            } else if semantics || request.kind != InvalidationKind::Transform {
                 self.graph.subtree_ids(id)
+            } else {
+                Vec::new()
             };
             if paint {
-                paint_dirty.extend(nodes.iter().copied());
+                // Some requests move what a widget holds and change nothing
+                // else about it. The widgets under it then keep their painted
+                // output, which moves with them:
+                // - a transform moves the widget's whole subtree as painted;
+                // - a scroll container that measures or arranges again, or
+                //   paints part of its area, moves what it holds. A widget
+                //   under it that changed size is among the graph changes; of
+                //   the others, only those that stayed where they were are
+                //   painted again.
+                let scrolls = self.graph.scroll_containers.contains(&id);
+                let moves_content = !local
+                    && match request.kind {
+                        InvalidationKind::Transform => true,
+                        InvalidationKind::Measure | InvalidationKind::Arrange => scrolls,
+                        InvalidationKind::Paint => scrolls && request.region.is_some(),
+                        _ => false,
+                    };
+                if !moves_content {
+                    paint_dirty.extend(nodes.iter().copied());
+                } else if request.kind == InvalidationKind::Transform {
+                    paint_dirty.insert(id);
+                } else {
+                    paint_dirty.extend(
+                        nodes
+                            .iter()
+                            .copied()
+                            .filter(|node| *node == id || !changes.moved_widgets.contains(node)),
+                    );
+                }
             }
             if semantics {
                 semantics_dirty.extend(nodes);
@@ -4386,6 +4460,9 @@ impl WindowState {
         let Some(previous) = previous else {
             return GraphChangeSet {
                 output_widgets: vec![self.graph.root],
+                paint_output_widgets: vec![self.graph.root],
+                moved_widgets: FxHashSet::default(),
+                compared: false,
                 repaint_widgets: vec![self.graph.root],
                 transform_widgets: Vec::new(),
             };
@@ -4402,14 +4479,68 @@ impl WindowState {
                 .filter(|widget_id| !current_nodes.contains_key(widget_id)),
         );
         let mut output_widgets = Vec::new();
-        let mut repaint_candidates = HashSet::new();
+        let mut paint_output_widgets = Vec::new();
+        // A scroll moves most of the graph at once: room for all of it
+        // spares the set growing a step at a time on every frame.
+        let mut moved_widgets =
+            FxHashSet::with_capacity_and_hasher(current_nodes.len(), Default::default());
+        let mut repaint_candidates = FxHashSet::default();
         let mut transform_candidates = Vec::new();
+        // The graph lists a widget after its parent, so the widgets above the
+        // one being compared are kept on a stack, each with its paint
+        // boundary and how far it moved, in place of a walk up the graph for
+        // every widget that moved.
+        struct Above {
+            id: WidgetId,
+            boundary: WidgetId,
+            moved: Option<Vector>,
+        }
+        let mut above = Vec::<Above>::new();
 
         for widget_id in widget_ids {
-            match (
-                previous_nodes.get(&widget_id),
-                current_nodes.get(&widget_id),
-            ) {
+            let previous_node = previous_nodes.get(&widget_id);
+            let current_node = current_nodes.get(&widget_id);
+            let (boundary, parent_moved) = match current_node {
+                Some(node) => {
+                    while above
+                        .last()
+                        .is_some_and(|parent| Some(parent.id) != node.parent)
+                    {
+                        above.pop();
+                    }
+                    let moved = |current: &WidgetNodeSnapshot, previous: &WidgetNodeSnapshot| {
+                        current.geometry.layout_bounds.origin
+                            - previous.geometry.layout_bounds.origin
+                    };
+                    let (boundary, parent_moved) = match (above.last(), node.parent) {
+                        _ if node.paint_boundary == PaintBoundaryMode::Explicit => {
+                            (node.id, above.last().and_then(|parent| parent.moved))
+                        }
+                        (Some(parent), _) => (parent.boundary, parent.moved),
+                        (None, None) => (current_root, None),
+                        // The parent was not listed first: look it up.
+                        (None, Some(parent)) => (
+                            resolve_snapshot_paint_boundary_or_root(
+                                current_nodes,
+                                current_root,
+                                node.id,
+                            ),
+                            current_nodes
+                                .get(&parent)
+                                .zip(previous_nodes.get(&parent))
+                                .map(|(current, previous)| moved(current, previous)),
+                        ),
+                    };
+                    above.push(Above {
+                        id: node.id,
+                        boundary,
+                        moved: previous_node.map(|previous| moved(node, previous)),
+                    });
+                    (boundary, parent_moved)
+                }
+                None => (current_root, None),
+            };
+            match (previous_node, current_node) {
                 (Some(previous_node), Some(current_node)) => {
                     if previous_node.measured_size != current_node.measured_size
                         || previous_node.geometry.layout_bounds.size
@@ -4418,11 +4549,8 @@ impl WindowState {
                         || previous_node.children != current_node.children
                     {
                         output_widgets.push(current_node.id);
-                        repaint_candidates.insert(resolve_snapshot_paint_boundary_or_root(
-                            current_nodes,
-                            current_root,
-                            current_node.id,
-                        ));
+                        paint_output_widgets.push(current_node.id);
+                        repaint_candidates.insert(boundary);
                         continue;
                     }
 
@@ -4432,13 +4560,26 @@ impl WindowState {
                         || previous_node.geometry.input_bounds != current_node.geometry.input_bounds
                     {
                         output_widgets.push(current_node.id);
+                        let only_moved = delta != Vector::ZERO
+                            && previous_node.presentation_transform
+                                == current_node.presentation_transform
+                            && previous_node.local_bounds.size == current_node.local_bounds.size;
+                        if only_moved {
+                            moved_widgets.insert(current_node.id);
+                            let parent_moved_alike = parent_moved
+                                .is_some_and(|parent| same_layer_translation(parent, delta));
+                            if !parent_moved_alike
+                                && let Some(parent) = current_node.parent
+                                && paint_output_widgets.last() != Some(&parent)
+                            {
+                                paint_output_widgets.push(parent);
+                            }
+                        } else {
+                            paint_output_widgets.push(current_node.id);
+                        }
                     }
                     if delta != Vector::ZERO {
-                        let resolved_boundary = resolve_snapshot_paint_boundary_or_root(
-                            current_nodes,
-                            current_root,
-                            current_node.id,
-                        );
+                        let resolved_boundary = boundary;
                         if resolved_boundary == current_node.id
                             && current_node.paint_boundary == PaintBoundaryMode::Explicit
                         {
@@ -4469,11 +4610,8 @@ impl WindowState {
                 }
                 (None, Some(current_node)) => {
                     output_widgets.push(current_node.id);
-                    repaint_candidates.insert(resolve_snapshot_paint_boundary_or_root(
-                        current_nodes,
-                        current_root,
-                        current_node.id,
-                    ));
+                    paint_output_widgets.push(current_node.id);
+                    repaint_candidates.insert(boundary);
                 }
                 (Some(previous_node), None) => {
                     repaint_candidates.insert(resolve_snapshot_paint_boundary_or_root(
@@ -4530,6 +4668,9 @@ impl WindowState {
 
         GraphChangeSet {
             output_widgets,
+            paint_output_widgets,
+            moved_widgets,
+            compared: true,
             repaint_widgets: minimized_repaint,
             transform_widgets: minimized_transforms,
         }
@@ -5337,6 +5478,8 @@ struct WidgetGraph {
     overlay_options: FxHashMap<WidgetId, OverlayOptions>,
     overlay_parents: FxHashMap<WidgetId, Option<WidgetId>>,
     overlay_surfaces: FxHashMap<WidgetId, Vec<WidgetId>>,
+    /// The widgets whose layer scrolls what it holds.
+    scroll_containers: FxHashSet<WidgetId>,
     child_buffers: Vec<Vec<WidgetId>>,
 }
 
@@ -5359,6 +5502,7 @@ impl WidgetGraph {
             overlay_options: FxHashMap::default(),
             overlay_parents: FxHashMap::default(),
             overlay_surfaces: FxHashMap::default(),
+            scroll_containers: FxHashSet::default(),
             child_buffers: Vec::new(),
         }
     }
@@ -5380,6 +5524,7 @@ impl WidgetGraph {
         self.overlay_options.clear();
         self.overlay_parents.clear();
         self.overlay_surfaces.clear();
+        self.scroll_containers.clear();
         let mut inverse_cache = FxHashMap::default();
         self.collect(
             root,
@@ -5717,7 +5862,11 @@ impl WidgetGraph {
             .unwrap_or(&StackOrderPolicy::Stable);
 
         let surface_options = pod.current_stack_surface_options();
-        let emits_layer = pod.current_layer_options().emits_layer();
+        let layer_options = pod.current_layer_options();
+        let emits_layer = layer_options.emits_layer();
+        if layer_options.composition_mode == LayerCompositionMode::Scroll {
+            self.scroll_containers.insert(id);
+        }
         let is_direct_child_of_host = parent == Some(resolved_host);
         let is_stack_surface = id != self.root
             && emits_layer

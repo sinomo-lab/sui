@@ -1037,7 +1037,13 @@ impl Scene {
         for command in Arc::make_mut(&mut self.commands) {
             translate_command(command, delta);
         }
-        self.rebuild_bounds();
+        if self.bounds.transformed {
+            // What is drawn under a transform moves in that transform's
+            // space, which the summary cannot follow.
+            self.rebuild_bounds();
+        } else {
+            self.bounds.translate(delta);
+        }
     }
 
     pub fn translate_layer(&mut self, widget_id: WidgetId, delta: Vector) -> bool {
@@ -1160,6 +1166,8 @@ struct SceneBoundsSummary {
     state: SceneBoundsState,
     content: Option<Rect>,
     paint: Option<Rect>,
+    /// Whether any of the commands pushes a transform.
+    transformed: bool,
 }
 
 impl SceneBoundsSummary {
@@ -1172,6 +1180,7 @@ impl SceneBoundsSummary {
     }
 
     fn push(&mut self, command: &SceneCommand) {
+        self.transformed |= matches!(command, SceneCommand::PushTransform { .. });
         let (content, paint) = self.state.command_bounds(command);
         Self::include(&mut self.content, content);
         Self::include(&mut self.paint, paint);
@@ -1180,8 +1189,21 @@ impl SceneBoundsSummary {
     fn extend(&mut self, other: &Self) {
         debug_assert!(self.state.is_balanced());
         debug_assert!(other.state.is_balanced());
+        self.transformed |= other.transformed;
         Self::include(&mut self.content, other.content);
         Self::include(&mut self.paint, other.paint);
+    }
+
+    /// Moves the summary with commands that were all moved by `delta`.
+    /// Without a transform among them, every rectangle and clip the
+    /// summary was made from moved by `delta` too.
+    fn translate(&mut self, delta: Vector) {
+        debug_assert!(!self.transformed);
+        self.content = self.content.map(|bounds| bounds.translate(delta));
+        self.paint = self.paint.map(|bounds| bounds.translate(delta));
+        for clip in &mut self.state.clip_stack {
+            *clip = clip.translate(delta);
+        }
     }
 
     fn include(bounds: &mut Option<Rect>, additional: Option<Rect>) {
@@ -1761,6 +1783,62 @@ mod tests {
         let corner = transform.transform_point(Point::new(100.0, 50.0));
         assert_eq!(corner, Point::new(150.0, 58.0));
         assert!(!LayerProperties::default().is_scaled());
+    }
+
+    #[test]
+    fn translating_a_scene_moves_its_bounds_with_its_commands() {
+        let fill = |rect: Rect| SceneCommand::FillRect {
+            rect,
+            brush: Color::rgba(0.2, 0.4, 0.6, 1.0).into(),
+        };
+        let delta = Vector::new(12.0, -40.0);
+
+        // Clipped and unclipped shapes, a nested layer, and a clip left open.
+        let mut scene = Scene::new();
+        scene.push(fill(Rect::new(10.0, 20.0, 80.0, 30.0)));
+        scene.push(SceneCommand::PushClip {
+            rect: Rect::new(0.0, 0.0, 64.0, 64.0),
+        });
+        scene.push(fill(Rect::new(32.0, 48.0, 100.0, 40.0)));
+        scene.push(SceneCommand::PopClip);
+        scene.push(SceneCommand::Layer(SceneLayer::new(
+            WidgetId::new(7),
+            Rect::new(200.0, 8.0, 40.0, 16.0),
+            Scene::new(),
+        )));
+        scene.push(SceneCommand::PushClip {
+            rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+        });
+        scene.push(fill(Rect::new(120.0, 90.0, 60.0, 30.0)));
+        let before = (scene.content_bounds(), scene.paint_bounds());
+        scene.translate(delta);
+        assert_bounds_summary_matches_commands(&scene);
+        assert_eq!(
+            scene.content_bounds(),
+            before.0.map(|bounds| bounds.translate(delta))
+        );
+        assert_eq!(
+            scene.paint_bounds(),
+            before.1.map(|bounds| bounds.translate(delta))
+        );
+
+        // What is drawn under a transform moves in that transform's space.
+        let mut scaled = Scene::new();
+        scaled.push(SceneCommand::PushTransform {
+            transform: Transform::scale(2.0, 2.0),
+        });
+        scaled.push(fill(Rect::new(10.0, 10.0, 20.0, 20.0)));
+        scaled.push(SceneCommand::PopTransform);
+        scaled.push(fill(Rect::new(0.0, 0.0, 4.0, 4.0)));
+        scaled.translate(delta);
+        assert_bounds_summary_matches_commands(&scaled);
+
+        // A scene keeps that knowledge when it is appended to another.
+        let mut parent = Scene::new();
+        parent.push(fill(Rect::new(0.0, 0.0, 8.0, 8.0)));
+        parent.append(scaled);
+        parent.translate(delta);
+        assert_bounds_summary_matches_commands(&parent);
     }
 
     #[test]

@@ -13,6 +13,34 @@ Versioning, with the usual expectation that the API may change during the
   scroll bars a view's frame shows when its content overflows it. Until now
   those bars could only follow the workspace's theme.
 
+### Performance
+
+Scrolling does less work on each frame.
+
+- A widget that opts into output reuse with `Widget::supports_output_reuse`
+  and that a scroll only moved keeps what it painted. The runtime draws that
+  output where the widget now stands and does not call its `paint`. This holds
+  for a move by a whole number of device pixels of a widget that draws under
+  no transform of its own; any other move paints as before. What such a widget
+  draws must therefore not depend on where it stands. Widgets under one that
+  has not opted in are painted on every frame, as before.
+- `ScrollView` and `VirtualScrollView` no longer ask for everything under them
+  to be painted when they scroll, nor does a `VirtualScrollView` with
+  estimated item heights when it measures the rows a scroll brings in.
+  `VirtualScrollView` opts into output reuse as `ScrollView` does, unless a
+  reader supplies its theme, so the widgets under it can keep their output
+  too. A widget in `LayerCompositionMode::Scroll` that requests a measure, an
+  arrange or a paint of part of its area keeps the painted output of the
+  widgets under it that moved, and a transform request keeps the output of
+  everything under its target. A request to paint the whole widget still
+  paints all it holds.
+- Requests from widgets that are not drawn, such as rows a scroll moved out
+  of a virtual list or rows the list measured before it shows them, no longer
+  make the window paint everything again.
+- A read of an observed value that repeats, as a theme read does on every
+  paint, takes the subscription registry once and no longer scans the widget's
+  subscriptions.
+
 ## [0.8.1] - 2026-12-20
 
 A scroll bar takes colors of its own on the widget that shows it, and an
