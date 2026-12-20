@@ -4,6 +4,18 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## [Unreleased]
+
+### Upgrading from 0.8
+
+`Theme`, `ThemeExtension`, and `ThemeExtensions` are removed from the `sui`
+facade. Nothing in SUI read them: they were a container an application passed
+to its own widgets by hand. Give a style value of your own to a window with
+`Window::provide`, or to part of one with `Provide`, and read it in a widget
+with `ctx.inherited::<T>()`. A `DefaultTheme` goes to a window or to a
+`ThemeScope` the same way. See
+[Style Values of Your Own](docs/api/themes-and-resources.md#style-values-of-your-own).
+
 ## [0.8.0] - 2026-12-16
 
 This release makes `Flex` lay out the way CSS flexbox does, which moves some

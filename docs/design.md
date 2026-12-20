@@ -122,7 +122,7 @@ These defaults are not meant to replace a future inherited theming system. They 
 
 The current public API for this is `DefaultTheme` in `sinomo-ui-widgets` and the top-level `sui` facade. Applications can clone `DefaultTheme::default()` or start from `DefaultTheme::dark()`, adjust semantic color tokens, palette, metrics, or typography tokens, and apply the result to built-in widgets explicitly.
 
-The broader theme container should also remain extensible. The top-level `Theme` type should support typed theme extensions so applications and third-party widget libraries can attach additional schema for their own widgets without needing SUI to predefine every possible theme field.
+Styling stays extensible without a container type. An application or a third-party widget library defines style types of its own and provides them the way the theme is provided, so its widgets read them by type and SUI does not need to predefine their fields.
 
 ## Primary Use Cases
 

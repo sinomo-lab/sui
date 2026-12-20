@@ -32,7 +32,8 @@ that keeps application code on the narrowest and most stable surface.
    retained local state, dependency-tracked signals, typed command routing,
    invalidation, timers, animation frames, and `UiHandle`.
 8. [Themes and resources](themes-and-resources.md) shows static and live
-   themes, control sizing, typed theme extensions, fonts, images, and icons.
+   themes, control sizing, widget-owned appearance, style values of your own,
+   fonts, images, and icons.
 9. [Custom widgets](custom-widgets.md) walks through the `Widget` lifecycle,
    accessible interaction, painting, and child ownership.
 10. [Node graph editor](node-graphs.md) covers the separate `sui-nodes`

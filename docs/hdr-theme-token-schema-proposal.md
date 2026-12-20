@@ -250,16 +250,12 @@ Widgets outside this list continue to use the ordinary palette. That is a
 graceful fallback, not an indication that setting `theme.hdr.mode` converts the
 entire widget library automatically.
 
-## Using `Theme` and extensions
+## Where the tokens live
 
-The application-level `Theme` owns:
-
-- `default_widgets: DefaultTheme`, which includes `DefaultTheme::hdr`
-- type-indexed `ThemeExtensions` for application-specific data
-
-`HdrThemeTokens` can be stored as a typed extension, but built-in widgets read
-the copy inside their `DefaultTheme`. If an application stores both, it must
-keep them synchronized or establish one as the source of truth.
+`HdrThemeTokens` is the `hdr` field of `DefaultTheme`, and the built-in widgets
+read it from the theme they inherit. An application that keeps a second copy,
+such as a value it provides to its own widgets, must keep the two synchronized
+or establish one as the source of truth.
 
 ## Authoring guidelines
 
@@ -332,6 +328,6 @@ presentation work is tracked separately in the
 - Built-in theme ownership: `crates/sui-widgets/src/theme.rs`
 - Pilot consumers: `crates/sui-widgets/src/controls.rs` and
   `crates/sui-widgets/src/composites.rs`
-- Top-level re-exports and typed theme extensions: `crates/sui/src/lib.rs`
+- Top-level re-exports: `crates/sui/src/lib.rs`
 - Demo comparison of the modes: `crates/sui-demo/src/hdr_validation/ui_modes.rs`,
   with the preview theme in `crates/sui-demo/src/hdr_theme_mode.rs`

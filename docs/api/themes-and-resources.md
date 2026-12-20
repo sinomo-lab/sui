@@ -479,35 +479,61 @@ around it only (`Outside`, leaving the box clear, for glows and translucent
 surfaces), or inside it (`Inside`, as CSS `inset`). The renderer draws the
 Gaussian blur of the rounded box, scaled with the current transform.
 
-## Application Theme Extensions
+## Style Values of Your Own
 
-The facade-level `Theme` combines a `DefaultTheme`, top-level foreground and
-background colors, and type-indexed application extensions. It is an explicit
-configuration value, not a runtime global.
+The theme is the style language of the built-in widgets. It is not part of the
+runtime, and an application that draws with its own widgets can leave it
+alone. Style values for your own widgets are types of your own, provided the
+way the theme is: to a window, or to part of one with `Provide`. A widget
+under it reads the nearest value of the type from its context, and is measured
+or painted again when the value changes.
 
 ```rust
 use sui::prelude::*;
 
-#[derive(Debug)]
-struct ChartTheme {
+#[derive(Debug, Clone, PartialEq)]
+struct ChartColors {
     positive: Color,
     negative: Color,
 }
 
-let theme = Theme::new()
-    .with_default_widgets(DefaultTheme::dark())
-    .with_extension(ChartTheme {
-        positive: Color::rgba(0.2, 0.8, 0.5, 1.0),
-        negative: Color::rgba(0.95, 0.3, 0.35, 1.0),
-    });
+struct Chart;
 
-let chart = theme.extension::<ChartTheme>().expect("chart theme");
-assert!(chart.positive != chart.negative);
+impl Widget for Chart {
+    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        constraints.clamp(Size::new(240.0, 120.0))
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        // The chart's own colors where they are provided, and colors made
+        // from the theme of the built-in widgets where they are not.
+        let colors = ctx.inherited::<ChartColors>().unwrap_or_else(|| {
+            let theme = ctx.theme();
+            ChartColors {
+                positive: theme.colors.success,
+                negative: theme.colors.danger,
+            }
+        });
+        ctx.fill_bounds(colors.positive);
+    }
+}
+
+fn dashboard() -> impl Widget {
+    Provide::new(
+        ChartColors {
+            positive: Color::rgba(0.2, 0.8, 0.5, 1.0),
+            negative: Color::rgba(0.95, 0.3, 0.35, 1.0),
+        },
+        Chart,
+    )
+}
 ```
 
-Any `Any + Send + Sync` value implements `ThemeExtension` through the blanket
-implementation. Pass the `Theme` or the relevant extension to the widgets and
-application components that consume it.
+`Provide::from_source` follows a `Signal`, `Provide::map` makes a value from
+the one provided above it, and `ThemeScope::and` provides a value together
+with a theme. `Window::provide` and `Window::provide_from` give a value to a
+whole window. See
+[Providing Values to a Subtree](custom-widgets.md#providing-values-to-a-subtree).
 
 ## Registering Resources
 

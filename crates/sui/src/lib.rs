@@ -16,13 +16,6 @@
 //! }
 //! ```
 
-use std::{
-    any::{Any, TypeId},
-    collections::HashMap,
-    fmt,
-    sync::Arc,
-};
-
 /// User-facing application, window, resource, and wake-handle builders.
 pub mod app;
 /// Composite widgets and application-shell building blocks.
@@ -229,177 +222,6 @@ pub use sui_widgets::{
 };
 pub use sui_widgets::{KeyedStack, Presence, PresenceTransition};
 pub use sui_widgets::{Provide, ThemeContext, ThemeScope, WidgetTheme};
-
-/// Marker trait for type-indexed application theme extensions.
-pub trait ThemeExtension: Any + Send + Sync {}
-
-impl<T> ThemeExtension for T where T: Any + Send + Sync {}
-
-/// Type-indexed storage for application-specific theme values.
-#[derive(Clone, Default)]
-pub struct ThemeExtensions {
-    values: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
-}
-
-impl ThemeExtensions {
-    /// Create empty extension storage.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Insert or replace an extension, returning the previous value when present.
-    pub fn insert<T>(&mut self, value: T) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.values
-            .insert(TypeId::of::<T>(), Arc::new(value))
-            .and_then(|previous| Arc::downcast::<T>(previous).ok())
-    }
-
-    /// Borrow an extension by its concrete type.
-    pub fn get<T>(&self) -> Option<&T>
-    where
-        T: ThemeExtension,
-    {
-        self.values
-            .get(&TypeId::of::<T>())
-            .and_then(|value| value.as_ref().downcast_ref::<T>())
-    }
-
-    /// Clone the shared pointer for an extension by its concrete type.
-    pub fn get_arc<T>(&self) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.values
-            .get(&TypeId::of::<T>())
-            .and_then(|value| Arc::clone(value).downcast::<T>().ok())
-    }
-
-    /// Return whether an extension of type `T` is registered.
-    pub fn contains<T>(&self) -> bool
-    where
-        T: ThemeExtension,
-    {
-        self.values.contains_key(&TypeId::of::<T>())
-    }
-
-    /// Remove and return an extension by its concrete type.
-    pub fn remove<T>(&mut self) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.values
-            .remove(&TypeId::of::<T>())
-            .and_then(|value| Arc::downcast::<T>(value).ok())
-    }
-
-    /// Return whether no extensions are registered.
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    /// Return the number of registered extension types.
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-}
-
-impl fmt::Debug for ThemeExtensions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ThemeExtensions")
-            .field("len", &self.values.len())
-            .finish()
-    }
-}
-
-/// Application-level colors, built-in widget theme, and custom extensions.
-#[derive(Debug, Clone)]
-pub struct Theme {
-    /// Default application background color.
-    pub background: Color,
-    /// Default application foreground color.
-    pub foreground: Color,
-    /// Theme used by SUI's built-in widgets.
-    pub default_widgets: DefaultTheme,
-    /// Type-indexed application theme extensions.
-    pub extensions: ThemeExtensions,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        let default_widgets = DefaultTheme::default();
-        Self {
-            background: default_widgets.palette.surface,
-            foreground: default_widgets.palette.text,
-            default_widgets,
-            extensions: ThemeExtensions::default(),
-        }
-    }
-}
-
-impl Theme {
-    /// Create the default application theme.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Replace the theme used by built-in widgets.
-    pub fn with_default_widgets(mut self, theme: DefaultTheme) -> Self {
-        self.default_widgets = theme;
-        self
-    }
-
-    /// Add a typed extension using builder syntax.
-    pub fn with_extension<T>(mut self, value: T) -> Self
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.insert(value);
-        self
-    }
-
-    /// Insert or replace a typed theme extension.
-    pub fn insert_extension<T>(&mut self, value: T) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.insert(value)
-    }
-
-    /// Borrow a typed theme extension.
-    pub fn extension<T>(&self) -> Option<&T>
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.get::<T>()
-    }
-
-    /// Clone the shared pointer for a typed theme extension.
-    pub fn extension_arc<T>(&self) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.get_arc::<T>()
-    }
-
-    /// Return whether a typed theme extension is present.
-    pub fn has_extension<T>(&self) -> bool
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.contains::<T>()
-    }
-
-    /// Remove and return a typed theme extension.
-    pub fn remove_extension<T>(&mut self) -> Option<Arc<T>>
-    where
-        T: ThemeExtension,
-    {
-        self.extensions.remove::<T>()
-    }
-}
 
 /// Lower-level application builder for runtime and platform integration.
 ///
@@ -850,21 +672,21 @@ pub mod prelude {
         SurfacePalette, SurfaceRole, Switch, SwitchView, TabBar, TabBarItem, Table, TableColumn,
         TableColumnAlignment, TableRow, Tabs, Task, TaskHandle, TaskState, TextArea, TextCommand,
         TextDocument, TextInput, TextLayout, TextMeasurement, TextParagraph, TextParagraphStyle,
-        TextSelectionInfo, TextSpan, TextSpanId, TextStyle, TextWrap, Theme, ThemeAspectRatios,
+        TextSelectionInfo, TextSpan, TextSpanId, TextStyle, TextWrap, ThemeAspectRatios,
         ThemeBlurScale, ThemeBreakpoints, ThemeColorScheme, ThemeColors, ThemeContainers,
-        ThemeContext, ThemeDensity, ThemeExtension, ThemeExtensions, ThemeFontFamilies,
-        ThemeFontStack, ThemeFontWeights, ThemeGlows, ThemeLeading, ThemeMotion, ThemePerspective,
-        ThemeRadii, ThemeScope, ThemeShadow, ThemeShadowLayer, ThemeShadows, ThemeTextScale,
-        ThemeTextToken, ThemeTracking, Timeline, TimelineMarker, TimelinePlayer, TimelineSnap,
-        TimelineTick, TimerToken, ToolPalette, ToolPaletteItem, Toolbar, Tooltip, TooltipAlignment,
-        TooltipPlacement, Track, TrailingSlotRow, Transform, TransientNotification, Transition,
-        TreeItem, TreeView, UrlPolicy, VirtualCollectionModel, VirtualCollectionSource,
-        VirtualList, VirtualListChrome, VirtualListSelectionMode, VirtualListState,
-        VirtualScrollView, VirtualTable, VirtualTableColumn, VirtualTableRowActivationKind,
-        VirtualTableRowContext, VirtualTableSortDirection, VirtualTableState,
-        VirtualViewportSnapshot, WakeEvent, WeakObserver, Widget, WidgetChildren, WidgetPod,
-        WidgetShader, WidgetTheme, Window, WindowCursorState, WindowRenderOptions, paint_text,
-        paint_text_line, paint_text_line_elided, text_line_baseline,
+        ThemeContext, ThemeDensity, ThemeFontFamilies, ThemeFontStack, ThemeFontWeights,
+        ThemeGlows, ThemeLeading, ThemeMotion, ThemePerspective, ThemeRadii, ThemeScope,
+        ThemeShadow, ThemeShadowLayer, ThemeShadows, ThemeTextScale, ThemeTextToken, ThemeTracking,
+        Timeline, TimelineMarker, TimelinePlayer, TimelineSnap, TimelineTick, TimerToken,
+        ToolPalette, ToolPaletteItem, Toolbar, Tooltip, TooltipAlignment, TooltipPlacement, Track,
+        TrailingSlotRow, Transform, TransientNotification, Transition, TreeItem, TreeView,
+        UrlPolicy, VirtualCollectionModel, VirtualCollectionSource, VirtualList, VirtualListChrome,
+        VirtualListSelectionMode, VirtualListState, VirtualScrollView, VirtualTable,
+        VirtualTableColumn, VirtualTableRowActivationKind, VirtualTableRowContext,
+        VirtualTableSortDirection, VirtualTableState, VirtualViewportSnapshot, WakeEvent,
+        WeakObserver, Widget, WidgetChildren, WidgetPod, WidgetShader, WidgetTheme, Window,
+        WindowCursorState, WindowRenderOptions, paint_text, paint_text_line,
+        paint_text_line_elided, text_line_baseline,
     };
     pub use crate::{
         ElidedLine, Paragraph, TextAlign, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
@@ -873,105 +695,12 @@ pub mod prelude {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use super::{DefaultTheme, HdrThemeMode, HdrThemeTokens, Theme};
     #[cfg(feature = "wgpu")]
     use crate::{
         Application, WgpuExternalTextureRegistry, WindowColorManagementMode,
         WindowDynamicRangeMode, WindowOutputColorPrimaries, WindowRenderOptions,
         WindowToneMappingMode,
     };
-
-    #[derive(Debug, PartialEq)]
-    struct CustomWidgetTheme {
-        radius: f32,
-        density: u8,
-    }
-
-    #[test]
-    fn theme_stores_default_widget_theme_separately_from_extensions() {
-        let mut defaults = DefaultTheme::default();
-        defaults.metrics.min_height = 24.0;
-
-        let theme = Theme::new()
-            .with_default_widgets(defaults)
-            .with_extension(CustomWidgetTheme {
-                radius: 6.0,
-                density: 2,
-            });
-
-        assert_eq!(theme.default_widgets.metrics.min_height, 24.0);
-        assert!(theme.has_extension::<CustomWidgetTheme>());
-        assert_eq!(
-            theme.extension::<CustomWidgetTheme>(),
-            Some(&CustomWidgetTheme {
-                radius: 6.0,
-                density: 2,
-            })
-        );
-    }
-
-    #[test]
-    fn theme_extensions_round_trip_hdr_theme_tokens() {
-        let mut defaults = DefaultTheme::dark();
-        defaults.metrics.min_height = 30.0;
-        defaults.hdr.mode = HdrThemeMode::WideGamutOnly;
-
-        let hdr_tokens = HdrThemeTokens {
-            mode: HdrThemeMode::FullHdr,
-            ..HdrThemeTokens::default()
-        };
-
-        let theme = Theme::new()
-            .with_default_widgets(defaults)
-            .with_extension(hdr_tokens);
-
-        assert_eq!(theme.default_widgets.metrics.min_height, 30.0);
-        assert_eq!(theme.default_widgets.hdr.mode, HdrThemeMode::WideGamutOnly);
-        assert!(theme.has_extension::<HdrThemeTokens>());
-        assert_eq!(theme.extension::<HdrThemeTokens>(), Some(&hdr_tokens));
-        assert_eq!(
-            Arc::as_ref(
-                &theme
-                    .extension_arc::<HdrThemeTokens>()
-                    .expect("hdr theme tokens extension present")
-            ),
-            &hdr_tokens
-        );
-    }
-
-    #[test]
-    fn theme_extensions_support_arc_access_and_removal() {
-        let mut theme = Theme::new();
-        theme.insert_extension(CustomWidgetTheme {
-            radius: 12.0,
-            density: 3,
-        });
-
-        let extension = theme
-            .extension_arc::<CustomWidgetTheme>()
-            .expect("custom widget theme present");
-        assert_eq!(
-            Arc::as_ref(&extension),
-            &CustomWidgetTheme {
-                radius: 12.0,
-                density: 3,
-            }
-        );
-
-        let removed = theme
-            .remove_extension::<CustomWidgetTheme>()
-            .expect("custom widget theme removed");
-        assert_eq!(
-            Arc::as_ref(&removed),
-            &CustomWidgetTheme {
-                radius: 12.0,
-                density: 3,
-            }
-        );
-        assert!(!theme.has_extension::<CustomWidgetTheme>());
-    }
 
     #[test]
     fn prelude_exports_rich_text_document_types() {
