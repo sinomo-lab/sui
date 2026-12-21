@@ -1,7 +1,7 @@
 //! Checks, for tests, that a stock widget takes the theme of the scope it is
 //! under.
 
-use sui_core::{Event, Size, WindowEvent, WindowId};
+use sui_core::{Color, Event, Size, WindowEvent, WindowId};
 use sui_reactive::Signal;
 use sui_runtime::{Application, Runtime, Widget, WindowBuilder};
 use sui_scene::SceneCommand;
@@ -154,6 +154,53 @@ pub(crate) fn assert_paints_like_after<W, E>(
     let _ = painted(&mut runtime, window_id);
     change();
     assert_same_paint(what, &painted(&mut runtime, window_id), &paint(expected));
+}
+
+/// The text draws the window records, each naming its layout and the
+/// version of it that was drawn, with the color of that layout's text.
+fn text_draws(runtime: &mut Runtime, window_id: WindowId) -> Vec<(sui_text::ShapedText, Color)> {
+    let output = runtime.render(window_id).unwrap();
+    let registry = output.frame.text_layout_registry.as_ref();
+    let mut draws = Vec::new();
+    output.frame.scene.visit_commands(&mut |command| {
+        if let SceneCommand::DrawShapedText(text) = command {
+            let layout = text.resolve(registry).expect("the layout a draw names");
+            draws.push((text.clone(), layout.style().color));
+        }
+    });
+    draws
+}
+
+/// Asserts that the widget `build` makes records another draw of its text
+/// once the theme of its scope has changed the text's color. A renderer
+/// keeps what it drew for a layer until the layer records something else,
+/// so a draw that names the same layout in the same version, at the same
+/// place, leaves the text in its old color on screen.
+///
+/// `build` must make a widget that draws text in a color of its theme.
+#[track_caller]
+pub(crate) fn assert_draws_text_again_in_another_color<W>(build: impl Fn() -> W)
+where
+    W: Widget + 'static,
+{
+    let theme = Signal::new(DefaultTheme::default());
+    let (mut runtime, window_id) = open(ThemeScope::new(theme.clone(), build()));
+    let before = text_draws(&mut runtime, window_id);
+    theme.set(DefaultTheme::dark());
+    let after = text_draws(&mut runtime, window_id);
+
+    assert_eq!(before.len(), after.len(), "the widget draws the same texts");
+    assert!(!before.is_empty(), "the widget draws no text");
+    for ((before, before_color), (after, after_color)) in before.iter().zip(&after) {
+        assert_ne!(
+            before_color, after_color,
+            "the theme does not show in the text's color, so this check says nothing"
+        );
+        assert_ne!(
+            before, after,
+            "the text changed color, and its draw is recorded as before"
+        );
+    }
 }
 
 /// Asserts that the widget `build` makes takes its theme from the scope it

@@ -172,7 +172,10 @@ benchmark design, reproduction instructions and validation procedure.
 `PersistentTextLayout` pairs a `TextLayout` with a stable
 `TextLayoutHandle`. The layout itself also has a `TextLayoutVersion`. Reusing a
 handle when text, style, or constraints change gives scene and renderer code a
-stable identity while the version prevents stale geometry from being used.
+stable identity, while the version keeps a draw recorded for the earlier layout
+from passing for the new one. The version covers how the text was shaped and
+the colors it is drawn in: layouts that differ only in color share what was
+shaped, and have the same `TextLayoutId` and different versions.
 
 Built-in widgets follow this pattern during measurement:
 

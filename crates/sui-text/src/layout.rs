@@ -502,6 +502,7 @@ pub(crate) fn layout_document(
 
     Ok(TextLayout {
         primary_style: flattened.document.primary_style(),
+        version: crate::model::drawn_version(version, &flattened.document),
         document: Arc::new(flattened.document),
         data: Arc::new(TextLayoutData {
             metadata: TextLayoutMetadata {

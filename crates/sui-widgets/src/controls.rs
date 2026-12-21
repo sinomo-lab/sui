@@ -9916,7 +9916,9 @@ mod theme_scope_tests {
     use sui_layout::Axis;
 
     use super::*;
-    use crate::theme_scope_testing::assert_follows_theme_scope;
+    use crate::theme_scope_testing::{
+        assert_draws_text_again_in_another_color, assert_follows_theme_scope,
+    };
 
     #[test]
     fn separators_and_icons_take_the_theme_of_their_scope() {
@@ -10010,5 +10012,26 @@ on two lines",
             || DateTimeInput::new("When").value("2024-01-02 03:04"),
             DateTimeInput::theme,
         );
+    }
+
+    /// A bare field draws nothing but its text, so its text is all that can
+    /// tell a renderer to draw the field again.
+    #[test]
+    fn bare_text_fields_record_another_draw_when_their_ink_changes() {
+        assert_draws_text_again_in_another_color(|| {
+            TextArea::new("Notes")
+                .value("A draft")
+                .appearance(FieldAppearance::Bare)
+        });
+        assert_draws_text_again_in_another_color(|| {
+            TextArea::new("Notes")
+                .placeholder("Write a note")
+                .appearance(FieldAppearance::Bare)
+        });
+        assert_draws_text_again_in_another_color(|| {
+            TextInput::new("Name")
+                .value("Ada")
+                .appearance(FieldAppearance::Bare)
+        });
     }
 }

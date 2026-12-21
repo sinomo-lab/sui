@@ -1,5 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
     ops::Deref,
     ops::Range,
     sync::Arc,
@@ -624,6 +625,9 @@ pub struct TextLayout {
     pub(crate) data: Arc<TextLayoutData>,
     pub(crate) document: Arc<TextDocument>,
     pub(crate) primary_style: TextStyle,
+    /// The version of what the layout draws: its shaping and the colors of
+    /// its document. Layouts that differ only in color share `data`.
+    pub(crate) version: TextLayoutVersion,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -792,12 +796,19 @@ impl TextLayout {
         self.data.metadata.id
     }
 
+    /// The version of what the layout draws. It changes with the shaping
+    /// of the text and with the colors of its document, so a draw recorded
+    /// with one version is out of date for a layout of another, even one
+    /// that only has other colors.
     pub fn version(&self) -> TextLayoutVersion {
-        self.data.metadata.version
+        self.version
     }
 
     pub fn metadata(&self) -> TextLayoutMetadata {
-        self.data.metadata
+        TextLayoutMetadata {
+            id: self.data.metadata.id,
+            version: self.version,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -1055,6 +1066,7 @@ impl TextLayout {
 
     pub(crate) fn with_document(mut self, document: TextDocument) -> Self {
         self.primary_style = document.primary_style();
+        self.version = drawn_version(self.data.metadata.version, &document);
         self.document = Arc::new(document);
         self
     }
@@ -1063,6 +1075,29 @@ impl TextLayout {
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
     }
+}
+
+/// The version of a layout that draws `document` with the shaping of version
+/// `shaped`. Color is the one part of a style that shaping leaves out, so
+/// that layouts in different colors can share what was shaped.
+pub(crate) fn drawn_version(
+    shaped: TextLayoutVersion,
+    document: &TextDocument,
+) -> TextLayoutVersion {
+    let mut state = DefaultHasher::new();
+    shaped.hash(&mut state);
+    for span in document
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.spans)
+    {
+        let color = span.style.color;
+        (color.space as u8).hash(&mut state);
+        for channel in [color.red, color.green, color.blue, color.alpha] {
+            channel.to_bits().hash(&mut state);
+        }
+    }
+    TextLayoutVersion::new(state.finish())
 }
 
 fn collapse_range(ranges: impl Iterator<Item = Range<usize>>) -> Option<Range<usize>> {

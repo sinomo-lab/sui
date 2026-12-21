@@ -450,7 +450,8 @@ fn text_system_reuses_cached_layouts_across_color_changes() {
     assert_eq!(second.style().color, Color::rgba(0.2, 0.7, 0.9, 1.0));
     assert!(second.shares_storage_with(&layout));
     assert_eq!(second.id(), layout.id());
-    assert_eq!(second.version(), layout.version());
+    // The two share what was shaped, and draw it in different colors.
+    assert_ne!(second.version(), layout.version());
     assert_eq!(second.glyphs(), layout.glyphs());
 }
 
@@ -650,7 +651,8 @@ fn text_system_reuses_cached_registered_font_layouts_across_color_changes() {
     assert_eq!(second.style().color, Color::rgba(0.3, 0.8, 0.4, 1.0));
     assert!(second.shares_storage_with(&layout));
     assert_eq!(second.id(), layout.id());
-    assert_eq!(second.version(), layout.version());
+    // The two share what was shaped, and draw it in different colors.
+    assert_ne!(second.version(), layout.version());
     assert_eq!(second.glyphs(), layout.glyphs());
     assert_same_font_data(second.run_face(0).bytes(), layout.run_face(0).bytes());
 }
@@ -1127,6 +1129,45 @@ fn adopted_layouts_register_content_derived_handles() {
         .expect("adopted layout should be inserted into the registry snapshot");
     assert_eq!(resolved.text(), layout.text());
     assert_eq!(resolved.version(), layout.version());
+}
+
+#[test]
+fn a_layout_shaped_again_in_another_color_has_another_version() {
+    let system = TextSystem::new();
+    let shape = |handle, color| {
+        system
+            .shape_text_persistent(
+                handle,
+                "ink",
+                Size::new(120.0, 24.0),
+                TextStyle::new(color),
+                &FontRegistry::new(),
+            )
+            .unwrap()
+    };
+
+    let white = shape(None, Color::WHITE);
+    let again = shape(Some(white.handle()), Color::WHITE);
+    assert_eq!(again.version(), white.version());
+
+    // Nothing but the color differs, so the glyphs are the same ones. A draw
+    // recorded for the white text must still not pass for the black text.
+    let black = shape(Some(white.handle()), Color::BLACK);
+    assert_eq!(black.handle(), white.handle());
+    assert_eq!(black.glyphs(), white.glyphs());
+    assert_ne!(black.version(), white.version());
+
+    let registry = system.text_layout_registry();
+    assert!(
+        crate::ShapedText::new(Point::ZERO, &black)
+            .resolve(&registry)
+            .is_some()
+    );
+    assert!(
+        crate::ShapedText::new(Point::ZERO, &white)
+            .resolve(&registry)
+            .is_none()
+    );
 }
 
 #[test]

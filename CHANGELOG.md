@@ -51,6 +51,17 @@ Scrolling does less work on each frame.
   scene keeps its bounds without visiting its commands, and comparing two
   layouts no longer walks up the graph for every widget that moved.
 
+### Fixed
+
+- Text is drawn again when only its color changed. A `TextLayout`'s version
+  covered how the text was shaped and left its colors out, so a draw of the
+  same text in another color was recorded as before, and a renderer kept what
+  it had drawn for the layer. A field with `FieldAppearance::Bare`, which
+  draws nothing but its text, kept the ink of the theme it was first drawn in
+  after its theme changed. The version now covers the colors of the layout's
+  text too. Layouts that differ only in color still share what was shaped and
+  keep the same `TextLayoutId`, and now have different versions.
+
 ## [0.8.1] - 2026-12-20
 
 A scroll bar takes colors of its own on the widget that shows it, and an
