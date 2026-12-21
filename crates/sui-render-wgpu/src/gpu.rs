@@ -47,6 +47,9 @@ pub(crate) struct SharedRenderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) preparing:
+        HashMap<PipelineKey, std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>>,
     /// How scene pipelines fit colors when drawing straight into an SDR
     /// target; set for each window's frame from its tone mapping.
     pub(crate) sdr_fit: SdrFit,
@@ -179,11 +182,7 @@ impl SharedRenderer {
         self.pipeline_for(format, PipelineKind::OutputTransform)
     }
 
-    pub(crate) fn pipeline_for(
-        &mut self,
-        format: wgpu::TextureFormat,
-        kind: PipelineKind,
-    ) -> &wgpu::RenderPipeline {
+    fn pipeline_key(&self, format: wgpu::TextureFormat, kind: PipelineKind) -> PipelineKey {
         let fit = if kind == PipelineKind::OutputTransform
             || kind == PipelineKind::ClipMask
             || kind == PipelineKind::ClearRect
@@ -200,7 +199,74 @@ impl SharedRenderer {
             kind,
             PipelineKind::TextAtlas | PipelineKind::TextAtlasClipped
         ) && self.dual_source_blending_enabled;
-        let key = (format, kind, fit, dual_source);
+        (format, kind, fit, dual_source)
+    }
+
+    /// Warm the expensive, less commonly used pipelines after presenting the
+    /// first frame. The worker owns clones of this device and its layouts.
+    /// Each key has its own cell, so a gradient never waits for the picker.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare_pipelines(&mut self, format: wgpu::TextureFormat) {
+        let mut jobs = Vec::new();
+        for kind in [PipelineKind::WidgetShader, PipelineKind::GradientRect] {
+            let key = self.pipeline_key(format, kind);
+            if !self.pipelines.contains_key(&key) && !self.preparing.contains_key(&key) {
+                let ready = std::sync::Arc::new(std::sync::OnceLock::new());
+                self.preparing.insert(key, ready.clone());
+                jobs.push((key, ready));
+            }
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let mut worker = self.clone();
+        worker.preparing.clear();
+        worker.collect_pipeline_timings = false;
+        // If spawning fails, first use initializes the same cells inline.
+        let _ = std::thread::Builder::new()
+            .name("sui-pipelines".into())
+            .spawn(move || {
+                for (key, ready) in jobs {
+                    ready.get_or_init(|| worker.pipeline_sync(key).clone());
+                }
+            });
+    }
+
+    pub(crate) fn pipeline_for(
+        &mut self,
+        format: wgpu::TextureFormat,
+        kind: PipelineKind,
+    ) -> &wgpu::RenderPipeline {
+        let key = self.pipeline_key(format, kind);
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            kind,
+            PipelineKind::WidgetShader | PipelineKind::GradientRect
+        ) && !self.preparing.is_empty()
+            && let Some(ready) = self.preparing.remove(&key)
+        {
+            // Only wait if this exact variant is already being built. An
+            // unstarted job can instead be claimed by the rendering thread.
+            let started = (self.collect_pipeline_timings && ready.get().is_none())
+                .then(web_time::Instant::now);
+            let mut built_here = false;
+            let pipeline = ready.get_or_init(|| {
+                built_here = true;
+                self.pipeline_sync(key).clone()
+            });
+            if !built_here && let Some(started) = started {
+                self.pipeline_create_time_us += started.elapsed().as_micros() as u64;
+            }
+            return self
+                .pipelines
+                .entry(key)
+                .or_insert_with(|| pipeline.clone());
+        }
+        self.pipeline_sync(key)
+    }
+
+    fn pipeline_sync(&mut self, key: PipelineKey) -> &wgpu::RenderPipeline {
+        let (format, kind, fit, _) = key;
         let offscreen = self.offscreen;
         let created = !self.pipelines.contains_key(&key);
         let pipeline = self.pipelines.entry(key).or_insert_with(|| {

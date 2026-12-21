@@ -709,6 +709,14 @@ impl LayoutContext {
             .measure_document(document, self.font_registry.as_ref())
     }
 
+    /// Start matching common heading weights after the first text has been
+    /// measured. Repeated hints for the same font context are inexpensive.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_emphasis(&self, style: &TextStyle) {
+        self.text_system
+            .prepare_emphasis(style, &self.font_registry);
+    }
+
     /// Advance width and natural line-box height, without materializing text geometry.
     pub fn measure_text_size(
         &self,

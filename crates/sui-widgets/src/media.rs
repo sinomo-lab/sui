@@ -804,13 +804,16 @@ impl Widget for ColorSwatch {
             );
         }
 
-        draw_rounded_checkerboard(
-            ctx,
-            inner_body,
-            inner_radius,
-            metrics.color_swatch_checker_size,
-            &theme,
-        );
+        // Opaque ink covers every checker. Avoid the per-swatch stencil pass.
+        if color.alpha < 1.0 {
+            draw_rounded_checkerboard(
+                ctx,
+                inner_body,
+                inner_radius,
+                metrics.color_swatch_checker_size,
+                &theme,
+            );
+        }
         ctx.fill(Path::rounded_rect(inner_body, inner_radius), color);
         stroke_border(
             ctx,
@@ -1383,13 +1386,16 @@ impl Widget for ColorPalette {
             } else if hover_amount > 0.0 || press_amount > 0.0 {
                 ctx.fill(Path::rounded_rect(rect, radius), background);
             }
-            draw_rounded_checkerboard(
-                ctx,
-                fill_rect,
-                (radius - fill_inset).max(0.0),
-                metrics.color_palette_checker_size,
-                &theme,
-            );
+            // Opaque ink covers every checker. Avoid the per-swatch stencil pass.
+            if swatch.color.alpha < 1.0 {
+                draw_rounded_checkerboard(
+                    ctx,
+                    fill_rect,
+                    (radius - fill_inset).max(0.0),
+                    metrics.color_palette_checker_size,
+                    &theme,
+                );
+            }
             ctx.fill(
                 Path::rounded_rect(fill_rect, (radius - fill_inset).max(0.0)),
                 swatch.color,
@@ -5626,6 +5632,18 @@ mod tests {
             swatch.value,
             Some(SemanticsValue::Text("#3366CCFF".to_string()))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn opaque_swatches_skip_the_checkerboard_stencil() -> Result<()> {
+        let (mut runtime, window_id) = build_runtime(ColorSwatch::new("Opaque", Color::WHITE));
+        let output = runtime.render(window_id)?;
+        assert!(path_clip_bounds(&output).is_empty());
+        let (mut runtime, window_id) = build_runtime(
+            ColorPalette::new("Palette").swatch(ColorPaletteSwatch::new("Opaque", Color::BLACK)),
+        );
+        assert!(path_clip_bounds(&runtime.render(window_id)?).is_empty());
         Ok(())
     }
 

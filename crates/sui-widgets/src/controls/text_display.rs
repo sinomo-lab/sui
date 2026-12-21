@@ -246,11 +246,7 @@ impl Label {
             .as_ref()
             .map(|source| source.get())
             .or_else(|| self.text_reader.as_ref().map(|reader| reader()))
-            .or_else(|| {
-                self.themed_text
-                    .as_ref()
-                    .map(|text| text(&self.theme.get()))
-            })
+            .or_else(|| self.themed_text.as_ref().map(|text| self.theme.with(text)))
             .unwrap_or_else(|| self.text.clone())
     }
 
@@ -264,7 +260,7 @@ impl Label {
     pub(super) fn resolved_style(&self) -> TextStyle {
         let mut style = match &self.text_style {
             Some(style) => style.get(&self.theme),
-            None => self.theme.get().body_text_style(),
+            None => self.theme.with(DefaultTheme::body_text_style),
         };
         if let Some(font_size) = self.font_size_override {
             style.font_size = font_size;
@@ -667,9 +663,9 @@ impl Widget for Label {
                 VerticalAlign::Center,
             );
             if let Some(range) = self.active_selection_range(ctx.widget_id(), text.len()) {
-                let theme = self.theme.get();
+                let selection = self.theme.with(|theme| theme.palette.selection);
                 for rect in layout.selection_rects(range) {
-                    ctx.fill_rect(rect.translate(origin.to_vector()), theme.palette.selection);
+                    ctx.fill_rect(rect.translate(origin.to_vector()), selection);
                 }
             }
             ctx.draw_persistent_text_layout(origin, layout);

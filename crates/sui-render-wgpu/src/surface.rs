@@ -174,6 +174,16 @@ impl WgpuRenderer {
             .map(|started| started.elapsed().as_micros() as u64)
             .unwrap_or(0);
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.shared
+            .as_mut()
+            .expect("surface device")
+            .prepare_pipelines(if output_transform_requires_intermediate(strategy) {
+                wgpu::TextureFormat::Rgba16Float
+            } else {
+                format
+            });
+
         if suboptimal {
             self.configure_surface(frame.window_id, size)?;
         }

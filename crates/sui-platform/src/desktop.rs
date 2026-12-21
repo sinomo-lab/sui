@@ -1178,7 +1178,12 @@ impl DesktopApp {
                 self.accesskit_event_proxy.clone(),
             );
             #[cfg(target_os = "windows")]
-            let accesskit_snapshot = build_accesskit_snapshot(window_id, scale_factor, &title, &[]);
+            let mut accesskit_snapshot =
+                build_accesskit_snapshot(window_id, scale_factor, &title, &[]);
+            #[cfg(target_os = "windows")]
+            {
+                accesskit_snapshot.synchronized = false;
+            }
             // Interop clients may create GPU resources during initial layout.
             // Keep their context available at the original boundary; ordinary
             // windows can overlap device setup with the size/DPI layout below.
@@ -1707,7 +1712,7 @@ impl DesktopApp {
             }
         }
         let PresentedFrame {
-            output,
+            mut output,
             runtime_time_ms,
             renderer_time_ms,
             presented_at,
@@ -1716,7 +1721,7 @@ impl DesktopApp {
         // removed the cursor owner. Apply the runtime's resulting reset even
         // when no further input event arrives.
         self.sync_window_cursor(window_id)?;
-        let semantics = output.semantics.clone();
+        let semantics = std::mem::take(&mut output.semantics);
         let presented_at = (!self.extensions.is_empty()).then_some(presented_at);
         let presented_at_ms = self.current_time_ms();
         if let Some(window) = self.windows.get(&window_id) {
@@ -1741,23 +1746,22 @@ impl DesktopApp {
 
             #[cfg(target_os = "windows")]
             {
-                let scale_factor = window.scale_factor;
-                let WindowState {
-                    accesskit_adapter,
-                    accesskit_snapshot,
-                    ..
-                } = window;
-                accesskit_adapter.update_if_active(|| {
-                    let snapshot = build_accesskit_snapshot(
+                let mut active = false;
+                window.accesskit_adapter.update_if_active(|| {
+                    active = true;
+                    let previous = window
+                        .accessibility
+                        .snapshot()
+                        .map_or(&[][..], |s| s.nodes.as_slice());
+                    window.accesskit_snapshot.advance(
                         window_id,
-                        scale_factor,
+                        window.scale_factor,
                         &output.title,
+                        previous,
                         &semantics,
-                    );
-                    let update = snapshot.full_update();
-                    *accesskit_snapshot = snapshot;
-                    update
+                    )
                 });
+                window.accesskit_snapshot.synchronized = active;
             }
 
             window.accessibility.update(window_id, semantics);
@@ -1811,7 +1815,10 @@ impl DesktopApp {
                 frame_index,
                 window.scale_factor,
                 output.frame.viewport,
-                &output.semantics,
+                window
+                    .accessibility
+                    .snapshot()
+                    .map_or(&[], |s| s.nodes.as_slice()),
                 performance.as_ref(),
             );
         }

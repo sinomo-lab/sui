@@ -1,7 +1,7 @@
 //! Easing and springs: one looping card per curve, plotting the curve and
 //! moving a puck along it. Clicking a card sends the puck back mid-flight.
 
-use std::collections::VecDeque;
+use std::{cell::RefCell, collections::VecDeque};
 
 use sui::prelude::*;
 use sui::{
@@ -9,7 +9,7 @@ use sui::{
     ThemeMotion, motion_policy,
 };
 
-use super::{MotionDemoState, draw_text, hairline, millis, paint_card, stroke_polyline};
+use super::{MotionDemoState, draw_text, hairline, millis, paint_card};
 use crate::app::DemoTextRole;
 
 const CARD_WIDTH: f32 = 240.0;
@@ -223,6 +223,7 @@ struct CurveCard {
     state: MotionDemoState,
     shuttle: Shuttle,
     trail: VecDeque<f32>,
+    plot_path: RefCell<Option<(Rect, AnimationSpec, Path)>>,
 }
 
 impl CurveCard {
@@ -232,7 +233,27 @@ impl CurveCard {
             state,
             shuttle: Shuttle::new(),
             trail: VecDeque::with_capacity(TRAIL_LENGTH),
+            plot_path: RefCell::default(),
         }
+    }
+
+    fn plot_path(&self, plot: Rect, spec: AnimationSpec) -> Path {
+        if let Some((bounds, motion, path)) = &*self.plot_path.borrow()
+            && *bounds == plot
+            && *motion == spec
+        {
+            return path.clone();
+        }
+        let duration = spec.duration().max(f64::EPSILON);
+        let mut path = Path::builder();
+        path.move_to(plot_point(plot, 0.0, spec.progress(0.0)));
+        for step in 1..=64 {
+            let x = step as f32 / 64.0;
+            path.line_to(plot_point(plot, x, spec.progress(duration * f64::from(x))));
+        }
+        let path = path.build();
+        *self.plot_path.borrow_mut() = Some((plot, spec, path.clone()));
+        path
     }
 
     /// The next leg's motion under the app's motion policy. The puck moves,
@@ -268,6 +289,19 @@ fn plot_point(plot: Rect, x: f32, y: f32) -> Point {
         plot.x() + plot.width() * x,
         plot.max_y() - plot.height() * y,
     )
+}
+
+fn puck(ctx: &mut PaintCtx, point: Point, radius: f32, color: Color) {
+    ctx.fill_rrect(
+        Rect::new(
+            point.x - radius,
+            point.y - radius,
+            2.0 * radius,
+            2.0 * radius,
+        ),
+        [radius; 4],
+        color,
+    );
 }
 
 impl Widget for CurveCard {
@@ -355,16 +389,10 @@ impl Widget for CurveCard {
             guide,
         );
         let spec = self.curve.spec(&theme.motion);
-        let duration = spec.duration().max(f64::EPSILON);
-        let steps = 64;
-        stroke_polyline(
-            ctx,
-            (0..=steps).map(|step| {
-                let x = step as f32 / steps as f32;
-                plot_point(plot, x, spec.progress(duration * f64::from(x)))
-            }),
+        ctx.stroke(
+            self.plot_path(plot, spec),
             palette.accent.with_alpha(0.9),
-            2.0,
+            StrokeStyle::new(2.0),
         );
 
         // Where the puck is on the curve. Heading down mirrors the curve, so
@@ -376,19 +404,13 @@ impl Widget for CurveCard {
         } else {
             1.0 - value
         };
-        let live_duration = self.policy_spec(ctx.theme()).duration().max(f64::EPSILON);
+        let live_duration = self.policy_spec(theme).duration().max(f64::EPSILON);
         let x = (self.shuttle.leg_elapsed() / live_duration).min(1.0) as f32;
-        ctx.fill(
-            Path::circle(plot_point(plot, x, covered), 4.5),
-            palette.accent,
-        );
+        puck(ctx, plot_point(plot, x, covered), 4.5, palette.accent);
 
         // The puck on its track, with a fading trail of where it was.
         let track = layout.track;
-        ctx.fill(
-            Path::rounded_rect(track, 2.0),
-            palette.border.with_alpha(0.8),
-        );
+        ctx.fill_rrect(track, [2.0; 4], palette.border.with_alpha(0.8));
         let puck_at = |value: f32| {
             Point::new(
                 track.x() + track.width() * value,
@@ -399,13 +421,15 @@ impl Widget for CurveCard {
             let count = self.trail.len().max(1) as f32;
             for (index, value) in self.trail.iter().enumerate() {
                 let age = 1.0 - index as f32 / count;
-                ctx.fill(
-                    Path::circle(puck_at(*value), 9.0),
+                puck(
+                    ctx,
+                    puck_at(*value),
+                    9.0,
                     palette.accent.with_alpha(0.22 * (1.0 - age)),
                 );
             }
         }
-        ctx.fill(Path::circle(puck_at(value), 9.0), palette.accent);
+        puck(ctx, puck_at(value), 9.0, palette.accent);
 
         draw_text(
             ctx,

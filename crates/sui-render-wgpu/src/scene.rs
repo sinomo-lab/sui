@@ -473,6 +473,7 @@ impl SceneDrawOpBuilder<'_> {
                     *rect,
                     *shader,
                     viewport,
+                    self.feather_width,
                 );
                 push_draw_op(
                     draw_ops,

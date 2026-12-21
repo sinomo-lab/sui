@@ -432,6 +432,8 @@ const MAX_RESOLVED_FAMILY_NAMES: usize = 1_024;
 #[derive(Debug)]
 pub(crate) struct FontContext {
     pub font_system: FontSystem,
+    #[cfg(not(target_arch = "wasm32"))]
+    emphasis: EmphasisFonts,
     pub preparation: PreparationCaches,
     default_face: ResolvedTextFace,
     explicit_fonts: HashMap<FontHandle, ExplicitFontSpec>,
@@ -442,7 +444,126 @@ pub(crate) struct FontContext {
     family_names: HashMap<FamilyQueryKey, Option<String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+enum EmphasisFonts {
+    #[default]
+    Idle,
+    Preparing(std::thread::JoinHandle<FontSystem>),
+    Ready(Box<FontSystem>),
+    Unavailable,
+}
+
 impl FontContext {
+    /// Matching a new weight can inspect the variable axes of every installed
+    /// face. Prepare a matcher for rich paragraphs, including regular spans
+    /// next to emphasis, without holding the shared layout lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare_emphasis(&mut self, style: &TextStyle) {
+        if !matches!(self.emphasis, EmphasisFonts::Idle) {
+            return;
+        }
+        let db = self.font_system.db().clone();
+        let locale = self.font_system.locale().to_owned();
+        let faces = self.shared_faces.clone();
+        let explicit = self.explicit_faces.clone();
+        let style = style.clone();
+        self.emphasis =
+            match std::thread::Builder::new()
+                .name("sui-fonts".into())
+                .spawn(move || {
+                    let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
+                    for weight in [FontWeight::BOLD, FontWeight::SEMIBOLD, FontWeight::NORMAL] {
+                        let style = TextStyle {
+                            weight,
+                            ..style.clone()
+                        };
+                        let family = style
+                            .font_families
+                            .and_then(|stack| resolve_font_family_name(fonts.db(), stack, &style));
+                        let mut attrs = Attrs::new()
+                            .weight(to_cosmic_weight(weight))
+                            .style(to_cosmic_style(style.style))
+                            .stretch(to_cosmic_stretch(style.stretch));
+                        if let Some(name) = family.as_deref() {
+                            attrs = attrs.family(Family::Name(name));
+                        }
+                        let mut buffer = cosmic_text::Buffer::new_empty(cosmic_metrics(
+                            style.font_size,
+                            style.line_height,
+                        ));
+                        let sample = if weight == FontWeight::SEMIBOLD {
+                            "Aa ▸ ▾"
+                        } else {
+                            "Aa"
+                        };
+                        buffer.set_text(sample, &attrs, cosmic_text::Shaping::Advanced, None);
+                        if let Some(line) = buffer.line_shape(&mut fonts, 0) {
+                            for glyph in line
+                                .spans
+                                .iter()
+                                .flat_map(|s| &s.words)
+                                .flat_map(|w| &w.glyphs)
+                            {
+                                let id = glyph.font_id;
+                                if explicit.contains_key(&id)
+                                    || faces.lock().is_ok_and(|f| f.contains_key(&id))
+                                {
+                                    continue;
+                                }
+                                // Resolve fallback bytes off the UI thread too. Never
+                                // hold the face cache lock during a file read.
+                                if let Some(face) = fonts
+                                    .db()
+                                    .with_face_data(id, ResolvedTextFace::from_database)
+                                    && let Ok(mut cache) = faces.lock()
+                                {
+                                    cache.entry(id).or_insert(face);
+                                }
+                            }
+                        }
+                    }
+                    fonts
+                }) {
+                Ok(job) => EmphasisFonts::Preparing(job),
+                Err(_) => EmphasisFonts::Unavailable,
+            };
+    }
+
+    pub(crate) fn shaping_fonts(&mut self, _spans: &[ResolvedSpanInput]) -> &mut FontSystem {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !matches!(
+            self.emphasis,
+            EmphasisFonts::Idle | EmphasisFonts::Unavailable
+        ) && _spans
+            .iter()
+            .any(|s| matches!(s.style.weight, FontWeight::BOLD | FontWeight::SEMIBOLD))
+        {
+            // Both matchers use a clone of the same immutable database. Face
+            // IDs and the paragraph and glyph caches therefore stay valid.
+            if matches!(&self.emphasis, EmphasisFonts::Preparing(job) if job.is_finished())
+                && let EmphasisFonts::Preparing(job) = std::mem::take(&mut self.emphasis)
+            {
+                self.emphasis = match job.join() {
+                    Ok(fonts) => EmphasisFonts::Ready(Box::new(fonts)),
+                    Err(_) => EmphasisFonts::Unavailable,
+                };
+            }
+            if let EmphasisFonts::Ready(fonts) = &mut self.emphasis {
+                return fonts;
+            }
+        }
+        &mut self.font_system
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn finish_preparation_for_test(&mut self) {
+        let EmphasisFonts::Preparing(job) = std::mem::take(&mut self.emphasis) else {
+            panic!("expected an emphasis matcher to be preparing");
+        };
+        self.emphasis = EmphasisFonts::Ready(Box::new(job.join().unwrap()));
+    }
+
     pub(crate) fn glyph_metrics(
         &mut self,
         font: fontdb::ID,
@@ -681,6 +802,8 @@ impl TextSystemState {
         let font_system = FontSystem::new_with_locale_and_db(self.locale.clone(), font_db);
         Ok(FontContext {
             font_system,
+            #[cfg(not(target_arch = "wasm32"))]
+            emphasis: EmphasisFonts::default(),
             preparation: PreparationCaches::default(),
             default_face: self.default_face.clone(),
             explicit_fonts,

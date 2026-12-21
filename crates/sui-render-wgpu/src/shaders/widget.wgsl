@@ -14,6 +14,7 @@ const KIND_SATURATION_BAR: u32 = 3u;
 const KIND_VALUE_BAR: u32 = 4u;
 const KIND_ALPHA_BAR: u32 = 5u;
 const KIND_RGB_CHANNEL_BAR: u32 = 6u;
+const KIND_DOT_GRID: u32 = 7u;
 const TAU: f32 = 6.283185307179586;
 const COLOR_SPACE_LINEAR_SRGB: u32 = 1u;
 const COLOR_SPACE_DISPLAY_P3: u32 = 2u;
@@ -170,8 +171,15 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Evaluate derivatives before any divergent clipping or kind branches.
+    let distance = length(in.uv - round(in.uv)) * in.metadata.y - in.metadata.z;
+    let edge = fwidth(distance);
     if !clip_contains(in.position, in.clip) {
         discard;
+    }
+    if u32(in.metadata.x + 0.5) == KIND_DOT_GRID {
+        let coverage = clamp(0.5 - distance / max(max(edge, in.metadata.w), 1e-4), 0.0, 1.0);
+        return fit_straight(vec4<f32>(in.params.rgb, in.params.a * coverage));
     }
     return fit_straight(fs_shade(in));
 }

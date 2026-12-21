@@ -13,6 +13,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub(crate) struct AccessKitSnapshot {
+    scale_factor: f64,
+    title: String,
+    pub(crate) synchronized: bool,
     update: TreeUpdate,
     node_to_widget: HashMap<NodeId, WidgetId>,
     values: HashMap<NodeId, SemanticsValue>,
@@ -24,6 +27,98 @@ pub(crate) struct AccessKitSnapshot {
 impl AccessKitSnapshot {
     pub(crate) fn full_update(&self) -> TreeUpdate {
         self.update.clone()
+    }
+
+    /// Stable trees can reuse parentage, action IDs, text-run IDs and focus.
+    /// Rebuild when the bridge and adapter may not describe the same frame,
+    /// or when structural changes require normalizing parentage again.
+    pub(crate) fn advance(
+        &mut self,
+        window_id: WindowId,
+        scale: f64,
+        title: &str,
+        previous: &[SemanticsNode],
+        nodes: &[SemanticsNode],
+    ) -> TreeUpdate {
+        let scale = valid_scale_factor(scale);
+        if !self.synchronized
+            || self.scale_factor != scale
+            || self.title != title
+            || previous.len() != nodes.len()
+            || self.node_to_widget.len() != nodes.len() + self.text_run_ids.len()
+            || previous.iter().zip(nodes).any(|(old, new)| {
+                old.id != new.id
+                    || old.parent != new.parent
+                    || old.state.focused != new.state.focused
+                    || old.state.hidden != new.state.hidden
+                    || old.editable_text.is_some() != new.editable_text.is_some()
+                    || old.actions != new.actions
+            })
+        {
+            *self = build_accesskit_snapshot(window_id, scale, title, nodes);
+            return self.full_update();
+        }
+
+        let mut changes = Vec::new();
+        let mut mapped = self.update.nodes.iter_mut();
+        for (old, new) in previous.iter().zip(nodes) {
+            let (id, node) = mapped.next().expect("control in retained tree");
+            let run = new
+                .editable_text
+                .is_some()
+                .then(|| mapped.next().expect("editable text run"));
+            if old == new {
+                continue;
+            }
+            if same_content(old, new) {
+                node.set_bounds(scaled_bounds(new.bounds, scale));
+            } else {
+                let mut replacement = map_semantics_node(
+                    *id,
+                    run.as_ref().map(|r| r.0),
+                    new,
+                    scale,
+                    &mut self.text_offsets,
+                    &mut self.custom_actions,
+                );
+                replacement.set_children(node.children().to_vec());
+                *node = replacement;
+                if old.value != new.value {
+                    match new.value.clone() {
+                        Some(value) => {
+                            self.values.insert(*id, sanitize_semantics_value(value));
+                        }
+                        None => {
+                            self.values.remove(id);
+                        }
+                    }
+                }
+            }
+            changes.push((*id, node.clone()));
+            if let Some((run_id, run)) = run {
+                if old.value != new.value {
+                    *run = map_editable_text_run(new, scale);
+                    changes.push((*run_id, run.clone()));
+                } else if old.bounds != new.bounds {
+                    run.set_bounds(scaled_bounds(new.bounds, scale));
+                    changes.push((*run_id, run.clone()));
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let (id, root) = mapped.next().expect("window root");
+            let bounds = tree_bounds(nodes, scale);
+            if root.bounds() != Some(bounds) {
+                root.set_bounds(bounds);
+                changes.push((*id, root.clone()));
+            }
+        }
+        TreeUpdate {
+            nodes: changes,
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: self.update.focus,
+        }
     }
 
     pub(crate) fn map_action(
@@ -108,6 +203,20 @@ impl AccessKitSnapshot {
             _ => SemanticsValue::Number(value),
         }
     }
+}
+
+// Identity, parents and actions were checked in the structural pass.
+fn same_content(old: &SemanticsNode, new: &SemanticsNode) -> bool {
+    old.role == new.role
+        && old.name == new.name
+        && old.description == new.description
+        && old.value == new.value
+        && old.numeric_step == new.numeric_step
+        && old.state == new.state
+        && old.editable_text == new.editable_text
+        && old.relations == new.relations
+        && old.popup == new.popup
+        && old.live_region == new.live_region
 }
 
 pub(crate) fn build_accesskit_snapshot(
@@ -220,6 +329,9 @@ pub(crate) fn build_accesskit_snapshot(
     tree.toolkit_version = Some(env!("CARGO_PKG_VERSION").to_string());
 
     AccessKitSnapshot {
+        scale_factor,
+        title: title.to_owned(),
+        synchronized: true,
         update: TreeUpdate {
             nodes: accesskit_nodes,
             tree: Some(tree),
@@ -747,6 +859,68 @@ mod tests {
         }
 
         fn node_removed(&mut self, _node: &ConsumerNode) {}
+    }
+
+    #[test]
+    fn incremental_moves_and_text_edits_match_rebuilt_tree() {
+        let window = WindowId::new(3);
+        let mut root = node(1, SemanticsRole::Root);
+        root.bounds = SuiRect::new(0., 0., 500., 500.);
+        let mut input = node(2, SemanticsRole::TextInput);
+        input.parent = Some(root.id);
+        input.value = Some(SemanticsValue::Text("中文".into()));
+        input.editable_text = Some(EditableTextSemantics {
+            caret_offset: 0,
+            selection: SemanticsTextRange::new(0, 0),
+            multiline: false,
+            password: false,
+            readonly: false,
+            scroll_x: 0.,
+            scroll_y: 0.,
+        });
+        let mut previous = vec![root, input];
+        let mut snapshot = build_accesskit_snapshot(window, 1.5, "A", &previous);
+        assert!(
+            snapshot
+                .advance(window, 1.5, "A", &previous, &previous)
+                .nodes
+                .is_empty()
+        );
+        let mut next = previous.clone();
+        next[1].bounds.origin.y += 50.;
+        let moved = snapshot.advance(window, 1.5, "A", &previous, &next);
+        assert!(moved.tree.is_none());
+        assert_eq!(moved.nodes.len(), 2);
+        assert_eq!(
+            snapshot.full_update(),
+            build_accesskit_snapshot(window, 1.5, "A", &next).full_update()
+        );
+        previous = next.clone();
+        next[1].value = Some(SemanticsValue::Text("é🙂".into()));
+        let changed = snapshot.advance(window, 1.5, "A", &previous, &next);
+        assert_eq!(changed.nodes.len(), 2);
+        let fresh = build_accesskit_snapshot(window, 1.5, "A", &next);
+        assert_eq!(snapshot.full_update(), fresh.full_update());
+        assert_eq!(snapshot.text_offsets, fresh.text_offsets);
+        assert_eq!(snapshot.values, fresh.values);
+        previous = next.clone();
+        next[1].state.focused = true;
+        assert_eq!(
+            snapshot.advance(window, 1.5, "A", &previous, &next),
+            build_accesskit_snapshot(window, 1.5, "A", &next).full_update()
+        );
+        assert!(
+            snapshot
+                .advance(window, 2., "A", &next, &next)
+                .tree
+                .is_some()
+        );
+        assert!(
+            snapshot
+                .advance(window, 2., "A", &next, &next[..1])
+                .tree
+                .is_some()
+        );
     }
 
     #[test]

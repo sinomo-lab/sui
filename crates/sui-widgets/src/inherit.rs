@@ -328,6 +328,11 @@ pub trait ThemeContext {
     /// provides, read as [`theme`](Self::theme) reads it. `None` where
     /// neither is there.
     fn inherited_theme(&self) -> Option<DefaultTheme>;
+
+    /// Share the theme between widgets following the same scope.
+    fn shared_theme(&self) -> Option<Rc<DefaultTheme>> {
+        self.inherited_theme().map(Rc::new)
+    }
 }
 
 macro_rules! impl_theme_context {
@@ -336,6 +341,10 @@ macro_rules! impl_theme_context {
             impl ThemeContext for $ctx {
                 fn inherited_theme(&self) -> Option<DefaultTheme> {
                     self.inherited::<DefaultTheme>()
+                }
+
+                fn shared_theme(&self) -> Option<Rc<DefaultTheme>> {
+                    self.inherited_shared::<DefaultTheme>()
                 }
             }
         )*
@@ -387,13 +396,13 @@ impl_theme_context!(MeasureCtx, ArrangeCtx, PaintCtx, SemanticsCtx, EventCtx);
 pub struct WidgetTheme {
     source: ThemeSource,
     /// The theme the widget inherited when it last followed its context.
-    inherited: RefCell<Option<Box<DefaultTheme>>>,
+    inherited: RefCell<Option<Rc<DefaultTheme>>>,
 }
 
 #[derive(Clone)]
 enum ThemeSource {
     Inherited,
-    Fixed(Box<DefaultTheme>),
+    Fixed(Rc<DefaultTheme>),
     Reader(Rc<dyn Fn() -> DefaultTheme>),
 }
 
@@ -431,7 +440,7 @@ impl WidgetTheme {
     /// Sets the widget's own theme, as its `theme` setter does. It wins
     /// over the theme the widget inherits.
     pub fn set(&mut self, theme: DefaultTheme) {
-        self.source = ThemeSource::Fixed(Box::new(theme));
+        self.source = ThemeSource::Fixed(Rc::new(theme));
     }
 
     /// Reads the widget's own theme from `reader` each time it is needed,
@@ -453,13 +462,8 @@ impl WidgetTheme {
         if !matches!(self.source, ThemeSource::Inherited) {
             return;
         }
-        let theme = ctx.inherited_theme();
-        let mut inherited = self.inherited.borrow_mut();
-        match (inherited.as_mut(), theme) {
-            (Some(kept), Some(theme)) => **kept = theme,
-            (None, Some(theme)) => *inherited = Some(Box::new(theme)),
-            (_, None) => *inherited = None,
-        }
+        let theme = ctx.shared_theme();
+        *self.inherited.borrow_mut() = theme;
     }
 
     /// Reads from the widget's theme where it is kept: the theme
@@ -528,7 +532,7 @@ impl<T: Clone> ThemedValue<T> {
         match self {
             Self::Fixed(value) => value.clone(),
             Self::Reader(reader) => reader(),
-            Self::WithTheme(make) => make(&theme.get()),
+            Self::WithTheme(make) => theme.with(make),
         }
     }
 }

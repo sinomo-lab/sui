@@ -251,7 +251,8 @@ pub enum PathElement {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Path {
-    elements: Vec<PathElement>,
+    // Snapshotting an immutable path shares its control points.
+    elements: std::sync::Arc<Vec<PathElement>>,
     bounds: Rect,
 }
 
@@ -467,7 +468,7 @@ impl PathBuilder {
         };
 
         Path {
-            elements: self.elements,
+            elements: std::sync::Arc::new(self.elements),
             bounds,
         }
     }

@@ -1041,16 +1041,6 @@ impl RetainedCompositorState {
                 }
                 let span_commands = &commands[start..cursor];
                 let cache_id = (container, start);
-                let input = SnapshotSpanInput {
-                    state: state.clone(),
-                    scopes,
-                    local_clips: local_clips_untransformed.clone(),
-                    next_transform: self.next_transform_node,
-                    next_clip: self.next_clip_node,
-                    packet_start: result.packets.len(),
-                    packet_draw_limit: self.packet_draw_limit,
-                    inherited_clip_count,
-                };
                 let cache_enabled = {
                     #[cfg(test)]
                     {
@@ -1063,7 +1053,14 @@ impl RetainedCompositorState {
                 };
                 if cache_enabled
                     && let Some(cached) = self.snapshot_spans.get_mut(&cache_id)
-                    && cached.input == input
+                    && cached.input.scopes == scopes
+                    && cached.input.next_transform == self.next_transform_node
+                    && cached.input.next_clip == self.next_clip_node
+                    && cached.input.packet_start == result.packets.len()
+                    && cached.input.packet_draw_limit == self.packet_draw_limit
+                    && cached.input.inherited_clip_count == inherited_clip_count
+                    && cached.input.local_clips == local_clips_untransformed
+                    && cached.input.state == state
                     && cached.commands.as_ref() == span_commands
                 {
                     for node in &cached.transforms {
@@ -1088,6 +1085,32 @@ impl RetainedCompositorState {
                     draws = 0;
                     continue;
                 }
+                // Frequently changing large spans (for example a scrolling list)
+                // should not pay to save a new snapshot on every miss. Always
+                // render current commands; refresh the reuse candidate at most
+                // once per eight misses, or immediately for a new/small span.
+                let save_snapshot = if cache_enabled {
+                    if let Some(cached) = self.snapshot_spans.get_mut(&cache_id) {
+                        cached.last_used_snapshot = self.snapshot_epoch;
+                        cached.misses = cached.misses.saturating_add(1);
+                        span_commands.len() < 32 || cached.misses >= 8
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                };
+                // Copy traversal stacks only when keeping a new candidate.
+                let input = save_snapshot.then(|| SnapshotSpanInput {
+                    state: state.clone(),
+                    scopes,
+                    local_clips: local_clips_untransformed.clone(),
+                    next_transform: self.next_transform_node,
+                    next_clip: self.next_clip_node,
+                    packet_start: result.packets.len(),
+                    packet_draw_limit: self.packet_draw_limit,
+                    inherited_clip_count,
+                });
                 self.snapshot_commands_replayed += span_commands.len();
                 for command in span_commands {
                     if segment_start.is_none() {
@@ -1163,22 +1186,7 @@ impl RetainedCompositorState {
                     inherited_clip_count,
                 );
                 draws = 0;
-                // Frequently changing large spans (for example a zooming grid)
-                // should not pay to save a new snapshot on every miss. Always
-                // render current commands; refresh the reuse candidate at most
-                // once per eight misses, or immediately for a new/small span.
-                let save_snapshot = if cache_enabled {
-                    if let Some(cached) = self.snapshot_spans.get_mut(&cache_id) {
-                        cached.last_used_snapshot = self.snapshot_epoch;
-                        cached.misses = cached.misses.saturating_add(1);
-                        span_commands.len() < 32 || cached.misses >= 8
-                    } else {
-                        true
-                    }
-                } else {
-                    false
-                };
-                if save_snapshot {
+                if let Some(input) = input {
                     let transforms = (input.next_transform..self.next_transform_node)
                         .map(|id| self.transforms[&TransformNodeId(id)].clone())
                         .collect();
@@ -2014,7 +2022,7 @@ pub(crate) fn flush_container_segment(
     inherited_clip_count: usize,
 ) {
     if !scene_has_draw_content(segment_scene) {
-        *segment_scene = Scene::new();
+        segment_scene.clear();
         *segment_start = None;
         return;
     }
@@ -2647,6 +2655,19 @@ pub(crate) fn hash_scene_command(command: &SceneCommand, hasher: &mut DefaultHas
 #[cfg(test)]
 pub(crate) fn hash_widget_shader(shader: &sui_scene::WidgetShader, hasher: &mut DefaultHasher) {
     match shader {
+        sui_scene::WidgetShader::DotGrid {
+            origin,
+            axis,
+            radius,
+            color,
+        } => {
+            7u8.hash(hasher);
+            for component in [origin.x, origin.y, axis.x, axis.y, *radius] {
+                component.to_bits().hash(hasher);
+            }
+            hash_color(*color, hasher);
+            hash_color_space(color.space, hasher);
+        }
         sui_scene::WidgetShader::ColorWheel => {
             0u8.hash(hasher);
         }

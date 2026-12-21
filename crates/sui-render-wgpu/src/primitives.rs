@@ -253,6 +253,7 @@ pub(crate) fn append_widget_shader_rect(
     rect: Rect,
     shader: sui_scene::WidgetShader,
     viewport: Size,
+    feather: f32,
 ) {
     if rect.is_empty() || viewport.is_empty() {
         return;
@@ -276,6 +277,35 @@ pub(crate) fn append_widget_shader_rect(
     let bottom = ((visible.max_y() - transformed.y()) / transformed.height()).clamp(0.0, 1.0);
     let min = to_ndc(visible.x(), visible.y(), viewport);
     let max = to_ndc(visible.max_x(), visible.max_y(), viewport);
+    if let sui_scene::WidgetShader::DotGrid {
+        origin,
+        axis,
+        radius,
+        color,
+    } = shader
+    {
+        // Interpolate grid coordinates across one quad. Inverting the full
+        // transform here keeps the phase stable across clipping and panning.
+        let anchor = rect.origin + origin;
+        let grid = Transform::new(axis.x, axis.y, -axis.y, axis.x, anchor.x, anchor.y)
+            .then(state.current_transform);
+        let Some(inverse) = grid.inverse() else {
+            return;
+        };
+        let scale = transform_length_scale(state.current_transform);
+        let metadata = [7.0, axis.x.hypot(axis.y) * scale, radius * scale, feather];
+        let rgba = shader_color(color);
+        let vertex = |x, y| {
+            let uv = inverse.transform_point(Point::new(x, y));
+            Vertex::basic(to_ndc(x, y, viewport), metadata, [uv.x, uv.y], rgba)
+        };
+        let a = vertex(visible.x(), visible.y());
+        let b = vertex(visible.max_x(), visible.y());
+        let c = vertex(visible.x(), visible.max_y());
+        let d = vertex(visible.max_x(), visible.max_y());
+        vertices.extend_from_slice(&[a, b, c, c, b, d]);
+        return;
+    }
     let (metadata, params) = widget_shader_metadata(shader);
 
     vertices.extend_from_slice(&[
@@ -855,6 +885,7 @@ pub(crate) fn points_bounds(points: &[Point]) -> Rect {
 
 pub(crate) fn widget_shader_metadata(shader: sui_scene::WidgetShader) -> ([f32; 4], [f32; 4]) {
     match shader {
+        sui_scene::WidgetShader::DotGrid { .. } => unreachable!("grid coordinates are per vertex"),
         sui_scene::WidgetShader::ColorWheel => ([0.0, 0.0, 0.0, 0.0], [0.0; 4]),
         sui_scene::WidgetShader::ColorPickerHueBar => ([1.0, 0.0, 0.0, 0.0], [0.0; 4]),
         sui_scene::WidgetShader::ColorPickerSaturationValuePlane {

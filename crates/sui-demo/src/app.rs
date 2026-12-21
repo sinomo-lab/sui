@@ -1087,6 +1087,10 @@ impl Widget for DevBrowserShell {
             );
             let grid = Self::picker_grid_rect(content);
             self.picker.measure(ctx, Constraints::tight(grid.size));
+            // Match heading and disclosure faces while the user chooses a page.
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.layout()
+                .prepare_emphasis(&ctx.theme().body_text_style());
         } else if let Some(active) = self.state.active_tab() {
             self.demos[active]
                 .ensure_child()

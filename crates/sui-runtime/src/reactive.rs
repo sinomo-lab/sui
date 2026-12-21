@@ -369,6 +369,18 @@ pub(crate) fn observe<T, O>(
 where
     O: Observable<T> + ?Sized,
 {
+    track(window_id, widget_id, observable, kind);
+    observable.get()
+}
+
+pub(crate) fn track<T, O>(
+    window_id: WindowId,
+    widget_id: WidgetId,
+    observable: &O,
+    kind: InvalidationKind,
+) where
+    O: Observable<T> + ?Sized,
+{
     let key = WidgetSubscriptionKey {
         window_id,
         source_id: observable.source_id(),
@@ -439,8 +451,6 @@ where
                 });
         }
     }
-
-    observable.get()
 }
 
 #[cfg(test)]

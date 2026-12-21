@@ -59,7 +59,36 @@ type DeriveSource = dyn Fn(Option<&Rc<InheritedScope>>) -> Rc<dyn Any>;
 type Make<T> = dyn Fn(Option<&T>) -> T;
 
 /// Where a provided value of type `T` is read from.
-struct Source<T>(Arc<dyn Observable<T>>);
+struct Source<T> {
+    observable: Arc<dyn Observable<T>>,
+    snapshot: RefCell<Option<(u64, Rc<T>)>>,
+}
+
+impl<T> Source<T> {
+    fn new(observable: Arc<dyn Observable<T>>) -> Self {
+        Self {
+            observable,
+            snapshot: RefCell::new(None),
+        }
+    }
+
+    // A source is shared by all descendants. Keep at most one copy of a
+    // versioned value even when hundreds of widgets use it in several passes.
+    fn snapshot(&self) -> Rc<T> {
+        let version = self.observable.value_version();
+        if let Some(version) = version
+            && let Some((cached, value)) = self.snapshot.borrow().as_ref()
+            && *cached == version
+        {
+            return Rc::clone(value);
+        }
+        let value = Rc::new(self.observable.get());
+        if let Some(version) = version {
+            *self.snapshot.borrow_mut() = Some((version, value.clone()));
+        }
+        value
+    }
+}
 
 /// A value made from the value of the same type provided above it.
 struct Derived<T> {
@@ -157,7 +186,7 @@ impl InheritedValues {
         T: 'static,
         O: Observable<T> + 'static,
     {
-        self.provide::<T>(Provided::Source(Rc::new(Source::<T>(shared(source)))))
+        self.provide::<T>(Provided::Source(Rc::new(Source::<T>::new(shared(source)))))
     }
 
     /// Adds a value made from the value of the same type provided above the
@@ -189,7 +218,7 @@ impl InheritedValues {
     {
         let make: Rc<Make<T>> = Rc::new(make);
         self.provide::<T>(Provided::Derived(Rc::new(move |above| {
-            Rc::new(Source::<T>(shared(Derived {
+            Rc::new(Source::<T>::new(shared(Derived {
                 id: SourceId::new(),
                 above: source::<T>(above).cloned(),
                 make: Rc::clone(&make),
@@ -283,7 +312,7 @@ impl InheritedScope {
         }))
     }
 
-    fn source<T: 'static>(&self) -> Option<&Arc<dyn Observable<T>>> {
+    fn source<T: 'static>(&self) -> Option<&Source<T>> {
         let type_id = TypeId::of::<T>();
         let mut scope = Some(self);
         while let Some(current) = scope {
@@ -293,7 +322,7 @@ impl InheritedScope {
                 .find(|(provided, _)| *provided == type_id)
                 .and_then(|(_, source)| source.downcast_ref::<Source<T>>())
             {
-                return Some(&source.0);
+                return Some(source);
             }
             scope = current.parent.as_deref();
         }
@@ -317,7 +346,18 @@ pub(crate) fn same_scope(
 pub(crate) fn source<T: 'static>(
     scope: Option<&Rc<InheritedScope>>,
 ) -> Option<&Arc<dyn Observable<T>>> {
-    scope.and_then(|scope| scope.source::<T>())
+    scope
+        .and_then(|scope| scope.source::<T>())
+        .map(|entry| &entry.observable)
+}
+
+pub(crate) fn snapshot<T: 'static>(
+    scope: Option<&Rc<InheritedScope>>,
+    track: impl FnOnce(&dyn Observable<T>),
+) -> Option<Rc<T>> {
+    let entry = scope?.source::<T>()?;
+    track(entry.observable.as_ref());
+    Some(entry.snapshot())
 }
 
 #[cfg(test)]
@@ -326,6 +366,25 @@ mod tests {
 
     fn read<T: 'static>(scope: Option<&Rc<InheritedScope>>) -> Option<T> {
         source::<T>(scope).map(|source| source.get())
+    }
+
+    #[test]
+    fn snapshots_share_one_value_per_revision_and_scope() {
+        let value = Signal::new(String::from("light"));
+        let scope = InheritedScope::resolve(
+            None,
+            None,
+            Some(InheritedValues::new().with_source(value.clone())),
+        );
+        let current = || snapshot::<String>(scope.as_ref(), |_| {}).unwrap();
+        let first = current();
+        assert!(Rc::ptr_eq(&first, &current()));
+        value.set("dark".to_string());
+        let changed = current();
+        assert_eq!(&*first, "light");
+        assert_eq!(&*changed, "dark");
+        assert!(Rc::ptr_eq(&changed, &current()));
+        assert!(!Rc::ptr_eq(&first, &changed));
     }
 
     #[test]

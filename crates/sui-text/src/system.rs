@@ -358,6 +358,19 @@ impl TextSystem {
         }
     }
 
+    /// Hint that headings and emphasized text in this family will be needed
+    /// soon. Only the active font registry can be prepared.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_emphasis(&self, style: &TextStyle, fonts: &FontRegistry) {
+        if style.font.is_none()
+            && let Ok(mut cached) = self.font_context.try_lock()
+            && let Some(current) = cached.as_mut()
+            && fonts.matches_cache_key(&current.registry_key)
+        {
+            current.context.prepare_emphasis(style);
+        }
+    }
+
     fn shape_text_internal(
         &self,
         request: TextLayoutRequest,

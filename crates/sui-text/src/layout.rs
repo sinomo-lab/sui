@@ -74,7 +74,7 @@ fn with_prepared_paragraph<T>(
         // handling stay identical to the materialized path. Retain only the shape:
         // its allocations are inspectable and independent of a wrapping width.
         let shape = buffer
-            .line_shape(&mut font_context.font_system, 0)
+            .line_shape(font_context.shaping_fonts(spans), 0)
             .ok_or_else(|| Error::new("cosmic-text paragraph buffer did not contain a line"))?
             .clone();
         PreparedParagraphState {

@@ -26,6 +26,57 @@ fn discard_preparation(system: &TextSystem) {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn preparing_emphasis_keeps_mixed_paragraph_geometry() {
+    let fonts = FontRegistry::new();
+    let style = TextStyle::default();
+    let document = TextDocument {
+        paragraphs: vec![TextParagraph::from_spans(vec![
+            TextSpan::new("regular ", style.clone()),
+            TextSpan::new(
+                "heading",
+                TextStyle {
+                    weight: FontWeight::BOLD,
+                    ..style.clone()
+                },
+            ),
+            TextSpan::new(
+                " ▸",
+                TextStyle {
+                    weight: FontWeight::SEMIBOLD,
+                    ..style.clone()
+                },
+            ),
+        ])],
+    };
+    let system = TextSystem::with_bundled_fonts();
+    system
+        .measure_text_size("body", style.clone(), &fonts)
+        .unwrap();
+    system.prepare_emphasis(&style, &fonts);
+    system.prepare_emphasis(&style, &fonts);
+    system
+        .font_context
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .context
+        .finish_preparation_for_test();
+    let warmed = system
+        .layout_document(request(&document, 105.), &fonts)
+        .unwrap();
+    // Layout IDs include face allocation identity. Start with cold caches
+    // against the very same font data for the unprepared comparison.
+    discard_final_layouts(&system);
+    *system.font_context.lock().unwrap() = None;
+    let ordinary = system
+        .layout_document(request(&document, 105.), &fonts)
+        .unwrap();
+    assert_geometry(&ordinary, &warmed);
+}
+
+#[test]
 fn size_only_requests_remain_visible_to_the_runtime_profiler() {
     if !text_timing_enabled() {
         return;

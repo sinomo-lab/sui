@@ -221,6 +221,14 @@ impl ImageSource {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WidgetShader {
+    /// A repeating square lattice. Both the origin and the step to the next
+    /// column are relative to the drawing rectangle, in logical pixels.
+    DotGrid {
+        origin: Vector,
+        axis: Vector,
+        radius: f32,
+        color: Color,
+    },
     ColorWheel,
     ColorPickerHueBar,
     ColorPickerSaturationValuePlane {
@@ -923,7 +931,11 @@ impl Scene {
                 self.bounds.push(command);
             }
         }
-        Arc::make_mut(&mut self.commands).append(&mut Arc::unwrap_or_clone(scene.commands));
+        let destination = Arc::make_mut(&mut self.commands);
+        match Arc::try_unwrap(scene.commands) {
+            Ok(mut owned) => destination.append(&mut owned),
+            Err(shared) => destination.extend(shared.iter().cloned()),
+        }
     }
 
     /// Append a retained scene without allocating an intermediate command vector.
@@ -940,6 +952,32 @@ impl Scene {
             }
         }
         Arc::make_mut(&mut self.commands).extend(scene.commands.iter().cloned());
+    }
+
+    /// Append a translated clone without materializing an intermediate scene.
+    /// The cached commands stay at their original origin.
+    pub fn append_translated(&mut self, scene: &Scene, delta: Vector) {
+        if delta == Vector::ZERO {
+            self.append_ref(scene);
+            return;
+        }
+        let merge_bounds = self.bounds.state.is_balanced()
+            && scene.bounds.state.is_balanced()
+            && !scene.bounds.transformed;
+        if merge_bounds {
+            let mut bounds = scene.bounds.clone();
+            bounds.translate(delta);
+            self.bounds.extend(&bounds);
+        }
+        let commands = Arc::make_mut(&mut self.commands);
+        commands.reserve(scene.commands.len());
+        for mut command in scene.commands.iter().cloned() {
+            translate_command(&mut command, delta);
+            if !merge_bounds {
+                self.bounds.push(&command);
+            }
+            commands.push(command);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -1455,15 +1493,49 @@ impl RegisteredImageFormat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RegisteredImage {
     data: Arc<[u8]>,
+    edit: Option<Arc<ImageEdit>>,
     width: u32,
     height: u32,
     format: RegisteredImageFormat,
     svg: Option<Arc<[u8]>>,
     mipmaps_enabled: bool,
 }
+
+/// A tightly packed rectangle relative to a particular earlier image.
+#[derive(Debug)]
+pub struct Rgba8Update {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct ImageEdit {
+    // Share unmodified rows across snapshots. The weak link identifies the
+    // previous GPU contents without keeping a chain of old edits alive.
+    rows: Vec<Option<Arc<[u8]>>>,
+    previous: Option<std::sync::Weak<ImageEdit>>,
+    update: Rgba8Update,
+    packed: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl PartialEq for RegisteredImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.format == other.format
+            && self.mipmaps_enabled == other.mipmaps_enabled
+            && self.svg == other.svg
+            && (self.shares_pixels(other) || self.bytes() == other.bytes())
+    }
+}
+
+impl Eq for RegisteredImage {}
 
 /// Renderer-neutral metadata for an image whose pixels are owned outside the
 /// frame's CPU image registry.
@@ -1526,7 +1598,10 @@ impl RegisteredImage {
         data: impl Into<Vec<u8>>,
     ) -> Result<Self> {
         let data = data.into();
-        let expected_len = width as usize * height as usize * format.bytes_per_pixel();
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(format.bytes_per_pixel()))
+            .ok_or_else(|| Error::new("bitmap dimensions exceed addressable memory"))?;
         if data.len() != expected_len {
             return Err(Error::new(format!(
                 "image data length {} does not match expected size {} for a {}x{} {:?} image",
@@ -1540,6 +1615,7 @@ impl RegisteredImage {
 
         Ok(Self {
             data: Arc::<[u8]>::from(data),
+            edit: None,
             width,
             height,
             format,
@@ -1563,7 +1639,93 @@ impl RegisteredImage {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.data
+        let Some(edit) = &self.edit else {
+            return &self.data;
+        };
+        edit.packed.get_or_init(|| {
+            let mut bytes = self.data.to_vec();
+            for (row, source) in bytes
+                .chunks_exact_mut(self.width as usize * 4)
+                .zip(&edit.rows)
+            {
+                if let Some(source) = source {
+                    row.copy_from_slice(source);
+                }
+            }
+            bytes
+        })
+    }
+
+    /// Whether both images refer to the same immutable bitmap revision.
+    pub fn shares_pixels(&self, other: &Self) -> bool {
+        match (&self.edit, &other.edit) {
+            (None, None) => Arc::ptr_eq(&self.data, &other.data),
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Make an immutable revision of a non-mipmapped bitmap. Older frames,
+    /// exports and renderers that skipped revisions can still read all bytes.
+    pub fn with_rgba8_region(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Result<Self> {
+        if self.is_svg()
+            || self.mipmaps_enabled
+            || self.format != RegisteredImageFormat::Rgba8
+            || width == 0
+            || height == 0
+            || width > self.width
+            || height > self.height
+            || x > self.width - width
+            || y > self.height - height
+            || width as usize * height as usize * 4 != pixels.len()
+        {
+            return Err(Error::new("invalid RGBA8 bitmap update"));
+        }
+        let mut rows = self.edit.as_ref().map_or_else(
+            || vec![None; self.height as usize],
+            |edit| edit.rows.clone(),
+        );
+        let stride = self.width as usize * 4;
+        for (index, patch) in pixels.chunks_exact(width as usize * 4).enumerate() {
+            let i = y as usize + index;
+            let start = i * stride;
+            let row = rows[i].get_or_insert_with(|| Arc::from(&self.data[start..start + stride]));
+            let left = x as usize * 4;
+            Arc::make_mut(row)[left..left + patch.len()].copy_from_slice(patch);
+        }
+        Ok(Self {
+            edit: Some(Arc::new(ImageEdit {
+                rows,
+                previous: self.edit.as_ref().map(Arc::downgrade),
+                update: Rgba8Update {
+                    x,
+                    y,
+                    width,
+                    height,
+                    pixels,
+                },
+                packed: std::sync::OnceLock::new(),
+            })),
+            ..self.clone()
+        })
+    }
+
+    /// Returns a patch only when the texture holds exactly its predecessor.
+    pub fn rgba8_update_since(&self, previous: &Self) -> Option<&Rgba8Update> {
+        let edit = self.edit.as_ref()?;
+        let matches = match (&edit.previous, &previous.edit) {
+            (None, None) => Arc::ptr_eq(&self.data, &previous.data),
+            (Some(a), Some(b)) => std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)),
+            _ => false,
+        };
+        matches.then_some(&edit.update)
     }
 
     pub const fn width(&self) -> u32 {
@@ -1909,6 +2071,64 @@ mod tests {
             };
             assert_eq!(axis(brush), moved, "{command:?}");
         }
+    }
+
+    #[test]
+    fn translated_append_matches_detached_clone_in_and_out_of_a_clip() {
+        let mut row = Scene::new();
+        row.push(SceneCommand::FillPath {
+            path: Path::circle(Point::new(8.0, 16.0), 5.0),
+            brush: Color::WHITE.into(),
+        });
+        let retained = row.clone();
+        for dy in [0.0, -2.0, 11.0] {
+            for clip in [true, false] {
+                let mut combined = Scene::new();
+                if clip {
+                    combined.push(SceneCommand::PushClip {
+                        rect: Rect::new(0., 0., 20., 16.),
+                    });
+                }
+                let mut expected = combined.clone();
+                let delta = Vector::new(0., dy);
+                let mut moved = row.clone();
+                moved.translate(delta);
+                expected.append(moved);
+                combined.append_translated(&row, delta);
+                assert_eq!(combined, expected);
+                assert_bounds_summary_matches_commands(&combined);
+                assert!(row.shares_commands_with(&retained));
+            }
+        }
+    }
+
+    #[test]
+    fn bitmap_revisions_validate_regions_and_only_patch_their_own_parent() {
+        let base = RegisteredImage::from_rgba8(3, 2, vec![0; 24]).unwrap();
+        assert!(base.with_rgba8_region(0, 0, 1, 1, vec![0; 4]).is_err());
+        let base = base.without_mipmaps();
+        for (x, y, w, h, n) in [
+            (3, 0, 1, 1, 4),
+            (0, 1, 1, 2, 8),
+            (0, 0, 1, 1, 5),
+            (0, 0, 0, 1, 0),
+            (u32::MAX, 0, 1, 1, 4),
+        ] {
+            assert!(base.with_rgba8_region(x, y, w, h, vec![0; n]).is_err());
+        }
+        let a = base.with_rgba8_region(1, 0, 1, 2, vec![1; 8]).unwrap();
+        let b = base.with_rgba8_region(1, 0, 1, 2, vec![2; 8]).unwrap();
+        let c = a.with_rgba8_region(2, 0, 1, 1, vec![3; 4]).unwrap();
+        assert!(c.rgba8_update_since(&a).is_some());
+        assert!(c.rgba8_update_since(&b).is_none());
+        assert!(c.rgba8_update_since(&base).is_none());
+        assert!(c.edit.as_ref().unwrap().packed.get().is_none());
+        assert_eq!(
+            c.bytes(),
+            &[
+                0, 0, 0, 0, 1, 1, 1, 1, 3, 3, 3, 3, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0
+            ]
+        );
     }
 
     #[test]

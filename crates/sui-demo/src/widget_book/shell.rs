@@ -782,6 +782,9 @@ impl Widget for BookShell {
             ctx,
             Constraints::tight(Size::new((width - self.rail_extent()).max(0.0), height)),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.layout()
+            .prepare_emphasis(&ctx.theme().body_text_style());
         constraints.clamp(Size::new(width, height))
     }
 

@@ -1681,16 +1681,28 @@ enum PixelCanvasImageSource {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PixelCanvasImageCacheKey {
-    pixel_revision: u64,
-    source: PixelCanvasImageSource,
+#[derive(Debug, Clone, Copy)]
+struct PixelRegion {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+impl PixelRegion {
+    fn include(&mut self, x: usize, y: usize) {
+        self.left = self.left.min(x);
+        self.top = self.top.min(y);
+        self.right = self.right.max(x + 1);
+        self.bottom = self.bottom.max(y + 1);
+    }
 }
 
 #[derive(Debug, Clone)]
 struct PixelCanvasImageCache {
-    key: PixelCanvasImageCacheKey,
+    source: PixelCanvasImageSource,
     image: RegisteredImage,
+    dirty: Option<PixelRegion>,
 }
 
 #[derive(Clone, Debug)]
@@ -2093,7 +2105,6 @@ pub struct PixelCanvas {
     width: usize,
     height: usize,
     pixels: Vec<PixelColor>,
-    pixel_revision: u64,
     paint_image_cache: RefCell<Option<PixelCanvasImageCache>>,
     viewport: CanvasViewport,
     state: PixelCanvasState,
@@ -2120,7 +2131,6 @@ impl PixelCanvas {
             width,
             height,
             pixels: vec![PixelColor::TRANSPARENT; width * height],
-            pixel_revision: 0,
             paint_image_cache: RefCell::new(None),
             viewport: CanvasViewport::new().zoom(14.0),
             state: PixelCanvasState::new(),
@@ -2213,7 +2223,7 @@ impl PixelCanvas {
     pub fn with_pixels(mut self, pixels: Vec<Color>) -> Self {
         if pixels.len() == self.pixels.len() {
             self.pixels = pixels.into_iter().map(PixelColor::from_color).collect();
-            self.mark_pixels_changed();
+            self.paint_image_cache.get_mut().take();
             self.has_visible_pixels = self.pixels.iter().any(|pixel| pixel.alpha > 0);
             self.publish_canvas_availability();
         }
@@ -2229,7 +2239,7 @@ impl PixelCanvas {
             return false;
         }
         self.pixels[index] = next;
-        self.mark_pixels_changed();
+        self.mark_pixel_changed(index);
         if next.alpha > 0 {
             self.has_visible_pixels = true;
         } else if self.has_visible_pixels {
@@ -2264,10 +2274,19 @@ impl PixelCanvas {
         Point::new(self.width as f32 * 0.5, self.height as f32 * 0.5)
     }
 
-    fn mark_pixels_changed(&mut self) {
-        self.pixel_revision = self.pixel_revision.wrapping_add(1);
-        if self.pixel_revision == 0 {
-            self.paint_image_cache.borrow_mut().take();
+    fn mark_pixel_changed(&mut self, index: usize) {
+        if let Some(cache) = self.paint_image_cache.get_mut() {
+            let x = index % self.width;
+            let y = index / self.width;
+            cache
+                .dirty
+                .get_or_insert(PixelRegion {
+                    left: x,
+                    top: y,
+                    right: x + 1,
+                    bottom: y + 1,
+                })
+                .include(x, y);
         }
     }
 
@@ -2289,6 +2308,7 @@ impl PixelCanvas {
             return false;
         }
         self.pixels[index] = after;
+        self.mark_pixel_changed(index);
         edits.push(PixelEdit {
             index,
             before,
@@ -2313,6 +2333,7 @@ impl PixelCanvas {
             return false;
         }
         self.pixels[index] = after;
+        self.mark_pixel_changed(index);
         edits.push(PixelEdit {
             index,
             before,
@@ -2361,9 +2382,6 @@ impl PixelCanvas {
                     PixelCanvasTool::Fill | PixelCanvasTool::Pan => false,
                 };
             }
-        }
-        if painted {
-            self.mark_pixels_changed();
         }
         painted
     }
@@ -2441,6 +2459,7 @@ impl PixelCanvas {
                 continue;
             }
             self.pixels[index] = replacement;
+            self.mark_pixel_changed(index);
             edits.push(PixelEdit {
                 index,
                 before: target,
@@ -2461,7 +2480,6 @@ impl PixelCanvas {
                 stack.push(index + self.width);
             }
         }
-        self.mark_pixels_changed();
         true
     }
 
@@ -2489,8 +2507,8 @@ impl PixelCanvas {
         };
         for edit in edits.iter().rev() {
             self.pixels[edit.index] = edit.before;
+            self.mark_pixel_changed(edit.index);
         }
-        self.mark_pixels_changed();
         self.redo_stack.push(edits);
         self.has_visible_pixels = self.pixels.iter().any(|pixel| pixel.alpha > 0);
         self.publish_canvas_availability();
@@ -2508,8 +2526,8 @@ impl PixelCanvas {
         };
         for edit in &edits {
             self.pixels[edit.index] = edit.after;
+            self.mark_pixel_changed(edit.index);
         }
-        self.mark_pixels_changed();
         self.undo_stack.push(edits);
         self.has_visible_pixels = self.pixels.iter().any(|pixel| pixel.alpha > 0);
         self.publish_canvas_availability();
@@ -2574,7 +2592,9 @@ impl PixelCanvas {
             return false;
         }
         self.has_visible_pixels = false;
-        self.mark_pixels_changed();
+        for edit in &edits {
+            self.mark_pixel_changed(edit.index);
+        }
         self.push_history(edits);
         true
     }
@@ -2743,67 +2763,86 @@ impl PixelCanvas {
     }
 
     fn paint_image_for_source(&self, source: PixelCanvasImageSource) -> RegisteredImage {
-        let key = PixelCanvasImageCacheKey {
-            pixel_revision: self.pixel_revision,
-            source,
+        let mut cache = self.paint_image_cache.borrow_mut();
+        let previous = cache.as_ref().filter(|cached| cached.source == source);
+        let region = match previous {
+            Some(cached) => match cached.dirty {
+                None => return cached.image.clone(),
+                Some(region) => region,
+            },
+            None => PixelRegion {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
         };
-
-        if let Some(cache) = self.paint_image_cache.borrow().as_ref()
-            && cache.key == key
+        let width = region.right - region.left;
+        let height = region.bottom - region.top;
+        let data = self.image_region_data(region, source);
+        let image = if let Some(previous) = previous
+            && (width < self.width || height < self.height)
         {
-            return cache.image.clone();
-        }
+            previous
+                .image
+                .with_rgba8_region(
+                    region.left as u32,
+                    region.top as u32,
+                    width as u32,
+                    height as u32,
+                    data,
+                )
+                .expect("dirty rectangle must be inside the canvas")
+        } else {
+            RegisteredImage::from_rgba8(width as u32, height as u32, data)
+                .expect("pixel canvas image data should match its dimensions")
+                .without_mipmaps()
+        };
+        *cache = Some(PixelCanvasImageCache {
+            source,
+            image: image.clone(),
+            dirty: None,
+        });
+        image
+    }
 
-        let data = match source {
-            PixelCanvasImageSource::Raw => self.image_data(),
+    fn image_region_data(&self, region: PixelRegion, source: PixelCanvasImageSource) -> Vec<u8> {
+        let mut data =
+            Vec::with_capacity((region.right - region.left) * (region.bottom - region.top) * 4);
+        let composite = match source {
+            PixelCanvasImageSource::Raw => None,
             PixelCanvasImageSource::Composited {
                 display,
                 paper,
                 display_above_paper,
                 paper_color,
-            } => self.display_image_data(display, paper, display_above_paper, paper_color),
+            } => Some((
+                display,
+                paper.pixel(paper_color).to_color(),
+                display_above_paper,
+            )),
         };
-        let image = RegisteredImage::from_rgba8(self.width as u32, self.height as u32, data)
-            .expect("pixel canvas image data should match its dimensions")
-            .without_mipmaps();
-        *self.paint_image_cache.borrow_mut() = Some(PixelCanvasImageCache {
-            key,
-            image: image.clone(),
-        });
-        image
-    }
-
-    fn image_data(&self) -> Vec<u8> {
-        let mut data = Vec::with_capacity(self.pixels.len() * 4);
-        for pixel in &self.pixels {
-            data.extend_from_slice(&[pixel.red, pixel.green, pixel.blue, pixel.alpha]);
-        }
-        data
-    }
-
-    fn display_image_data(
-        &self,
-        display: PixelCanvasDisplaySettings,
-        paper: PixelCanvasPaperSettings,
-        display_above_paper: bool,
-        paper_color: Color,
-    ) -> Vec<u8> {
-        let paper = paper.pixel(paper_color);
-        let mut data = Vec::with_capacity(self.pixels.len() * 4);
-        for pixel in &self.pixels {
-            let mut output = PixelColor::TRANSPARENT;
-            if display_above_paper {
-                output = output.compose(paper.to_color(), 1.0, PixelCanvasBlendMode::Normal);
-                if display.visible {
-                    output = output.compose(pixel.to_color(), display.opacity, display.blend_mode);
-                }
-            } else {
-                if display.visible {
-                    output = output.compose(pixel.to_color(), display.opacity, display.blend_mode);
-                }
-                output = output.compose(paper.to_color(), 1.0, PixelCanvasBlendMode::Normal);
+        for y in region.top..region.bottom {
+            let start = y * self.width;
+            for &pixel in &self.pixels[start + region.left..start + region.right] {
+                let output = if let Some((display, paper, above)) = composite {
+                    let mut output = PixelColor::TRANSPARENT;
+                    if above {
+                        output = output.compose(paper, 1.0, PixelCanvasBlendMode::Normal);
+                    }
+                    if display.visible {
+                        output =
+                            output.compose(pixel.to_color(), display.opacity, display.blend_mode);
+                    }
+                    if !above {
+                        output = output.compose(paper, 1.0, PixelCanvasBlendMode::Normal);
+                    }
+                    output
+                } else {
+                    pixel
+                };
+                data.extend_from_slice(&[output.red, output.green, output.blue, output.alpha]);
             }
-            data.extend_from_slice(&[output.red, output.green, output.blue, output.alpha]);
         }
         data
     }
@@ -3679,11 +3718,25 @@ pub fn paint_canvas_grid(
         return;
     }
     let mut step = base_spacing.max(1.0);
-    while step * viewport.zoom < MIN_CANVAS_GRID_SCREEN_SPACING {
+    while step * viewport.effective_zoom() < MIN_CANVAS_GRID_SCREEN_SPACING {
         step *= 2.0;
     }
-    let visible = canvas_visible_world_rect(viewport, bounds, document_origin).inflate(step, step);
     let transform = viewport.transform(bounds, document_origin);
+    if style == CanvasGridStyle::Dots {
+        let axis = transform.transform_vector(Vector::new(step, 0.0));
+        let origin = transform.transform_point(Point::ZERO) - bounds.origin;
+        ctx.draw_shader_rect(
+            bounds,
+            sui_scene::WidgetShader::DotGrid {
+                origin,
+                axis,
+                radius: 1.25,
+                color: grid_color,
+            },
+        );
+        return;
+    }
+    let visible = canvas_visible_world_rect(viewport, bounds, document_origin).inflate(step, step);
     let min_x = (visible.x() / step).floor() as i32 - 1;
     let max_x = (visible.max_x() / step).ceil() as i32 + 1;
     let min_y = (visible.y() / step).floor() as i32 - 1;
@@ -3706,11 +3759,7 @@ pub fn paint_canvas_grid(
         return;
     }
 
-    let mark_size = if style == CanvasGridStyle::Dots {
-        1.25
-    } else {
-        2.5
-    };
+    let mark_size = 2.5;
     let mut marks = 0usize;
     for y in min_y..=max_y {
         for x in min_x..=max_x {
@@ -3718,33 +3767,13 @@ pub fn paint_canvas_grid(
                 return;
             }
             let position = transform.transform_point(Point::new(x as f32 * step, y as f32 * step));
-            match style {
-                CanvasGridStyle::Dots => {
-                    // Grid dots are circles, not arbitrary curves. Analytic
-                    // rounded rectangles batch together and avoid allocating,
-                    // hashing, and preparing a separate path for every mark.
-                    ctx.fill_rrect(
-                        Rect::new(
-                            position.x - mark_size,
-                            position.y - mark_size,
-                            mark_size * 2.0,
-                            mark_size * 2.0,
-                        ),
-                        [mark_size; 4],
-                        grid_color,
-                    );
-                }
-                CanvasGridStyle::Cross => {
-                    let mut cross = PathBuilder::new();
-                    cross
-                        .move_to(Point::new(position.x - mark_size, position.y))
-                        .line_to(Point::new(position.x + mark_size, position.y))
-                        .move_to(Point::new(position.x, position.y - mark_size))
-                        .line_to(Point::new(position.x, position.y + mark_size));
-                    ctx.stroke(cross.build(), grid_color, StrokeStyle::new(1.0));
-                }
-                CanvasGridStyle::None | CanvasGridStyle::Lines => unreachable!(),
-            }
+            let mut cross = PathBuilder::new();
+            cross
+                .move_to(Point::new(position.x - mark_size, position.y))
+                .line_to(Point::new(position.x + mark_size, position.y))
+                .move_to(Point::new(position.x, position.y - mark_size))
+                .line_to(Point::new(position.x, position.y + mark_size));
+            ctx.stroke(cross.build(), grid_color, StrokeStyle::new(1.0));
             marks += 1;
         }
     }
@@ -4660,33 +4689,37 @@ mod tests {
             let origin = viewport
                 .transform(bounds, Point::ZERO)
                 .transform_point(Point::ZERO);
-            let mut dots = 0;
-            let mut found_origin = false;
+            let mut grids = 0;
             output
                 .frame
                 .scene
                 .visit_commands(&mut |command| match command {
-                    SceneCommand::FillRoundedRect {
-                        rect, radii, brush, ..
+                    SceneCommand::DrawShaderRect {
+                        rect,
+                        shader:
+                            sui_scene::WidgetShader::DotGrid {
+                                origin: phase,
+                                axis,
+                                radius,
+                                color,
+                            },
                     } => {
-                        assert_eq!(rect.size, Size::new(2.5, 2.5));
-                        assert_eq!(*radii, [1.25; 4]);
-                        assert_eq!(*brush, Brush::Solid(Color::WHITE));
-                        let center = Point::new(rect.x() + 1.25, rect.y() + 1.25);
-                        found_origin |= (center.x - origin.x).abs() < 0.001
-                            && (center.y - origin.y).abs() < 0.001;
-                        dots += 1;
+                        assert_eq!(*rect, bounds);
+                        assert_eq!(*radius, 1.25);
+                        assert_eq!(*color, Color::WHITE);
+                        assert_eq!(bounds.origin + *phase, origin);
+                        assert_eq!(axis.x, (24.0 * zoom).max(12.0));
+                        assert_eq!(axis.y, 0.);
+                        grids += 1;
                     }
-                    SceneCommand::FillPath { .. } | SceneCommand::StrokePath { .. } => {
-                        panic!("grid dots must not create curve paths");
+                    SceneCommand::FillRoundedRect { .. }
+                    | SceneCommand::FillPath { .. }
+                    | SceneCommand::StrokePath { .. } => {
+                        panic!("dots must not create individual shapes")
                     }
                     _ => {}
                 });
-            assert!((1..=4096).contains(&dots));
-            assert!(
-                found_origin,
-                "panning and zooming must preserve the grid origin"
-            );
+            assert_eq!(grids, 1);
         }
     }
 
@@ -5917,6 +5950,29 @@ mod tests {
         let expected_zoom = ((state.viewport_size().width - padding * 2.0) / 1920.0)
             .min((state.viewport_size().height - padding * 2.0) / 1080.0);
         assert!((state.viewport().zoom - expected_zoom).abs() < 0.001);
+    }
+
+    #[test]
+    fn pixel_canvas_accumulates_edits_without_mutating_retained_frames() {
+        let mut canvas = PixelCanvas::new("Edits", 64, 48);
+        let before = canvas.raw_paint_image();
+        canvas.set_pixel(4, 5, Color::WHITE);
+        canvas.set_pixel(6, 8, Color::WHITE);
+        let after = canvas.raw_paint_image();
+        let patch = after.rgba8_update_since(&before).unwrap();
+        assert_eq!((patch.x, patch.y, patch.width, patch.height), (4, 5, 3, 4));
+        assert_eq!(patch.pixels.len(), 48);
+        assert!(before.bytes().iter().all(|&v| v == 0));
+        let current = canvas.raw_paint_image();
+        assert!(after.shares_pixels(&current));
+        canvas.set_pixel(4, 5, Color::TRANSPARENT);
+        let erased = canvas.raw_paint_image();
+        assert!(erased.rgba8_update_since(&before).is_none());
+        assert_eq!(erased.rgba8_update_since(&after).unwrap().pixels, [0; 4]);
+        let i = (5 * 64 + 4) * 4;
+        assert_eq!(after.bytes()[i..i + 4], [255; 4]);
+        assert_eq!(erased.bytes()[i..i + 4], [0; 4]);
+        assert_eq!(erased.bytes()[(8 * 64 + 6) * 4..(8 * 64 + 7) * 4], [255; 4]);
     }
 
     #[test]

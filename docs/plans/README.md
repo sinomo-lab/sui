@@ -7,6 +7,8 @@ documents and completed plans are removed.
 
 ## Current plans
 
+- [Smooth scrolling and animation at 120 Hz](./rendering-performance-plan.md)
+  covers Widget book stalls, the Node graphs grid and web frame costs.
 - [Widget initialization and layout benchmarks](./widget-performance-benchmark-plan.md)
   tracks the benchmark suite and remaining coverage. The initial runner measures
   construction, CPU/offscreen updates, and native startup with explicit backend

@@ -49,6 +49,123 @@ fn background_device_preparation_preserves_output_and_initializes_once() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn pipeline_preparation_deduplicates_and_respects_target_format() {
+    use crate::gpu::PipelineKind;
+    use crate::output::SdrFit;
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let shared = renderer.shared.as_mut().unwrap();
+    shared.offscreen = false;
+    shared.pipelines.clear();
+    let hdr = wgpu::TextureFormat::Rgba16Float;
+    let sdr = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let key = (hdr, PipelineKind::WidgetShader, SdrFit::None, false);
+    shared.prepare_pipelines(hdr);
+    let job = shared.preparing[&key].clone();
+    shared.prepare_pipelines(hdr);
+    assert_eq!(shared.preparing.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(&job, &shared.preparing[&key]));
+    let pipeline = shared.widget_shader_pipeline(hdr).clone();
+    assert_eq!(job.get(), Some(&pipeline));
+    shared.prepare_pipelines(hdr);
+    assert_eq!(shared.preparing.len(), 1);
+    shared.prepare_pipelines(sdr);
+    assert_eq!(shared.preparing.len(), 3);
+    assert_ne!(shared.widget_shader_pipeline(sdr), &pipeline);
+    assert_eq!(shared.widget_shader_pipeline(hdr), &pipeline);
+}
+
+#[test]
+fn procedural_grid_matches_clipped_circles_and_repeats_at_far_edge() {
+    use sui_core::Vector;
+    use sui_scene::WidgetShader;
+    let window = WindowId::new(8980);
+    let mut renderer = WgpuRenderer::new();
+    for scale in [1.0, 1.5, 2.0] {
+        let mut grid = SceneFrame::new(window, Size::new(96., 64.));
+        grid.surface_size = Size::new(96. * scale, 64. * scale);
+        grid.scale_factor = scale;
+        grid.scene.push(SceneCommand::Clear(Color::BLACK));
+        grid.scene.push(SceneCommand::PushClip {
+            rect: Rect::new(12., 4., 68., 58.),
+        });
+        let mut reference = grid.clone();
+        grid.scene.push(SceneCommand::DrawShaderRect {
+            rect: Rect::new(0., 0., 96., 64.),
+            shader: WidgetShader::DotGrid {
+                origin: Vector::new(-3.5, 4.5),
+                axis: Vector::new(16., 0.),
+                radius: 1.25,
+                color: Color::WHITE,
+            },
+        });
+        for y in 0..4 {
+            for x in 1..6 {
+                reference.scene.push(SceneCommand::FillRoundedRect {
+                    rect: Rect::new(x as f32 * 16. - 4.75, y as f32 * 16. + 3.25, 2.5, 2.5),
+                    radii: [1.25; 4],
+                    brush: Color::WHITE.into(),
+                    border: None,
+                    shadow: None,
+                });
+            }
+        }
+        grid.scene.push(SceneCommand::PopClip);
+        reference.scene.push(SceneCommand::PopClip);
+        renderer.render(&grid).unwrap();
+        let image = renderer.capture_rgba(window).unwrap();
+        renderer.render(&reference).unwrap();
+        crate::tests::support::assert_rgba_images_match(
+            &image,
+            &renderer.capture_rgba(window).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn partial_image_upload_survives_skipped_revisions_and_old_frames() {
+    use sui_core::ImageHandle;
+    use sui_scene::{ImageSource, RegisteredImage};
+    let mut renderer = WgpuRenderer::new();
+    let window = WindowId::new(8981);
+    let base = RegisteredImage::from_rgba8(32, 32, vec![0; 32 * 32 * 4])
+        .unwrap()
+        .without_mipmaps();
+    let patch = base
+        .with_rgba8_region(6, 4, 5, 7, [255, 0, 0, 255].repeat(35))
+        .unwrap();
+    let skipped = patch
+        .with_rgba8_region(8, 5, 1, 1, vec![0, 255, 0, 255])
+        .unwrap();
+    let newest = skipped
+        .with_rgba8_region(28, 29, 1, 1, vec![0, 0, 255, 255])
+        .unwrap();
+    let draw = |image: &RegisteredImage| {
+        let mut scene = frame(window, Color::BLACK, 1);
+        let handle = ImageHandle::new(41);
+        std::sync::Arc::make_mut(&mut scene.image_registry).insert(handle, image.clone());
+        scene.scene.push(SceneCommand::DrawImage {
+            rect: Rect::new(0., 0., 32., 32.),
+            source: ImageSource::new(handle),
+        });
+        scene
+    };
+    for (image, red, green, blue) in [
+        (&base, 0, 0, 0),
+        (&patch, 255, 0, 0),
+        (&newest, 0, 255, 255),
+        (&patch, 255, 0, 0),
+    ] {
+        renderer.render(&draw(image)).unwrap();
+        let capture = renderer.capture_rgba(window).unwrap();
+        assert_rgba_pixel_near(&capture, 8, 5, [red, green, 0, 255], 1);
+        assert_rgba_pixel_near(&capture, 28, 29, [0, 0, blue, 255], 1);
+        assert_rgba_pixel_near(&capture, 5, 5, [0, 0, 0, 255], 1);
+    }
+}
+
+#[test]
 fn optimization_regression_unchanged_vertices_are_not_uploaded_again() {
     let mut renderer = WgpuRenderer::new();
     let window = WindowId::new(8951);

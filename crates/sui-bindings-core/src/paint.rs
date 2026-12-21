@@ -591,6 +591,18 @@ pub(crate) fn validate_text_style(style: &TextStyle) -> PaintValidationResult<()
 
 pub(crate) fn validate_widget_shader(shader: WidgetShader) -> PaintValidationResult<()> {
     match shader {
+        WidgetShader::DotGrid {
+            origin,
+            axis,
+            radius,
+            color,
+        } => {
+            validate_shader_param("origin.x", origin.x)?;
+            validate_shader_param("origin.y", origin.y)?;
+            validate_positive_shader_param("spacing", axis.x.hypot(axis.y))?;
+            validate_positive_shader_param("radius", radius)?;
+            validate_shader_color(color)
+        }
         WidgetShader::ColorWheel | WidgetShader::ColorPickerHueBar => Ok(()),
         WidgetShader::ColorPickerSaturationValuePlane { hue, max_value, .. } => {
             validate_shader_param("hue", hue)?;

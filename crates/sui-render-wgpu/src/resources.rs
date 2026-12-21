@@ -315,8 +315,7 @@ impl WgpuRenderer {
         left.width() == right.width()
             && left.height() == right.height()
             && left.format() == right.format()
-            && left.bytes().len() == right.bytes().len()
-            && std::ptr::addr_eq(left.bytes().as_ptr(), right.bytes().as_ptr())
+            && left.shares_pixels(right)
     }
 
     pub(crate) fn write_registered_image_texture(
@@ -324,24 +323,36 @@ impl WgpuRenderer {
         texture: &wgpu::Texture,
         image: &RegisteredImage,
         mipmapped: bool,
+        previous: Option<&RegisteredImage>,
     ) {
         if !mipmapped {
+            let (x, y, width, height, pixels) =
+                match previous.and_then(|p| image.rgba8_update_since(p)) {
+                    Some(patch) => (
+                        patch.x,
+                        patch.y,
+                        patch.width,
+                        patch.height,
+                        patch.pixels.as_slice(),
+                    ),
+                    None => (0, 0, image.width(), image.height(), image.bytes()),
+                };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                image.bytes(),
+                pixels,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(image.width() * 4),
-                    rows_per_image: Some(image.height()),
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
                 },
                 wgpu::Extent3d {
-                    width: image.width(),
-                    height: image.height(),
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
             );
@@ -415,6 +426,7 @@ impl WgpuRenderer {
                 &cached.texture,
                 upload_image,
                 mipmapped,
+                Some(&cached.image),
             );
             cached.image = image.clone();
             return Ok(Self::image_bind_group_for_sampling(cached, key.sampling));
@@ -446,7 +458,13 @@ impl WgpuRenderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        Self::write_registered_image_texture(&shared.queue, &texture, upload_image, mipmapped);
+        Self::write_registered_image_texture(
+            &shared.queue,
+            &texture,
+            upload_image,
+            mipmapped,
+            None,
+        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let linear_bind_group =
             Self::create_image_bind_group(shared, &view, &shared.image_linear_sampler);

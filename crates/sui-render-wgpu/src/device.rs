@@ -205,6 +205,8 @@ impl SharedRenderer {
             device,
             queue,
             pipelines: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            preparing: HashMap::new(),
             sdr_fit: crate::output::SdrFit::default(),
             image_bind_group_layout,
             text_atlas_array_bind_group_layout,

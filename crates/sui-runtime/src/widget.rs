@@ -1706,32 +1706,28 @@ impl WidgetPod {
                 && self.current_layer_options().emits_layer())
         {
             crate::layout_work::record(|work| work.paint_cache_hits += 1);
+            parent_ctx.record_widget_paint_bounds(
+                self.id,
+                fragment
+                    .scene
+                    .paint_bounds()
+                    .map(|b| b.translate(*delta))
+                    .unwrap_or(self.layout_state.arranged_bounds),
+            );
+            parent_ctx.scene.append_translated(&fragment.scene, *delta);
             if *delta == Vector::ZERO {
-                parent_ctx.record_widget_paint_bounds(
-                    self.id,
-                    fragment
-                        .scene
-                        .paint_bounds()
-                        .unwrap_or(self.layout_state.arranged_bounds),
-                );
-                parent_ctx.scene.append_ref(&fragment.scene);
                 parent_ctx
                     .widget_paint_bounds
                     .extend_from_slice(&fragment.bounds);
-                parent_ctx.extend_ime_composition_rect(fragment.ime);
             } else {
-                // The widget only moved: its output moves with it.
-                let (scene, bounds, ime) = fragment.moved(*delta);
-                parent_ctx.record_widget_paint_bounds(
-                    self.id,
-                    scene
-                        .paint_bounds()
-                        .unwrap_or(self.layout_state.arranged_bounds),
+                parent_ctx.widget_paint_bounds.extend(
+                    fragment
+                        .bounds
+                        .iter()
+                        .map(|(id, bounds)| (*id, bounds.translate(*delta))),
                 );
-                parent_ctx.scene.append(scene);
-                parent_ctx.widget_paint_bounds.extend(bounds);
-                parent_ctx.extend_ime_composition_rect(ime);
             }
+            parent_ctx.extend_ime_composition_rect(fragment.ime.map(|b| b.translate(*delta)));
             return;
         }
         let mut child_ctx = PaintCtx::new_with_transform(
@@ -2767,6 +2763,11 @@ impl EventCtx {
         inherited::source::<T>(self.inherited.as_ref()).map(|source| source.get())
     }
 
+    /// Read a shared snapshot with the same observation rules as `inherited`.
+    pub fn inherited_shared<T: 'static>(&self) -> Option<Rc<T>> {
+        inherited::snapshot(self.inherited.as_ref(), |_| {})
+    }
+
     fn into_dispatch(mut self) -> EventDispatch {
         EventDispatch {
             handled: self.is_handled(),
@@ -3487,6 +3488,18 @@ impl MeasureCtx {
         inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
     }
 
+    /// Read a shared snapshot with the same observation rules as `inherited`.
+    pub fn inherited_shared<T: 'static>(&self) -> Option<Rc<T>> {
+        inherited::snapshot(self.inherited.as_ref(), |source| {
+            crate::reactive::track(
+                self.window_id,
+                self.widget_id,
+                source,
+                InvalidationKind::Measure,
+            )
+        })
+    }
+
     /// Read an observable whose changes affect measurement.
     pub fn observe<T, O>(&self, observable: &O) -> T
     where
@@ -3760,6 +3773,18 @@ impl ArrangeCtx {
     /// arranged again when the value changes.
     pub fn inherited<T: 'static>(&self) -> Option<T> {
         inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
+    }
+
+    /// Read a shared snapshot with the same observation rules as `inherited`.
+    pub fn inherited_shared<T: 'static>(&self) -> Option<Rc<T>> {
+        inherited::snapshot(self.inherited.as_ref(), |source| {
+            crate::reactive::track(
+                self.window_id,
+                self.widget_id,
+                source,
+                InvalidationKind::Arrange,
+            )
+        })
     }
 
     /// Read an observable whose changes affect arrangement.
@@ -4099,6 +4124,18 @@ impl PaintCtx {
     /// painted again when the value changes.
     pub fn inherited<T: 'static>(&self) -> Option<T> {
         inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
+    }
+
+    /// Read a shared snapshot with the same observation rules as `inherited`.
+    pub fn inherited_shared<T: 'static>(&self) -> Option<Rc<T>> {
+        inherited::snapshot(self.inherited.as_ref(), |source| {
+            crate::reactive::track(
+                self.window_id,
+                self.widget_id,
+                source,
+                InvalidationKind::Paint,
+            )
+        })
     }
 
     /// Read an observable whose changes affect painting.
@@ -4700,6 +4737,18 @@ impl SemanticsCtx {
     /// semantics are built again when the value changes.
     pub fn inherited<T: 'static>(&self) -> Option<T> {
         inherited::source::<T>(self.inherited.as_ref()).map(|source| self.observe(source.as_ref()))
+    }
+
+    /// Read a shared snapshot with the same observation rules as `inherited`.
+    pub fn inherited_shared<T: 'static>(&self) -> Option<Rc<T>> {
+        inherited::snapshot(self.inherited.as_ref(), |source| {
+            crate::reactive::track(
+                self.window_id,
+                self.widget_id,
+                source,
+                InvalidationKind::Semantics,
+            )
+        })
     }
 
     /// Read an observable whose changes affect semantics.
