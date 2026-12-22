@@ -228,6 +228,11 @@ impl TextDocument {
 
     pub fn from_plain_text(text: impl Into<String>, style: TextStyle) -> Self {
         let text = text.into();
+        if !text.contains('\n') {
+            return Self {
+                paragraphs: vec![TextParagraph::new(text, style)],
+            };
+        }
         let paragraphs = text
             .split('\n')
             .map(|segment| TextParagraph::new(segment, style.clone()))
@@ -1064,11 +1069,13 @@ impl TextLayout {
             .unwrap_or_else(|| self.data.lines.len().saturating_sub(1))
     }
 
-    pub(crate) fn with_document(mut self, document: TextDocument) -> Self {
-        self.primary_style = document.primary_style();
-        self.version = drawn_version(self.data.metadata.version, &document);
-        self.document = Arc::new(document);
-        self
+    pub(crate) fn from_data(data: Arc<TextLayoutData>, document: TextDocument) -> Self {
+        Self {
+            primary_style: document.primary_style(),
+            version: drawn_version(data.metadata.version, &document),
+            document: Arc::new(document),
+            data,
+        }
     }
 
     #[cfg(test)]

@@ -5486,7 +5486,9 @@ struct WidgetGraph {
 #[derive(Clone, Copy)]
 struct GraphCollectContext {
     stack_host: WidgetId,
+    stack_order_policy: StackOrderPolicy,
     stack_surface: WidgetId,
+    stack_surface_order: usize,
     overlay_owner: Option<WidgetId>,
     inert: bool,
 }
@@ -5514,11 +5516,19 @@ impl WidgetGraph {
         paint_bounds_by_widget: &FxHashMap<WidgetId, Rect>,
     ) {
         self.root = root.id();
-        for (_, mut node) in self.nodes.drain() {
-            node.children.clear();
-            self.child_buffers.push(node.children);
+        // Reuse child lists in traversal order. Draining the hash map in
+        // arbitrary order can give a wide container's buffer to a different
+        // leaf on every rebuild, forcing another large allocation each time.
+        self.child_buffers.clear();
+        for id in self.order.drain(..).rev() {
+            if let Some(node) = self.nodes.get_mut(&id)
+                && !node.children.is_empty()
+            {
+                node.children.clear();
+                self.child_buffers.push(std::mem::take(&mut node.children));
+            }
         }
-        self.order.clear();
+        self.nodes.clear();
         self.host_surface_order.clear();
         self.host_order_policy.clear();
         self.overlay_options.clear();
@@ -5533,28 +5543,14 @@ impl WidgetGraph {
             paint_bounds_by_widget,
             GraphCollectContext {
                 stack_host: root.id(),
+                stack_order_policy: StackOrderPolicy::Stable,
                 stack_surface: root.id(),
+                stack_surface_order: 0,
                 overlay_owner: None,
                 inert: false,
             },
             &mut inverse_cache,
         );
-        self.recompute_stack_surface_order();
-    }
-
-    fn recompute_stack_surface_order(&mut self) {
-        let mut position_by_surface = HashMap::<(WidgetId, WidgetId), usize>::new();
-        for (host, surfaces) in &self.host_surface_order {
-            for (index, surface) in surfaces.iter().copied().enumerate() {
-                position_by_surface.insert((*host, surface), index);
-            }
-        }
-
-        for node in self.nodes.values_mut() {
-            if let Some(order) = position_by_surface.get(&(node.stack_host, node.stack_surface)) {
-                node.stack_surface_order = *order;
-            }
-        }
     }
 
     fn update_paint_bounds_from_snapshot(
@@ -5846,20 +5842,13 @@ impl WidgetGraph {
         } else {
             context.stack_host
         };
-        let host_policy = host_options
-            .map(|options| options.order_policy)
-            .unwrap_or(StackOrderPolicy::Stable);
-        if is_stack_host {
-            self.host_order_policy.insert(resolved_host, host_policy);
-        } else {
+        let resolved_policy = if let Some(host) = host_options {
             self.host_order_policy
-                .entry(resolved_host)
-                .or_insert(StackOrderPolicy::Stable);
-        }
-        let resolved_policy = *self
-            .host_order_policy
-            .get(&resolved_host)
-            .unwrap_or(&StackOrderPolicy::Stable);
+                .insert(resolved_host, host.order_policy);
+            host.order_policy
+        } else {
+            context.stack_order_policy
+        };
 
         let surface_options = pod.current_stack_surface_options();
         let layer_options = pod.current_layer_options();
@@ -5880,28 +5869,24 @@ impl WidgetGraph {
         let transient_owner_surface = surface_options
             .filter(|options| emits_layer && options.transient && context.stack_surface != id)
             .map(|_| context.stack_surface);
-        if is_stack_surface {
+        // A pod has a unique ID. Its position is final as soon as we visit
+        // it, and its descendants inherit that position within the host.
+        // Searching the host's list per pod is quadratic for many layers.
+        let stack_surface_order = if is_stack_surface {
             let surfaces = self.host_surface_order.entry(resolved_host).or_default();
-            if !surfaces.contains(&id) {
-                surfaces.push(id);
+            let index = surfaces.len();
+            surfaces.push(id);
+            if let Some(owner) = overlay_owner {
+                self.overlay_surfaces.entry(owner).or_default().push(id);
             }
-        }
-        if is_stack_surface && let Some(owner) = overlay_owner {
-            self.overlay_surfaces.entry(owner).or_default().push(id);
-        }
-        let stack_surface_order = self
-            .host_surface_order
-            .get(&resolved_host)
-            .and_then(|surfaces| {
-                surfaces
-                    .iter()
-                    .position(|surface| *surface == resolved_surface)
-            })
-            .unwrap_or(0);
+            index
+        } else if is_stack_host {
+            0
+        } else {
+            context.stack_surface_order
+        };
 
         let children = {
-            let mut children = self.child_buffers.pop().unwrap_or_default();
-            children.clear();
             let mut visitor = CollectChildrenVisitor {
                 graph: self,
                 parent: id,
@@ -5909,11 +5894,13 @@ impl WidgetGraph {
                 paint_bounds_by_widget,
                 context: GraphCollectContext {
                     stack_host: resolved_host,
+                    stack_order_policy: resolved_policy,
                     stack_surface: resolved_surface,
+                    stack_surface_order,
                     overlay_owner,
                     inert,
                 },
-                children,
+                children: Vec::new(),
                 inverse_cache,
             };
             pod.visit_children(&mut visitor);
@@ -5949,7 +5936,7 @@ impl WidgetGraph {
                 presentation_transform,
                 inverse_presentation_transform,
                 bounds: layout_bounds,
-                paint_boundary: pod.current_paint_boundary_mode(),
+                paint_boundary: layer_options.paint_boundary,
                 stack_host: resolved_host,
                 stack_surface: resolved_surface,
                 stack_surface_order,
@@ -6028,6 +6015,9 @@ struct CollectChildrenVisitor<'a> {
 
 impl WidgetPodVisitor for CollectChildrenVisitor<'_> {
     fn visit(&mut self, child: &WidgetPod) {
+        if self.children.is_empty() {
+            self.children = self.graph.child_buffers.pop().unwrap_or_default();
+        }
         self.children.push(child.id());
         self.graph.collect(
             child,

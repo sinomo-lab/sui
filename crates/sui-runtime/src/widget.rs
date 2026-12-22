@@ -1887,6 +1887,8 @@ impl WidgetPod {
         );
         child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = output_cache.clone();
+        child_ctx.nodes = parent_ctx.spare_nodes.pop().unwrap_or_default();
+        child_ctx.spare_nodes = std::mem::take(&mut parent_ctx.spare_nodes);
         let mut nodes = {
             crate::layout_work::record(|work| work.semantics_executions += 1);
             let started = start_widget_timing();
@@ -1906,7 +1908,8 @@ impl WidgetPod {
             );
             parent_ctx.output_reusable &= child_ctx.output_reusable;
             let can_reuse = child_ctx.output_reusable;
-            let nodes = child_ctx.into_nodes();
+            parent_ctx.spare_nodes = child_ctx.spare_nodes;
+            let nodes = child_ctx.nodes;
             if can_reuse && let Some(cache) = &output_cache {
                 cache.put_semantics(self.id, key, &nodes);
             }
@@ -1917,7 +1920,14 @@ impl WidgetPod {
                 node.bounds = relative_transform.transform_rect_bbox(node.bounds);
             }
         }
-        parent_ctx.extend_nodes(nodes);
+        if parent_ctx.nodes.is_empty() && nodes.len() > parent_ctx.nodes.capacity() {
+            std::mem::swap(&mut parent_ctx.nodes, &mut nodes);
+        } else {
+            parent_ctx.nodes.append(&mut nodes);
+        }
+        if nodes.capacity() != 0 {
+            parent_ctx.spare_nodes.push(nodes);
+        }
     }
 
     /// Return whether this retained widget is a focus target.
@@ -2446,10 +2456,6 @@ impl WidgetPod {
 
     pub(crate) fn current_layer_properties(&self, frame_time: f64) -> LayerProperties {
         self.widget.layer_properties_at(frame_time)
-    }
-
-    pub(crate) fn current_paint_boundary_mode(&self) -> PaintBoundaryMode {
-        self.current_layer_options().paint_boundary
     }
 
     pub(crate) fn current_stack_host_options(&self) -> Option<StackHostOptions> {
@@ -4277,7 +4283,11 @@ impl PaintCtx {
 
     pub fn draw_text_layout(&mut self, origin: Point, layout: &TextLayout) {
         let persistent = self.text_system.adopt_layout(layout.clone());
-        self.draw_persistent_text_layout(origin, &persistent);
+        self.scene
+            .push(SceneCommand::DrawShapedText(ShapedText::new(
+                origin,
+                &persistent,
+            )));
     }
 
     pub fn draw_text_layout_with_color(
@@ -4287,7 +4297,9 @@ impl PaintCtx {
         color: Color,
     ) {
         let persistent = self.text_system.adopt_layout(layout.clone());
-        self.draw_persistent_text_layout_with_color(origin, &persistent, color);
+        self.scene.push(SceneCommand::DrawShapedText(
+            ShapedText::new(origin, &persistent).with_color(color),
+        ));
     }
 
     pub fn draw_persistent_text_layout(&mut self, origin: Point, layout: &PersistentTextLayout) {
@@ -4696,6 +4708,9 @@ pub struct SemanticsCtx {
     bounds: Rect,
     presentation_transform: Transform,
     nodes: Vec<SemanticsNode>,
+    // Empty buffers from completed children. Reuse one per depth across
+    // siblings, without exposing one widget's nodes to the next.
+    spare_nodes: Vec<Vec<SemanticsNode>>,
     inherited: Option<Rc<InheritedScope>>,
 }
 
@@ -4735,6 +4750,7 @@ impl SemanticsCtx {
             bounds,
             presentation_transform,
             nodes: Vec::new(),
+            spare_nodes: Vec::new(),
             inherited: None,
         }
     }

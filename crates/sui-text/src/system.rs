@@ -402,7 +402,7 @@ impl TextSystem {
                 0,
                 true,
             );
-            return Ok(cached.with_document(normalized_document));
+            return Ok(TextLayout::from_data(cached, normalized_document));
         }
 
         let cache_lookup_time_us = lookup_started
@@ -411,9 +411,9 @@ impl TextSystem {
             .unwrap_or(0);
 
         let layout_started = text_timing_enabled().then(Instant::now);
-        let flattened = FlattenedTextDocument::new(normalized_document.clone());
+        let flattened = FlattenedTextDocument::new(normalized_document);
         let layout_id = crate::cache::TextLayoutCacheKey::stable_layout_id(
-            &normalized_document,
+            &flattened.document,
             &span_face_keys,
             box_size,
         );
@@ -425,12 +425,7 @@ impl TextSystem {
             .as_ref()
             .map(|started| started.elapsed().as_micros() as u64)
             .unwrap_or(0);
-        self.store_layout(
-            &normalized_document,
-            &span_face_keys,
-            box_size,
-            layout.clone(),
-        )?;
+        self.store_layout(&layout.document, &span_face_keys, box_size, &layout)?;
         let total_time_us = total_started
             .as_ref()
             .map(|started| started.elapsed().as_micros() as u64)
@@ -442,7 +437,7 @@ impl TextSystem {
             miss_layout_time_us,
             false,
         );
-        Ok(layout.with_document(normalized_document))
+        Ok(layout)
     }
 
     fn pin_layout(
@@ -518,7 +513,9 @@ impl TextSystem {
                                 ))
                             })?;
                             let face_key = FaceCacheKey::from_registered_font(font);
-                            explicit_face_keys.insert(handle, face_key);
+                            if total_spans > 1 {
+                                explicit_face_keys.insert(handle, face_key);
+                            }
                             face_key
                         }
                     }
@@ -536,7 +533,7 @@ impl TextSystem {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
-    ) -> Result<Option<TextLayout>> {
+    ) -> Result<Option<Arc<crate::model::TextLayoutData>>> {
         let mut cache = self
             .layout_cache
             .lock()
@@ -549,7 +546,7 @@ impl TextSystem {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
-        layout: TextLayout,
+        layout: &TextLayout,
     ) -> Result<()> {
         let mut cache = self
             .layout_cache
@@ -643,6 +640,73 @@ mod cache_tests {
             Some(pinned.layout())
         );
         assert_eq!(pinned.layout().text(), "pinned");
+    }
+
+    #[test]
+    fn rebuilding_more_labels_than_the_cache_holds_reuses_live_shapes() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(3, 128 * 1024)),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        let render = |color| {
+            system.begin_frame(window);
+            (0..5)
+                .map(|n| {
+                    system
+                        .shape_text(
+                            format!("item {n}"),
+                            Size::new(120.0, 24.0),
+                            TextStyle {
+                                color,
+                                ..TextStyle::default()
+                            },
+                            &fonts,
+                        )
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = render(sui_core::Color::BLACK);
+        let second = render(sui_core::Color::WHITE);
+        let snapshot = system.layout_cache_snapshot();
+        assert_eq!(snapshot.entries, 3);
+        assert_eq!(snapshot.misses, 5);
+        assert_eq!(snapshot.hits, 5);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(a.shares_storage_with(b));
+            assert_ne!(a.version(), b.version());
+            assert_eq!(b.style().color, sui_core::Color::WHITE);
+        }
+        let evicted = Arc::downgrade(&first[0].data);
+        drop((first, second));
+        assert!(
+            evicted.upgrade().is_none(),
+            "the overflow index cannot pin geometry"
+        );
+        let _ = render(sui_core::Color::BLACK);
+        assert!(system.layout_cache_snapshot().misses > snapshot.misses);
+    }
+
+    #[test]
+    fn unused_pinned_keys_expire_even_if_an_old_frame_is_still_alive() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(1, usize::MAX)),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+        let pinned = system
+            .shape_text("old", Size::new(200.0, 40.0), TextStyle::default(), &fonts)
+            .unwrap();
+        shape(&system, &fonts, "next");
+        system.begin_frame(window);
+        system.begin_frame(window);
+        shape(&system, &fonts, "old");
+        assert_eq!(system.layout_cache_snapshot().misses, 3);
+        assert_eq!(pinned.text(), "old");
     }
 
     #[test]

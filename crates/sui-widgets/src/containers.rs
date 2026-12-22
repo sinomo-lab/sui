@@ -910,34 +910,24 @@ impl Stack {
         constraints.clamp(axis_size(self.axis, main_extent, cross_extent))
     }
 
-    /// Where each child goes in `bounds`, in child order.
-    fn child_rects(&self, bounds: Rect) -> Vec<Rect> {
-        let cross_available = axis_cross(self.axis, bounds.size);
+    // Use the same placement for baseline queries and arrangement without
+    // building a temporary vector of rectangles for every row.
+    fn child_placement(&self, bounds: Rect) -> impl FnMut(Size) -> Rect + use<> {
+        let (axis, alignment, spacing) = (self.axis, self.alignment, self.spacing);
+        let cross_available = axis_cross(axis, bounds.size);
         let mut main_offset = 0.0;
-        let mut rects = Vec::with_capacity(self.children.as_slice().len());
-        for (index, child) in self.children.as_slice().iter().enumerate() {
-            if index > 0 {
-                main_offset += self.spacing;
-            }
-
-            let child_size = stack_arranged_child_size(
-                self.axis,
-                self.alignment,
-                child.measured_size(),
-                cross_available,
-            );
-            let cross_offset = aligned_offset(
-                self.alignment,
-                cross_available - axis_cross(self.axis, child_size),
-            );
-            rects.push(Rect::from_origin_size(
-                Point::new(bounds.x(), bounds.y())
-                    + axis_point(self.axis, main_offset, cross_offset).to_vector(),
+        move |measured| {
+            let child_size = stack_arranged_child_size(axis, alignment, measured, cross_available);
+            let cross_offset =
+                aligned_offset(alignment, cross_available - axis_cross(axis, child_size));
+            let rect = Rect::from_origin_size(
+                bounds.origin + axis_point(axis, main_offset, cross_offset).to_vector(),
                 child_size,
-            ));
-            main_offset += axis_main(self.axis, child_size);
+            );
+            main_offset += axis_main(axis, child_size);
+            main_offset += spacing;
+            rect
         }
-        rects
     }
 }
 
@@ -956,17 +946,17 @@ impl Widget for Stack {
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
         // The baseline of the first child that has one, as a block takes
         // the baseline of its first line.
-        self.children
-            .as_slice()
-            .iter()
-            .zip(self.child_rects(size_rect(size)))
-            .find_map(|(child, rect)| Some(rect.y() + child.first_baseline(ctx, rect.size)?))
+        let mut place = self.child_placement(size_rect(size));
+        self.children.as_slice().iter().find_map(|child| {
+            let rect = place(child.measured_size());
+            Some(rect.y() + child.first_baseline(ctx, rect.size)?)
+        })
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        let rects = self.child_rects(bounds);
-        for (child, rect) in self.children.as_mut_slice().iter_mut().zip(rects) {
-            child.arrange(ctx, rect);
+        let mut place = self.child_placement(bounds);
+        for child in self.children.as_mut_slice() {
+            child.arrange(ctx, place(child.measured_size()));
         }
     }
 

@@ -2152,6 +2152,41 @@ fn button_cached_label_uses_visual_color_without_changing_layout_metrics() {
 }
 
 #[test]
+fn button_size_probes_match_commit_without_pinning_or_replacing_a_layout() {
+    use std::sync::Arc;
+    let system = Arc::new(TextSystem::new());
+    let mut ctx = MeasureCtx::with_layout(
+        sui_core::WindowId::new(1),
+        WidgetId::new(1),
+        Rect::ZERO,
+        sui_layout::LayoutContext::new(
+            sui_core::DpiInfo::default(),
+            Arc::clone(&system),
+            Arc::new(FontRegistry::new()),
+            Arc::new(sui_scene::ImageRegistry::new()),
+        ),
+    );
+    for label in ["", "Save", "Two\nlines", "文件 e\u{301}"] {
+        let mut button = Button::new(label).icon(IconGlyph::Download).min_width(12.0);
+        let before = system.text_layout_registry().len();
+        let probe = button.measure_size(&mut ctx, Constraints::UNBOUNDED);
+        assert_eq!(system.text_layout_registry().len(), before);
+        assert!(button.label_layout.is_none());
+        assert_eq!(button.measure(&mut ctx, Constraints::UNBOUNDED), probe);
+        let saved = button.label_layout.clone().unwrap();
+        button.set_label("Longer replacement");
+        let narrow = Constraints::new(Size::ZERO, Size::new(42.0, 32.0));
+        let probe = button.measure_size(&mut ctx, narrow);
+        assert_eq!(button.label_layout.as_ref(), Some(&saved));
+        assert_eq!(
+            system.text_layout_registry().get(saved.handle()),
+            Some(saved.layout())
+        );
+        assert_eq!(button.measure(&mut ctx, narrow), probe);
+    }
+}
+
+#[test]
 fn button_measurement_and_paint_share_one_layout_across_resize() {
     let (mut runtime, window_id) = build_runtime(Button::new("Apply office e\u{301}"));
     sui_runtime::set_window_scene_statistics_detail_mode(

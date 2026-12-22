@@ -350,10 +350,12 @@ pub(crate) fn layout_document(
     );
     let block_top = ((final_box_size.height - block_height).max(0.0)) * 0.5;
 
-    let mut shaped_glyphs = Vec::new();
+    // Prepared lines already give exact counts. Spare capacity here stays
+    // resident with every cached label and can evict other live layouts.
+    let mut shaped_glyphs = Vec::with_capacity(lines.iter().map(|l| l.glyphs.len()).sum());
     let mut layout_lines = Vec::with_capacity(lines.len());
-    let mut layout_runs = Vec::new();
-    let mut layout_clusters = Vec::new();
+    let mut layout_runs = Vec::with_capacity(lines.iter().map(|l| l.runs.len()).sum());
+    let mut layout_clusters = Vec::with_capacity(lines.iter().map(|l| l.clusters.len()).sum());
     let mut measured_bounds: Option<Rect> = None;
 
     for prepared_line in lines {
@@ -500,11 +502,8 @@ pub(crate) fn layout_document(
         glyphs: &shaped_glyphs,
     });
 
-    Ok(TextLayout {
-        primary_style: flattened.document.primary_style(),
-        version: crate::model::drawn_version(version, &flattened.document),
-        document: Arc::new(flattened.document),
-        data: Arc::new(TextLayoutData {
+    Ok(TextLayout::from_data(
+        Arc::new(TextLayoutData {
             metadata: TextLayoutMetadata {
                 id: layout_id,
                 version,
@@ -519,7 +518,8 @@ pub(crate) fn layout_document(
             clusters: layout_clusters,
             glyphs: shaped_glyphs,
         }),
-    })
+        flattened.document,
+    ))
 }
 
 /// The width a paragraph's lines wrap within once its indent is kept clear.

@@ -145,10 +145,14 @@ pub(crate) enum ObservationPhase {
 }
 
 impl ObservationPhase {
-    fn bit(self) -> u8 {
+    const fn bit(self) -> u8 {
         1 << self as u8
     }
 }
+
+const PROBE_PHASES: u8 = ObservationPhase::MeasureProbe.bit()
+    | ObservationPhase::IntrinsicHorizontal.bit()
+    | ObservationPhase::IntrinsicVertical.bit();
 
 // Event/command observers are explicit registrations rather than dependencies
 // of a replayable frame phase. Keep them until the widget is dropped.
@@ -163,7 +167,9 @@ struct ObservationFrame {
     window_id: WindowId,
     widget_id: WidgetId,
     phase: u8,
-    reads: Vec<WidgetSubscriptionKey>,
+    observed: bool,
+    // Only a rerun of a committed phase needs a list of reads to reconcile.
+    reads: Option<Vec<WidgetSubscriptionKey>>,
 }
 
 thread_local! {
@@ -188,7 +194,10 @@ impl<'a> ObservationScope<'a> {
                 window_id,
                 widget_id,
                 phase: phase.bit(),
-                reads: Vec::new(),
+                observed: false,
+                reads: (observed_phases.get() & phase.bit() != 0
+                    && phase.bit() & PROBE_PHASES == 0)
+                    .then(Vec::new),
             })
         });
         Self { observed_phases }
@@ -200,26 +209,20 @@ impl Drop for ObservationScope<'_> {
         let frame =
             OBSERVATIONS.with(|frames| frames.borrow_mut().pop().expect("observation scope"));
         let previous = self.observed_phases.get();
-        if !frame.reads.is_empty() {
+        if frame.observed {
             self.observed_phases.set(previous | frame.phase);
         }
         // A parent's cached natural size can depend on any of the constraints
         // its descendants probed. Keep their dependencies until measurement
         // invalidation also discards the affected ancestor caches.
-        let probe_phases = ObservationPhase::MeasureProbe.bit()
-            | ObservationPhase::IntrinsicHorizontal.bit()
-            | ObservationPhase::IntrinsicVertical.bit();
-        if frame.phase & probe_phases != 0 {
+        let Some(reads) = frame.reads else {
             return;
-        }
+        };
         if std::thread::panicking() {
             return;
         }
-        if frame.reads.is_empty() {
+        if !frame.observed {
             self.observed_phases.set(previous & !frame.phase);
-            if previous & frame.phase == 0 {
-                return; // No dependency registry work for non-observing widgets.
-            }
         }
         let removed = {
             let mut all = widget_subscriptions()
@@ -230,7 +233,7 @@ impl Drop for ObservationScope<'_> {
             };
             let mut stale = Vec::new();
             for (key, subscription) in subscriptions.iter_mut() {
-                if key.window_id == frame.window_id && !frame.reads.contains(key) {
+                if key.window_id == frame.window_id && !reads.contains(key) {
                     subscription
                         .phases
                         .fetch_and(!frame.phase, Ordering::Relaxed);
@@ -264,8 +267,11 @@ fn record_observation(key: WidgetSubscriptionKey, widget_id: WidgetId) -> u8 {
         else {
             return EXPLICIT_OBSERVATION;
         };
-        if !frame.reads.contains(&key) {
-            frame.reads.push(key);
+        frame.observed = true;
+        if let Some(reads) = &mut frame.reads
+            && !reads.contains(&key)
+        {
+            reads.push(key);
         }
         frame.phase
     })
@@ -318,9 +324,7 @@ pub(crate) fn clear_widget(widget_id: WidgetId) {
 /// Drop conservative probe dependencies when the corresponding layout caches
 /// are invalidated. Ordinary committed phases retain their own subscriptions.
 pub(crate) fn clear_probe_observations(widget_id: WidgetId, observed: &Cell<u8>) {
-    let phases = ObservationPhase::MeasureProbe.bit()
-        | ObservationPhase::IntrinsicHorizontal.bit()
-        | ObservationPhase::IntrinsicVertical.bit();
+    let phases = PROBE_PHASES;
     if observed.get() & phases == 0 {
         return;
     }

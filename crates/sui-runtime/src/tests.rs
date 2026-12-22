@@ -3151,6 +3151,124 @@ fn runtime_url_opener_is_shared_with_window_event_contexts() {
 }
 
 #[test]
+fn graph_reuses_a_wide_child_buffer_when_all_widget_ids_change() {
+    struct Row(WidgetChildren);
+    impl Widget for Row {
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.0.visit_children(visitor);
+        }
+    }
+    let mut graph = super::WidgetGraph::empty(WidgetId::new(1));
+    for _ in 0..8 {
+        let mut children = WidgetChildren::new();
+        for _ in 0..128 {
+            children.push(Row(WidgetChildren::new()));
+        }
+        let root = super::WidgetPod::new(Row(children));
+        graph.rebuild_in_place(&root, None, &Default::default());
+        let wide = graph.node(root.id()).unwrap();
+        assert_eq!(wide.children.len(), 128);
+        for child in &wide.children {
+            assert_eq!(graph.node(*child).unwrap().children.capacity(), 0);
+        }
+    }
+}
+
+#[test]
+fn rebuilt_layer_order_and_semantics_follow_each_subtree() {
+    // The root replaces all its surfaces on every measurement. A plain
+    // descendant of each must inherit its position in the host.
+    struct Group(WidgetChildren);
+    impl Widget for Group {
+        fn layer_options(&self) -> LayerOptions {
+            if self.0.is_empty() {
+                LayerOptions::default()
+            } else {
+                LayerOptions {
+                    paint_boundary: PaintBoundaryMode::Explicit,
+                    ..LayerOptions::default()
+                }
+            }
+        }
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.0.visit_children(visitor);
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            assert!(ctx.nodes().is_empty());
+            ctx.push(SemanticsNode::new(
+                ctx.widget_id(),
+                SemanticsRole::GenericContainer,
+                ctx.bounds(),
+            ));
+            self.0.semantics(ctx);
+        }
+    }
+    struct Layers(WidgetChildren);
+    impl Widget for Layers {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            self.0 = WidgetChildren::new();
+            for _ in 0..64 {
+                let mut children = WidgetChildren::new();
+                children.push(Group(WidgetChildren::new()));
+                self.0.push(Group(children));
+            }
+            for child in self.0.as_mut_slice() {
+                child.measure(ctx, constraints);
+            }
+            constraints.clamp(Size::new(100.0, 100.0))
+        }
+        fn stack_host_options(&self) -> Option<super::StackHostOptions> {
+            Some(super::StackHostOptions {
+                order_policy: super::StackOrderPolicy::FocusFronted,
+            })
+        }
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.0.visit_children(visitor);
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.0.semantics(ctx);
+        }
+    }
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().root(Layers(WidgetChildren::new())))
+        .build()
+        .unwrap();
+    let window = runtime.window_ids()[0];
+    let mut previous = Vec::new();
+    for width in [320.0, 400.0] {
+        runtime
+            .handle_event(
+                window,
+                Event::Window(WindowEvent::Resized(Size::new(width, 240.0))),
+            )
+            .unwrap();
+        let output = runtime.render(window).unwrap();
+        let graph = runtime.widget_graph(window).unwrap();
+        let surfaces = &graph.stack_hosts[0].surfaces;
+        assert_eq!(surfaces.len(), 64);
+        assert!(surfaces.iter().all(|id| !previous.contains(id)));
+        assert_eq!(output.semantics.len(), 128);
+        let (pairs, rest) = graph.nodes[1..].as_chunks::<2>();
+        assert!(rest.is_empty());
+        assert_eq!(pairs.len(), surfaces.len());
+        for (i, pair) in pairs.iter().enumerate() {
+            assert_eq!(surfaces[i], pair[0].id);
+            for node in pair {
+                assert_eq!(node.stack_surface, surfaces[i]);
+                assert_eq!(node.stack_surface_order, i);
+                assert_eq!(
+                    node.stack_order_policy,
+                    super::StackOrderPolicy::FocusFronted
+                );
+            }
+            assert_eq!(output.semantics[2 * i].id, pair[0].id);
+            assert_eq!(output.semantics[2 * i + 1].parent, Some(pair[0].id));
+        }
+        previous = surfaces.clone();
+    }
+}
+
+#[test]
 fn explicit_paint_boundary_direct_child_remains_a_stack_surface() {
     let (mut runtime, window_id, _, _) = build_cached_move_runtime();
 

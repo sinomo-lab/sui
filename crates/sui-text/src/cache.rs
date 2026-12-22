@@ -1,6 +1,7 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{BuildHasher, Hash, Hasher},
+    sync::{Arc, Weak},
 };
 
 // Buckets are confirmed by comparing whole keys, so the bucket hash only needs
@@ -12,7 +13,8 @@ use sui_core::{FontHandle, Size, WindowId};
 use crate::{
     font::FaceCacheKey,
     model::{
-        FontFamilyStack, TextDocument, TextLayout, TextLayoutId, TextParagraphStyle, TextStyle,
+        FontFamilyStack, TextDocument, TextLayout, TextLayoutData, TextLayoutId,
+        TextParagraphStyle, TextStyle,
     },
     style::{FontFeatures, FontStretch, FontStyle},
 };
@@ -91,6 +93,22 @@ pub(crate) struct TextLayoutCacheKey {
 }
 
 impl TextLayoutCacheKey {
+    fn allocation_bytes(&self) -> usize {
+        allocation_bytes(&self.paragraphs)
+            + self
+                .paragraphs
+                .iter()
+                .map(|paragraph| {
+                    allocation_bytes(&paragraph.spans)
+                        + paragraph
+                            .spans
+                            .iter()
+                            .map(|span| span.text.capacity())
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+
     pub(crate) fn stable_layout_id(
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
@@ -225,6 +243,11 @@ pub(crate) const IDLE_LAYOUT_FRAMES: u64 = 16;
 #[derive(Debug)]
 pub(crate) struct TextLayoutCache {
     entries: lru::LruCache<u64, TextLayoutCacheBucket>,
+    // During a large rebuild the previous frame still pins the shapes we
+    // are evicting. Index them weakly so a sequential scan just over budget
+    // need not shape the entire window again. Keys count against max_bytes.
+    pinned: lru::LruCache<u64, PinnedShape>,
+    pinned_bytes: usize,
     entry_count: usize,
     retained_bytes: usize,
     max_entries: usize,
@@ -249,8 +272,16 @@ struct TextLayoutCacheBucket {
 #[derive(Debug, Clone)]
 struct TextLayoutCacheEntry {
     key: TextLayoutCacheKey,
-    layout: TextLayout,
+    data: Arc<TextLayoutData>,
     retained_bytes: usize,
+}
+
+#[derive(Debug)]
+struct PinnedShape {
+    key: TextLayoutCacheKey,
+    data: Weak<TextLayoutData>,
+    bytes: usize,
+    last_used_frame: u64,
 }
 
 impl Default for TextLayoutCache {
@@ -269,19 +300,7 @@ fn layout_entry_bytes(key: &TextLayoutCacheKey, layout: &TextLayout) -> usize {
     let data = &layout.data;
     size_of::<TextLayoutCacheEntry>()
         + size_of::<crate::model::TextLayoutData>()
-        + allocation_bytes(&key.paragraphs)
-        + key
-            .paragraphs
-            .iter()
-            .map(|paragraph| {
-                allocation_bytes(&paragraph.spans)
-                    + paragraph
-                        .spans
-                        .iter()
-                        .map(|span| span.text.capacity())
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
+        + key.allocation_bytes()
         + data.text.capacity()
         + allocation_bytes(&data.faces)
         + allocation_bytes(&data.paragraphs)
@@ -294,23 +313,6 @@ fn layout_entry_bytes(key: &TextLayoutCacheKey, layout: &TextLayout) -> usize {
         + allocation_bytes(&data.runs)
         + allocation_bytes(&data.clusters)
         + allocation_bytes(&data.glyphs)
-        + allocation_bytes(&layout.document.paragraphs)
-        + layout
-            .document
-            .paragraphs
-            .iter()
-            .map(|paragraph| {
-                allocation_bytes(&paragraph.spans)
-                    + paragraph
-                        .spans
-                        .iter()
-                        .map(|span| {
-                            span.text.capacity()
-                                + span.style.features.len() * size_of::<crate::style::FontFeature>()
-                        })
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -339,6 +341,8 @@ impl TextLayoutCache {
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             entries: lru::LruCache::unbounded(),
+            pinned: lru::LruCache::unbounded(),
+            pinned_bytes: 0,
             entry_count: 0,
             retained_bytes: 0,
             max_entries,
@@ -364,6 +368,14 @@ impl TextLayoutCache {
         if self.frame_windows.contains(&window_id) {
             self.frame_windows.clear();
             self.frame += 1;
+            // These keys only bridge consecutive frames.
+            while self
+                .pinned
+                .peek_lru()
+                .is_some_and(|(_, entry)| self.frame - entry.last_used_frame > 1)
+            {
+                self.forget_pinned_lru();
+            }
             while self.retained_bytes > self.max_idle_bytes
                 && self.entries.peek_lru().is_some_and(|(_, bucket)| {
                     self.frame - bucket.last_used_frame >= IDLE_LAYOUT_FRAMES
@@ -375,16 +387,47 @@ impl TextLayoutCache {
         self.frame_windows.push(window_id);
     }
 
+    fn forget_pinned_lru(&mut self) {
+        if let Some((_, entry)) = self.pinned.pop_lru() {
+            self.pinned_bytes -= entry.bytes;
+        }
+    }
+
     fn evict_lru(&mut self) -> bool {
-        let Some((_, bucket)) = self.entries.pop_lru() else {
+        let Some((hash, bucket)) = self.entries.pop_lru() else {
             return false;
         };
         self.entry_count -= bucket.entries.len();
-        self.retained_bytes -= bucket
-            .entries
-            .iter()
-            .map(|entry| entry.retained_bytes)
-            .sum::<usize>();
+        for entry in bucket.entries {
+            self.retained_bytes -= entry.retained_bytes;
+            if self.frame_windows.is_empty() || Arc::strong_count(&entry.data) == 1 {
+                continue;
+            }
+            // A weak reference keeps the Arc allocation, but none of its arrays.
+            let bytes = size_of::<PinnedShape>()
+                + size_of::<TextLayoutData>()
+                + entry.key.allocation_bytes();
+            // Keep at least seven eighths of the normal budget available
+            // for owned geometry, even when several large frames overlap.
+            let limit = self.max_bytes / 8;
+            if bytes > limit {
+                continue;
+            }
+            let pinned = PinnedShape {
+                key: entry.key,
+                data: Arc::downgrade(&entry.data),
+                bytes,
+                last_used_frame: self.frame,
+            };
+            // One candidate per hash is sufficient. Lookups verify the whole key.
+            if let Some(old) = self.pinned.put(hash, pinned) {
+                self.pinned_bytes -= old.bytes;
+            }
+            self.pinned_bytes += bytes;
+            while self.pinned_bytes > limit || self.pinned.len() > self.max_entries {
+                self.forget_pinned_lru();
+            }
+        }
         true
     }
 
@@ -401,7 +444,7 @@ impl TextLayoutCache {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
-    ) -> Option<TextLayout> {
+    ) -> Option<Arc<TextLayoutData>> {
         let hash =
             TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
         let frame = self.frame;
@@ -416,7 +459,19 @@ impl TextLayoutCache {
                         .matches_document(document, span_face_keys, box_size)
                 })
             })
-            .map(|entry| entry.layout.clone());
+            .map(|entry| Arc::clone(&entry.data))
+            .or_else(|| {
+                let pinned = self.pinned.get_mut(&hash)?;
+                // Keep frame age in LRU order even for a hash collision.
+                pinned.last_used_frame = frame;
+                if !pinned
+                    .key
+                    .matches_document(document, span_face_keys, box_size)
+                {
+                    return None;
+                }
+                pinned.data.upgrade()
+            });
         if cached.is_some() {
             self.hits += 1;
         } else {
@@ -430,14 +485,17 @@ impl TextLayoutCache {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
-        layout: TextLayout,
+        layout: &TextLayout,
     ) {
         let hash =
             TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
         let key = TextLayoutCacheKey::new(document, span_face_keys, box_size);
-        let retained_bytes = layout_entry_bytes(&key, &layout);
+        let retained_bytes = layout_entry_bytes(&key, layout);
         if retained_bytes > self.max_bytes || self.max_entries == 0 {
             return;
+        }
+        if let Some(old) = self.pinned.pop(&hash) {
+            self.pinned_bytes -= old.bytes;
         }
         let bucket = self
             .entries
@@ -445,19 +503,25 @@ impl TextLayoutCache {
         bucket.last_used_frame = self.frame;
         if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
-            existing.layout = layout;
+            existing.data = Arc::clone(&layout.data);
             existing.retained_bytes = retained_bytes;
         } else {
             bucket.entries.push(TextLayoutCacheEntry {
                 key,
-                layout,
+                data: Arc::clone(&layout.data),
                 retained_bytes,
             });
             self.entry_count += 1;
         }
         self.retained_bytes += retained_bytes;
-        while self.entry_count > self.max_entries || self.retained_bytes > self.max_bytes {
-            if !self.evict_lru() {
+        while self.entry_count > self.max_entries
+            || self.retained_bytes + self.pinned_bytes > self.max_bytes
+        {
+            // A single entry may need nearly the entire budget. Give up
+            // the weak keys before evicting the entry we just inserted.
+            if self.entry_count == 1 && self.pinned_bytes > 0 {
+                self.forget_pinned_lru();
+            } else if !self.evict_lru() {
                 break;
             }
         }
@@ -559,21 +623,8 @@ impl TextSizeCache {
 
     pub(crate) fn insert(&mut self, slot: TextSizeCacheSlot, size: Size) {
         let TextSizeCacheSlot { hash, key } = slot;
-        let retained_bytes = size_of::<TextSizeCacheEntry>()
-            + size_of::<[usize; 4]>()
-            + allocation_bytes(&key.paragraphs)
-            + key
-                .paragraphs
-                .iter()
-                .map(|paragraph| {
-                    allocation_bytes(&paragraph.spans)
-                        + paragraph
-                            .spans
-                            .iter()
-                            .map(|span| span.text.capacity())
-                            .sum::<usize>()
-                })
-                .sum::<usize>();
+        let retained_bytes =
+            size_of::<TextSizeCacheEntry>() + size_of::<[usize; 4]>() + key.allocation_bytes();
         if retained_bytes > self.max_bytes || self.max_entries == 0 {
             return;
         }

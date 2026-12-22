@@ -677,9 +677,11 @@ impl Widget for Label {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         let text = self.current_text();
         let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::Text, ctx.bounds());
-        node.name = Some(self.semantic_name.clone().unwrap_or_else(|| text.clone()));
-        if self.semantic_name.is_some() {
+        if let Some(name) = &self.semantic_name {
+            node.name = Some(name.clone());
             node.value = Some(SemanticsValue::Text(text));
+        } else {
+            node.name = Some(text);
         }
         if self.selection_scope.is_some() {
             node.actions = vec![SemanticsAction::Focus, SemanticsAction::SetSelection];

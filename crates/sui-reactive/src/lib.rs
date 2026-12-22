@@ -343,7 +343,17 @@ impl SignalCore {
     }
 
     fn add_observer(&self, observer: &Observer) {
-        lock(&self.observers).push(Arc::downgrade(&observer.inner));
+        let mut observers = lock(&self.observers);
+        // A rebuilt subtree can subscribe every frame to a signal that
+        // never changes. Reclaim dead observers before growing its list.
+        if observers.len() == observers.capacity() {
+            observers.retain(|observer| observer.strong_count() > 0);
+            // Leave room for more than one addition after a near-full
+            // sweep, even when just one listener is repeatedly replaced.
+            let spare = observers.len() / 2;
+            observers.reserve(spare);
+        }
+        observers.push(Arc::downgrade(&observer.inner));
     }
 
     /// Prune dropped observers and report whether any remain.
@@ -914,6 +924,20 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         }));
         (notifications, subscription)
+    }
+
+    #[test]
+    fn replacing_observers_on_an_unchanged_signal_keeps_the_list_bounded() {
+        let signal = Signal::new(0);
+        let (notifications, _guard) = counter(&signal);
+        for _ in 0..1_000 {
+            drop(counter(&signal));
+        }
+        assert!(lock(&signal.inner.core.observers).len() < 16);
+        assert_eq!(notifications.load(Ordering::Relaxed), 0);
+        signal.set(1);
+        assert_eq!(notifications.load(Ordering::Relaxed), 1);
+        assert_eq!(lock(&signal.inner.core.observers).len(), 1);
     }
 
     #[test]

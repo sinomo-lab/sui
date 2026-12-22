@@ -1755,23 +1755,23 @@ impl Button {
     fn resolved_text_style(&self) -> TextStyle {
         self.text_style
             .clone()
-            .unwrap_or_else(|| self.resolved_theme().button_text_style())
+            .unwrap_or_else(|| self.theme.with(DefaultTheme::button_text_style))
     }
 
     fn resolved_padding(&self) -> Insets {
         self.padding
-            .unwrap_or(self.resolved_theme().metrics.button_padding)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.button_padding))
     }
 
     fn resolved_icon_size(&self) -> f32 {
         self.icon_size
-            .unwrap_or(self.resolved_theme().metrics.icon_size)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.icon_size))
             .max(0.0)
     }
 
     fn resolved_icon_gap(&self) -> f32 {
         self.icon_gap
-            .unwrap_or(self.resolved_theme().metrics.icon_label_gap)
+            .unwrap_or_else(|| self.theme.with(|theme| theme.metrics.icon_label_gap))
             .max(0.0)
     }
 
@@ -1787,14 +1787,32 @@ impl Button {
         })
     }
 
+    fn measured_size(
+        &self,
+        constraints: Constraints,
+        measurement: Size,
+        line_height: f32,
+        padding: Insets,
+        min_size: Size,
+    ) -> Size {
+        let (icon_size, icon_gap) = self.icon_extent().unwrap_or((0.0, 0.0));
+        let content_width = icon_size + icon_gap + measurement.width;
+        let content_height = measurement.height.max(line_height).max(icon_size);
+        let width = (content_width + padding.left + padding.right).max(min_size.width);
+        let height = (content_height + padding.top + padding.bottom).max(min_size.height);
+
+        constraints.clamp(Size::new(width, height))
+    }
+
     fn resolved_min_size(&self) -> Size {
-        let theme = self.resolved_theme();
-        Size::new(
-            self.min_width
-                .or_else(|| self.min_width_metric.map(|metric| metric(&theme).max(0.0)))
-                .unwrap_or(theme.metrics.button_min_width),
-            self.min_height.unwrap_or(theme.metrics.min_height),
-        )
+        self.theme.with(|theme| {
+            Size::new(
+                self.min_width
+                    .or_else(|| self.min_width_metric.map(|metric| metric(theme).max(0.0)))
+                    .unwrap_or(theme.metrics.button_min_width),
+                self.min_height.unwrap_or(theme.metrics.min_height),
+            )
+        })
     }
 
     /// Whether the primary action glows where the theme glows. On by default;
@@ -1826,8 +1844,18 @@ impl Button {
         clock: &impl FrameClock,
         output: Option<OutputColorRange>,
     ) -> ButtonVisuals {
-        let mut theme = self.resolved_theme();
-        theme.hdr = theme.hdr.limited_to(output);
+        self.theme
+            .with(|theme| self.button_visuals(theme, focus_progress, clock, output))
+    }
+
+    fn button_visuals(
+        &self,
+        theme: &DefaultTheme,
+        focus_progress: f32,
+        clock: &impl FrameClock,
+        output: Option<OutputColorRange>,
+    ) -> ButtonVisuals {
+        let hdr = theme.hdr.limited_to(output);
         let palette = theme.palette;
         let interaction = theme.interaction;
         let enabled = self.is_enabled();
@@ -1850,14 +1878,14 @@ impl Button {
             self.appearance == ButtonAppearance::Filled && self.tone == SemanticTone::Accent;
         if !legacy_default {
             let semantic = semantic_button_visuals(
-                &theme,
+                theme,
                 self.appearance,
                 self.tone,
                 enabled,
                 self.interaction.hover_progress(clock),
                 self.interaction.press_progress(clock),
             );
-            let label_peak_lift = resolve_luminance_role(&theme.hdr, WidgetLuminanceRole::Standard);
+            let label_peak_lift = resolve_luminance_role(&hdr, WidgetLuminanceRole::Standard);
             let label_color = if enabled {
                 apply_hdr_policy_cap(
                     self.text_style
@@ -1898,14 +1926,14 @@ impl Button {
         };
         // The solid accent fill is its own edge; focus is carried by the ring.
         let border = background;
-        let label_peak_lift = resolve_luminance_role(&theme.hdr, WidgetLuminanceRole::Standard);
+        let label_peak_lift = resolve_luminance_role(&hdr, WidgetLuminanceRole::Standard);
         let label_color = if enabled {
             apply_hdr_policy_cap(self.resolved_text_style().color, label_peak_lift)
         } else {
             apply_hdr_policy_cap(palette.text_muted, label_peak_lift)
         };
 
-        if matches!(theme.hdr.mode, HdrThemeMode::Disabled) {
+        if matches!(hdr.mode, HdrThemeMode::Disabled) {
             return ButtonVisuals {
                 background,
                 border,
@@ -1921,14 +1949,14 @@ impl Button {
         }
 
         let chrome_style = cap_resolved_hdr_style(resolve_widget_hdr_style(
-            &theme.hdr,
+            &hdr,
             WidgetColorRole::Accent,
             WidgetLuminanceRole::SemanticAccent,
             WidgetMaterialRole::Flat,
             None,
         ));
         let focus_style = cap_resolved_hdr_style(resolve_widget_hdr_style(
-            &theme.hdr,
+            &hdr,
             WidgetColorRole::Accent,
             WidgetLuminanceRole::Focused,
             WidgetMaterialRole::Flat,
@@ -2037,6 +2065,18 @@ impl Widget for Button {
         }
     }
 
+    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        // Intrinsic and grid probes need only the label extent. Pin the
+        // layout once, when the parent commits the final measurement.
+        self.theme.follow(ctx);
+        self.sync_label_reader();
+        let style = self.resolved_text_style();
+        let padding = self.resolved_padding();
+        let min_size = self.resolved_min_size();
+        let size = measure_text_size(ctx, &self.label, &style);
+        self.measured_size(constraints, size, style.line_height, padding, min_size)
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         self.sync_label_reader();
@@ -2067,16 +2107,13 @@ impl Widget for Button {
         self.label_measurement = Some(measurement);
         self.label_layout = label_layout;
 
-        let (icon_size, icon_gap) = self.icon_extent().unwrap_or((0.0, 0.0));
-        let content_width = icon_size + icon_gap + measurement.width;
-        let content_height = measurement
-            .height
-            .max(text_style.line_height)
-            .max(icon_size);
-        let width = (content_width + padding.left + padding.right).max(min_size.width);
-        let height = (content_height + padding.top + padding.bottom).max(min_size.height);
-
-        constraints.clamp(Size::new(width, height))
+        self.measured_size(
+            constraints,
+            Size::new(measurement.width, measurement.height),
+            text_style.line_height,
+            padding,
+            min_size,
+        )
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
@@ -2101,8 +2138,7 @@ impl Widget for Button {
     fn paint(&self, ctx: &mut PaintCtx) {
         self.theme.follow(ctx);
         self.observe_enabled(|source| ctx.observe(source));
-        let theme = self.resolved_theme();
-        let metrics = theme.metrics;
+        let metrics = self.theme.with(|theme| theme.metrics);
         let text_style = self.resolved_text_style();
         let padding = self.resolved_padding();
         let visuals = self.resolved_visuals_with_focus_progress(
@@ -2113,7 +2149,9 @@ impl Widget for Button {
             ctx.output_color_range(),
         );
         if self.glows() {
-            let glow = theme.glow_for_output(GlowTone::Accent, ctx.output_color_range());
+            let glow = self
+                .theme
+                .with(|theme| theme.glow_for_output(GlowTone::Accent, ctx.output_color_range()));
             paint_theme_glow(ctx, ctx.bounds(), [metrics.corner_radius; 4], &glow);
         }
         draw_control_frame(
