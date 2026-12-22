@@ -105,7 +105,11 @@ impl PaintFragment {
     }
 
     pub fn charge(scene: &Scene, bounds: &[(WidgetId, Rect)]) -> Option<usize> {
-        let mut bytes = 512 + 2 * std::mem::size_of_val(scene.commands()) + bounds.len() * 64;
+        // A small widget can reuse a large sibling's command vector. Its
+        // cached snapshot keeps that whole allocation alive.
+        let commands =
+            (2 * std::mem::size_of_val(scene.commands())).max(scene.command_storage_bytes());
+        let mut bytes = 512 + commands + bounds.len() * 64;
         for command in scene.commands() {
             let brush = match command {
                 SceneCommand::FillRect { brush, .. }
@@ -438,6 +442,26 @@ mod tests {
         shared.borrow_mut().close();
         current.put_semantics(id, key, &[]);
         assert_eq!(shared.borrow().semantics.bytes, 0);
+    }
+
+    #[test]
+    fn small_fragment_in_an_oversized_recycled_buffer_stays_out_of_the_cache() {
+        let mut large = Scene::new();
+        while large.command_storage_bytes() <= MAX_FRAGMENT_BYTES {
+            large.push(SceneCommand::Clear(sui_core::Color::WHITE));
+        }
+        let mut parent = Scene::new();
+        parent.push(SceneCommand::Clear(sui_core::Color::BLACK));
+        let mut spare = parent.append_recycling(large).unwrap();
+        spare.push(SceneCommand::Clear(sui_core::Color::WHITE));
+        assert_eq!(spare.commands().len(), 1);
+        let mut cache = OutputCache::default();
+        let key = GeometryKey {
+            bounds: Rect::ZERO,
+            transform: Transform::IDENTITY,
+        };
+        cache.put_paint(WidgetId::new(1), key, &spare, &[], None);
+        assert_eq!(cache.paints.bytes, 0);
     }
 
     #[test]

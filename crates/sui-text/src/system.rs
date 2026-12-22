@@ -138,6 +138,13 @@ impl Default for TextSystem {
     }
 }
 
+fn registered_face_key(fonts: &FontRegistry, handle: sui_core::FontHandle) -> Result<FaceCacheKey> {
+    let font = fonts
+        .get(handle)
+        .ok_or_else(|| Error::new(format!("font handle {} is not registered", handle.get())))?;
+    Ok(FaceCacheKey::from_registered_font(font))
+}
+
 impl TextSystem {
     pub fn new() -> Self {
         Self::default()
@@ -197,22 +204,36 @@ impl TextSystem {
             if let Some(size) = sizes.get(&document, &span_face_keys, width) {
                 return Ok(size);
             }
-            let slot = sizes.slot(&document, &span_face_keys, width);
-            let flattened = FlattenedTextDocument::new(document);
-            let resolved_spans = self.resolve_span_inputs(&flattened, font_context)?;
-            let size = crate::layout::measure_document_size(
-                &flattened,
-                &resolved_spans,
-                box_size,
-                font_context,
-            )?;
-            font_context.preparation.sizes.insert(slot, size);
-            Ok(size)
+            self.measure_uncached_size(font_context, document, &span_face_keys, box_size, width)
         });
         if let Some(started) = started {
             record_size_timing(started.elapsed().as_micros() as u64);
         }
         result
+    }
+
+    fn measure_uncached_size(
+        &self,
+        font_context: &mut FontContext,
+        document: TextDocument,
+        span_face_keys: &[FaceCacheKey],
+        box_size: Option<Size>,
+        width: Option<f32>,
+    ) -> Result<Size> {
+        let slot = font_context
+            .preparation
+            .sizes
+            .slot(&document, span_face_keys, width);
+        let flattened = FlattenedTextDocument::new(document);
+        let resolved_spans = self.resolve_span_inputs(&flattened, font_context)?;
+        let size = crate::layout::measure_document_size(
+            &flattened,
+            &resolved_spans,
+            box_size,
+            font_context,
+        )?;
+        font_context.preparation.sizes.insert(slot, size);
+        Ok(size)
     }
 
     /// Size-only measurement of unconstrained plain text. Use measure_text when
@@ -227,6 +248,35 @@ impl TextSystem {
             TextLayoutRequest::new(TextDocument::from_plain_text(text, style)),
             font_registry,
         )
+    }
+
+    /// Measure borrowed plain text without constructing a document on a
+    /// single-line cache hit. Line breaks use the normal paragraph split.
+    pub fn measure_text_size_ref(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        font_registry: &FontRegistry,
+    ) -> Result<Size> {
+        if text.contains('\n') {
+            return self.measure_text_size(text, style.clone(), font_registry);
+        }
+        let started = text_timing_enabled().then(Instant::now);
+        let face = match style.font {
+            Some(handle) => registered_face_key(font_registry, handle)?,
+            None => self.text_system_state()?.default_face_key(),
+        };
+        let result = self.with_font_context(font_registry, |context| {
+            if let Some(size) = context.preparation.sizes.get_plain(text, style, face) {
+                return Ok(size);
+            }
+            let document = TextDocument::from_plain_text(text, style.clone());
+            self.measure_uncached_size(context, document, &[face], None, None)
+        });
+        if let Some(started) = started {
+            record_size_timing(started.elapsed().as_micros() as u64);
+        }
+        result
     }
 
     pub fn preparation_cache_snapshot(&self) -> crate::TextPreparationCacheSnapshot {
@@ -314,7 +364,20 @@ impl TextSystem {
     }
 
     pub fn touch_persistent_layout(&self, layout: &PersistentTextLayout) {
-        self.store_persistent_layout(layout.handle(), layout.layout().clone());
+        let mut registry = self
+            .persistent_layouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Painting a measured layout normally only confirms it is still
+        // registered. Keep the previous frame's snapshot shared in that case.
+        // Geometry alone cannot distinguish layouts drawn in different colors.
+        if let Some(current) = registry.get(layout.handle())
+            && Arc::ptr_eq(&current.data, &layout.layout().data)
+            && Arc::ptr_eq(&current.document, &layout.layout().document)
+        {
+            return;
+        }
+        Arc::make_mut(&mut registry).insert(layout.handle(), layout.layout().clone());
     }
 
     pub fn text_layout_registry(&self) -> Arc<TextLayoutRegistry> {
@@ -506,13 +569,7 @@ impl TextSystem {
                         if let Some(face_key) = explicit_face_keys.get(&handle).copied() {
                             face_key
                         } else {
-                            let font = font_registry.get(handle).ok_or_else(|| {
-                                Error::new(format!(
-                                    "font handle {} is not registered",
-                                    handle.get()
-                                ))
-                            })?;
-                            let face_key = FaceCacheKey::from_registered_font(font);
+                            let face_key = registered_face_key(font_registry, handle)?;
                             if total_spans > 1 {
                                 explicit_face_keys.insert(handle, face_key);
                             }
@@ -612,6 +669,47 @@ mod preparation_tests;
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn touching_a_layout_preserves_snapshots_and_restores_replaced_or_pruned_handles() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        let pin = |handle, color| {
+            system
+                .shape_text_persistent(
+                    handle,
+                    "caption",
+                    Size::new(100.0, 30.0),
+                    TextStyle {
+                        color,
+                        ..Default::default()
+                    },
+                    &fonts,
+                )
+                .unwrap()
+        };
+        let black = pin(None, sui_core::Color::BLACK);
+        let snapshot = system.text_layout_registry();
+        system.touch_persistent_layout(&black);
+        assert!(Arc::ptr_eq(&snapshot, &system.text_layout_registry()));
+
+        let white = pin(Some(black.handle()), sui_core::Color::WHITE);
+        assert!(black.shares_storage_with(&white));
+        let replaced = system.text_layout_registry();
+        system.touch_persistent_layout(&black);
+        assert_eq!(replaced.get(white.handle()), Some(white.layout()));
+        assert_eq!(
+            system.text_layout_registry().get(black.handle()),
+            Some(black.layout())
+        );
+        system.retain_persistent_layouts(&HashSet::new());
+        system.touch_persistent_layout(&white);
+        assert_eq!(
+            system.text_layout_registry().get(white.handle()),
+            Some(white.layout())
+        );
+        assert_eq!(snapshot.get(black.handle()), Some(black.layout()));
+    }
 
     #[test]
     fn layout_cache_evicts_lru_entries_without_invalidating_pinned_layouts() {

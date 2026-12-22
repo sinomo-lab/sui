@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    collections::{HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Deref,
     ops::Range,
@@ -683,7 +683,7 @@ impl AsRef<TextLayout> for PersistentTextLayout {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextLayoutRegistry {
-    layouts: HashMap<TextLayoutHandle, TextLayout>,
+    layouts: rustc_hash::FxHashMap<TextLayoutHandle, TextLayout>,
 }
 
 impl TextLayoutRegistry {

@@ -64,7 +64,14 @@ impl TextStyleCacheKey {
 }
 
 fn hash_features(features: &FontFeatures) -> u64 {
-    hash_value(features)
+    if features.is_empty() {
+        // Keep the existing key and layout ID, but hash the common empty
+        // feature list only once across all text probes.
+        static EMPTY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *EMPTY.get_or_init(|| hash_value(features))
+    } else {
+        hash_value(features)
+    }
 }
 
 fn hash_value(value: &impl Hash) -> u64 {
@@ -600,6 +607,40 @@ impl TextSizeCache {
                         .matches_document(document, span_face_keys, box_size)
                 })
                 .map(|entry| entry.size)
+        })
+    }
+
+    /// Look up an unconstrained, single-paragraph request before allocating
+    /// the document and its span. Use the same key as the document path.
+    pub(crate) fn get_plain(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        face: FaceCacheKey,
+    ) -> Option<Size> {
+        let style = TextStyleCacheKey::new(style);
+        let paragraph = TextParagraphStyle::default();
+        // One paragraph, one span, no box (see hash_document_into).
+        let hash = FxBuildHasher.hash_one((
+            1usize,
+            &paragraph,
+            1usize,
+            text,
+            style,
+            face,
+            None::<SizeCacheKey>,
+        ));
+        self.entries.get(&hash)?.iter().find_map(|entry| {
+            let [p] = entry.key.paragraphs.as_slice() else {
+                return None;
+            };
+            let [s] = p.spans.as_slice() else { return None };
+            (entry.key.box_size.is_none()
+                && p.style == paragraph
+                && s.text == text
+                && s.style == style
+                && s.face == face)
+                .then_some(entry.size)
         })
     }
 

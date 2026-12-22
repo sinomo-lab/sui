@@ -5250,6 +5250,37 @@ fn button_preserves_sdr_palette_when_hdr_mode_disabled() {
 }
 
 #[test]
+fn tonal_button_observes_output_only_when_its_label_cap_depends_on_it() {
+    use sui_runtime::{OutputColorRange, set_window_output_color_range};
+
+    let mut theme = DefaultTheme::default();
+    theme.hdr.mode = HdrThemeMode::FullHdr;
+    theme.hdr.luminance.reference_white = 1.0;
+    for (cap, changes) in [(1.25, false), (0.5, true)] {
+        theme.hdr.policy.max_large_area_lift = cap;
+        let (mut runtime, window) = build_runtime(
+            Button::new("Caption")
+                .theme(theme)
+                .text_style(TextStyle::new(Color::WHITE)),
+        );
+        set_window_output_color_range(window, OutputColorRange::Standard);
+        let initial = runtime.render(window).unwrap();
+        assert_eq!(
+            first_shaped_text(&initial).color_override,
+            Some(Color::WHITE)
+        );
+        assert!(!runtime.needs_render(window).unwrap());
+        set_window_output_color_range(window, OutputColorRange::HighDynamicRange);
+        assert_eq!(runtime.needs_render(window).unwrap(), changes);
+        let updated = runtime.render(window).unwrap();
+        assert_eq!(
+            first_shaped_text(&updated).color_override.unwrap().red,
+            cap.min(1.0)
+        );
+    }
+}
+
+#[test]
 fn hdr_buttons_fall_back_to_what_the_output_can_show() {
     use sui_runtime::{OutputColorRange, set_window_output_color_range};
 

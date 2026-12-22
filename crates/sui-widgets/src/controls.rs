@@ -1833,7 +1833,7 @@ impl Button {
     /// Visuals at rest (no hover or press in flight).
     #[cfg(test)]
     fn resolved_visuals(&self, focused: bool) -> ButtonVisuals {
-        self.resolved_visuals_with_focus_progress(focused as u8 as f32, &0.0, None)
+        self.resolved_visuals_with_focus_progress(focused as u8 as f32, &0.0, || None)
     }
 
     /// The button's colors, with HDR styling limited to what `output` can
@@ -1842,7 +1842,7 @@ impl Button {
         &self,
         focus_progress: f32,
         clock: &impl FrameClock,
-        output: Option<OutputColorRange>,
+        output: impl FnOnce() -> Option<OutputColorRange>,
     ) -> ButtonVisuals {
         self.theme
             .with(|theme| self.button_visuals(theme, focus_progress, clock, output))
@@ -1853,24 +1853,13 @@ impl Button {
         theme: &DefaultTheme,
         focus_progress: f32,
         clock: &impl FrameClock,
-        output: Option<OutputColorRange>,
+        output: impl FnOnce() -> Option<OutputColorRange>,
     ) -> ButtonVisuals {
-        let hdr = theme.hdr.limited_to(output);
         let palette = theme.palette;
         let interaction = theme.interaction;
         let enabled = self.is_enabled();
         let focus_progress = if enabled {
             focus_progress.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let hover_progress = if enabled {
-            self.interaction.hover_progress(clock) * interaction.hover_blend
-        } else {
-            0.0
-        };
-        let press_progress = if enabled {
-            self.interaction.press_progress(clock) * interaction.pressed_blend
         } else {
             0.0
         };
@@ -1885,7 +1874,17 @@ impl Button {
                 self.interaction.hover_progress(clock),
                 self.interaction.press_progress(clock),
             );
-            let label_peak_lift = resolve_luminance_role(&hdr, WidgetLuminanceRole::Standard);
+            // Only the label cap depends on the output here. If HDR and
+            // SDR both use reference white, there is no change to observe.
+            let standard = resolve_luminance_role(&theme.hdr, WidgetLuminanceRole::Standard);
+            let label_peak_lift = if standard == theme.hdr.luminance.reference_white {
+                standard
+            } else {
+                resolve_luminance_role(
+                    &theme.hdr.limited_to(output()),
+                    WidgetLuminanceRole::Standard,
+                )
+            };
             let label_color = if enabled {
                 apply_hdr_policy_cap(
                     self.text_style
@@ -1914,6 +1913,17 @@ impl Button {
                 chrome_style: None,
             };
         }
+        let hdr = theme.hdr.limited_to(output());
+        let hover_progress = if enabled {
+            self.interaction.hover_progress(clock) * interaction.hover_blend
+        } else {
+            0.0
+        };
+        let press_progress = if enabled {
+            self.interaction.press_progress(clock) * interaction.pressed_blend
+        } else {
+            0.0
+        };
         let background = if !enabled {
             mix_color(palette.control, palette.accent, 0.08)
                 .with_alpha(interaction.disabled_opacity)
@@ -2146,7 +2156,7 @@ impl Widget for Button {
                 .get(ctx)
                 .max(self.interaction.preview.focus()),
             ctx,
-            ctx.output_color_range(),
+            || ctx.output_color_range(),
         );
         if self.glows() {
             let glow = self
@@ -9541,7 +9551,7 @@ impl Widget for DateTimeInput {
 
 fn measure_text_size(ctx: &mut MeasureCtx, text: &str, style: &TextStyle) -> Size {
     ctx.layout()
-        .measure_text_size(text.to_owned(), style.clone())
+        .measure_text_size_ref(text, style)
         .unwrap_or(Size::new(0.0, style.line_height))
 }
 

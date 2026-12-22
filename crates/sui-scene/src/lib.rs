@@ -917,12 +917,17 @@ impl Scene {
     }
 
     pub fn append(&mut self, scene: Scene) {
+        self.append_recycling(scene);
+    }
+
+    /// Append a scene and return any empty command buffer left over for
+    /// the next subtree. A shared source keeps its commands and bounds.
+    pub fn append_recycling(&mut self, mut scene: Scene) -> Option<Scene> {
         // Appending to an empty scene shares the command list instead of
         // copying it, which keeps single-child wrappers from duplicating
         // their subtree's commands.
         if self.commands.is_empty() {
-            *self = scene;
-            return;
+            return Some(std::mem::replace(self, scene));
         }
         if self.bounds.state.is_balanced() && scene.bounds.state.is_balanced() {
             self.bounds.extend(&scene.bounds);
@@ -932,9 +937,13 @@ impl Scene {
             }
         }
         let destination = Arc::make_mut(&mut self.commands);
-        match Arc::try_unwrap(scene.commands) {
-            Ok(mut owned) => destination.append(&mut owned),
-            Err(shared) => destination.extend(shared.iter().cloned()),
+        if let Some(owned) = Arc::get_mut(&mut scene.commands) {
+            destination.append(owned);
+            scene.bounds.reset();
+            Some(scene)
+        } else {
+            destination.extend(scene.commands.iter().cloned());
+            None
         }
     }
 
@@ -986,11 +995,17 @@ impl Scene {
         } else {
             self.commands = Arc::default();
         }
-        self.bounds = SceneBoundsSummary::default();
+        self.bounds.reset();
     }
 
     pub fn commands(&self) -> &[SceneCommand] {
         &self.commands
+    }
+
+    /// Bytes reserved by the shared command vector, excluding heap data
+    /// owned by individual commands. Recycled scenes can have spare capacity.
+    pub fn command_storage_bytes(&self) -> usize {
+        self.commands.capacity() * size_of::<SceneCommand>()
     }
 
     /// Whether two immutable snapshots share the same command storage.
@@ -1209,6 +1224,15 @@ struct SceneBoundsSummary {
 }
 
 impl SceneBoundsSummary {
+    fn reset(&mut self) {
+        self.state.transform = Transform::IDENTITY;
+        self.state.transform_stack.clear();
+        self.state.clip_stack.clear();
+        self.transformed = false;
+        self.content = None;
+        self.paint = None;
+    }
+
     fn from_commands(commands: &[SceneCommand]) -> Self {
         let mut summary = Self::default();
         for command in commands {
@@ -1918,6 +1942,40 @@ mod tests {
         assert_eq!(scene.bounds, recomputed);
         assert_eq!(scene.content_bounds(), recomputed.content);
         assert_eq!(scene.paint_bounds(), recomputed.paint);
+    }
+
+    #[test]
+    fn recycled_command_storage_does_not_leak_bounds_or_mutate_retained_scenes() {
+        let fill = |rect| SceneCommand::FillRect {
+            rect,
+            brush: Brush::Solid(Color::WHITE),
+        };
+        let rect = Rect::new(2.0, 4.0, 10.0, 20.0);
+        let mut parent = Scene::new();
+        parent.push(fill(rect));
+        let mut child = Scene::new();
+        child.push(SceneCommand::PushTransform {
+            transform: Transform::translation(8.0, 0.0),
+        });
+        child.push(SceneCommand::PushClip { rect });
+        child.push(fill(rect));
+        let capacity = child.commands.capacity();
+        let mut spare = parent.append_recycling(child).unwrap();
+        assert!(spare.commands().is_empty());
+        assert_eq!(spare.commands.capacity(), capacity);
+        assert_bounds_summary_matches_commands(&spare);
+        let distant = Rect::new(100.0, 200.0, 2.0, 3.0);
+        spare.push(fill(distant));
+        assert_eq!(spare.paint_bounds(), Some(distant));
+        let retained = spare.clone();
+        assert!(parent.append_recycling(spare).is_none());
+        assert_bounds_summary_matches_commands(&parent);
+        assert_eq!(retained.commands(), &[fill(distant)]);
+        assert_eq!(retained.paint_bounds(), Some(distant));
+        let mut empty = Scene::new();
+        let spare = empty.append_recycling(retained.clone()).unwrap();
+        assert!(empty.shares_commands_with(&retained));
+        assert_bounds_summary_matches_commands(&spare);
     }
 
     #[test]

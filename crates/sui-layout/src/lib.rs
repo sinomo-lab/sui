@@ -671,6 +671,12 @@ impl Constraints {
 #[derive(Debug, Clone)]
 pub struct LayoutContext {
     dpi_info: DpiInfo,
+    resources: Arc<LayoutResources>,
+}
+
+// Every measure probe and committed child context uses the same registries.
+#[derive(Debug)]
+struct LayoutResources {
     text_system: Arc<TextSystem>,
     font_registry: Arc<FontRegistry>,
     image_registry: Arc<ImageRegistry>,
@@ -685,9 +691,11 @@ impl LayoutContext {
     ) -> Self {
         Self {
             dpi_info,
-            text_system,
-            font_registry,
-            image_registry,
+            resources: Arc::new(LayoutResources {
+                text_system,
+                font_registry,
+                image_registry,
+            }),
         }
     }
 
@@ -700,21 +708,24 @@ impl LayoutContext {
         text: impl Into<String>,
         style: TextStyle,
     ) -> sui_core::Result<TextMeasurement> {
-        self.text_system
-            .measure_text(text, style, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .measure_text(text, style, self.resources.font_registry.as_ref())
     }
 
     pub fn measure_document(&self, document: TextDocument) -> sui_core::Result<TextMeasurement> {
-        self.text_system
-            .measure_document(document, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .measure_document(document, self.resources.font_registry.as_ref())
     }
 
     /// Start matching common heading weights after the first text has been
     /// measured. Repeated hints for the same font context are inexpensive.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare_emphasis(&self, style: &TextStyle) {
-        self.text_system
-            .prepare_emphasis(style, &self.font_registry);
+        self.resources
+            .text_system
+            .prepare_emphasis(style, &self.resources.font_registry);
     }
 
     /// Advance width and natural line-box height, without materializing text geometry.
@@ -723,14 +734,28 @@ impl LayoutContext {
         text: impl Into<String>,
         style: TextStyle,
     ) -> sui_core::Result<Size> {
-        self.text_system
-            .measure_text_size(text, style, self.font_registry.as_ref())
+        self.resources.text_system.measure_text_size(
+            text,
+            style,
+            self.resources.font_registry.as_ref(),
+        )
+    }
+
+    /// Measure a borrowed label, allocating its text and style only on a
+    /// cache miss or when it contains paragraph breaks.
+    pub fn measure_text_size_ref(&self, text: &str, style: &TextStyle) -> sui_core::Result<Size> {
+        self.resources.text_system.measure_text_size_ref(
+            text,
+            style,
+            self.resources.font_registry.as_ref(),
+        )
     }
 
     /// Size-only document layout using the same line breaker as layout_document.
     pub fn measure_document_size(&self, request: TextLayoutRequest) -> sui_core::Result<Size> {
-        self.text_system
-            .measure_document_size(request, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .measure_document_size(request, self.resources.font_registry.as_ref())
     }
 
     pub fn shape_text(
@@ -739,8 +764,12 @@ impl LayoutContext {
         box_size: Size,
         style: TextStyle,
     ) -> sui_core::Result<TextLayout> {
-        self.text_system
-            .shape_text(text, box_size, style, self.font_registry.as_ref())
+        self.resources.text_system.shape_text(
+            text,
+            box_size,
+            style,
+            self.resources.font_registry.as_ref(),
+        )
     }
 
     pub fn shape_text_persistent(
@@ -750,18 +779,19 @@ impl LayoutContext {
         box_size: Size,
         style: TextStyle,
     ) -> sui_core::Result<PersistentTextLayout> {
-        self.text_system.shape_text_persistent(
+        self.resources.text_system.shape_text_persistent(
             handle,
             text,
             box_size,
             style,
-            self.font_registry.as_ref(),
+            self.resources.font_registry.as_ref(),
         )
     }
 
     pub fn layout_document(&self, request: TextLayoutRequest) -> sui_core::Result<TextLayout> {
-        self.text_system
-            .layout_document(request, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .layout_document(request, self.resources.font_registry.as_ref())
     }
 
     pub fn layout_document_persistent(
@@ -769,12 +799,16 @@ impl LayoutContext {
         handle: Option<TextLayoutHandle>,
         request: TextLayoutRequest,
     ) -> sui_core::Result<PersistentTextLayout> {
-        self.text_system
-            .layout_document_persistent(handle, request, self.font_registry.as_ref())
+        self.resources.text_system.layout_document_persistent(
+            handle,
+            request,
+            self.resources.font_registry.as_ref(),
+        )
     }
 
     pub fn image_size(&self, image: ImageHandle) -> Option<Size> {
-        self.image_registry
+        self.resources
+            .image_registry
             .dimensions(image)
             .map(|(width, height)| Size::new(width as f32, height as f32))
     }

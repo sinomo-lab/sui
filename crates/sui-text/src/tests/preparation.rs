@@ -433,6 +433,50 @@ fn cache_churn_is_byte_bounded_and_does_not_invalidate_pinned_layouts() {
 }
 
 #[test]
+fn borrowed_plain_measurements_share_document_keys_and_respect_styles_and_breaks() {
+    let system = TextSystem::with_bundled_fonts();
+    let fonts = FontRegistry::new();
+    let text = "office e\u{301}";
+    let mut style = TextStyle::default();
+    style.features.enable(FontFeature::TABULAR_FIGURES);
+    let expected = system
+        .measure_text_size(text, style.clone(), &fonts)
+        .unwrap();
+    let face = system.text_system_state().unwrap().default_face_key();
+    system
+        .with_font_context(&fonts, |context| {
+            let cache = &mut context.preparation.sizes;
+            assert_eq!(cache.get_plain(text, &style, face), Some(expected));
+            assert_eq!(cache.get_plain(text, &TextStyle::default(), face), None);
+            assert_eq!(cache.get_plain("other", &style, face), None);
+            Ok(())
+        })
+        .unwrap();
+    let larger = TextStyle {
+        font_size: 32.0,
+        line_height: 42.0,
+        ..style
+    };
+    let measured = system.measure_text_size_ref(text, &larger, &fonts).unwrap();
+    assert!(measured.width > expected.width);
+    let prepared = system.preparation_cache_snapshot().paragraphs;
+    assert_eq!(
+        system
+            .measure_text_size(text, larger.clone(), &fonts)
+            .unwrap(),
+        measured
+    );
+    assert_eq!(system.preparation_cache_snapshot().paragraphs, prepared);
+    let multiline = "left\nright";
+    assert_eq!(
+        system
+            .measure_text_size_ref(multiline, &larger, &fonts)
+            .unwrap(),
+        system.measure_text_size(multiline, larger, &fonts).unwrap()
+    );
+}
+
+#[test]
 fn size_only_results_are_reused_by_document_and_width_but_not_height() {
     let system = TextSystem::with_bundled_fonts();
     let fonts = FontRegistry::new();
@@ -498,7 +542,7 @@ fn unchanged_font_registries_keep_their_context_and_cached_sizes() {
     let same = fonts.clone();
     assert_eq!(
         system
-            .measure_text_size("registered", style.clone(), &same)
+            .measure_text_size_ref("registered", &style, &same)
             .unwrap(),
         measured
     );
@@ -511,7 +555,7 @@ fn unchanged_font_registries_keep_their_context_and_cached_sizes() {
         ),
     );
     system
-        .measure_text_size("registered", style, &fonts)
+        .measure_text_size_ref("registered", &style, &fonts)
         .unwrap();
     assert_eq!(system.font_context_build_count(), 2);
     assert!(

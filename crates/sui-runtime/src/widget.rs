@@ -1656,6 +1656,8 @@ impl WidgetPod {
             Rc::clone(parent_ctx.scope_rc()),
         );
         child_ctx.inherited = self.inherited.clone();
+        child_ctx.invalidations = parent_ctx.spare_invalidations.pop().unwrap_or_default();
+        child_ctx.spare_invalidations = std::mem::take(&mut parent_ctx.spare_invalidations);
         // Event dispatch may eagerly arrange before render compares the graph.
         // Record damage only for a committed size change, never a measure probe.
         if size_changed {
@@ -1676,8 +1678,14 @@ impl WidgetPod {
             WidgetTimingPhase::Arrange,
             started,
         );
-        parent_ctx.extend_invalidations(child_ctx.take_invalidations());
         parent_ctx.extend_wake_requests(child_ctx.take_wake_requests());
+        parent_ctx.spare_invalidations = child_ctx.spare_invalidations;
+        if child_ctx.invalidations.capacity() > 0 {
+            parent_ctx
+                .invalidations
+                .append(&mut child_ctx.invalidations);
+            parent_ctx.spare_invalidations.push(child_ctx.invalidations);
+        }
     }
 
     pub fn paint(&self, parent_ctx: &mut PaintCtx) {
@@ -1700,7 +1708,11 @@ impl WidgetPod {
             transform: presentation_transform,
         };
         let cached = output_cache.as_ref().and_then(|cache| {
-            cache.paint(self.id, key, &parent_ctx.text_system.text_layout_registry())
+            cache.paint(
+                self.id,
+                key,
+                &parent_ctx.resources.text_system.text_layout_registry(),
+            )
         });
         if let Some((fragment, delta)) = &cached
             && relative_transform.is_identity()
@@ -1733,20 +1745,6 @@ impl WidgetPod {
             parent_ctx.extend_ime_composition_rect(fragment.ime.map(|b| b.translate(*delta)));
             return;
         }
-        let mut child_ctx = PaintCtx::new_with_transform(
-            parent_ctx.window_id(),
-            self.id,
-            self.layout_state.arranged_bounds,
-            parent_ctx.focused_widget_id(),
-            parent_ctx.dpi(),
-            Arc::clone(&parent_ctx.text_system),
-            Arc::clone(&parent_ctx.font_registry),
-            Arc::clone(&parent_ctx.image_registry),
-            presentation_transform,
-        )
-        .with_frame_time(parent_ctx.frame_time);
-        child_ctx.inherited = self.inherited.clone();
-        child_ctx.output_cache = output_cache.clone();
         let (mut scene, images, mut widget_paint_bounds, mut ime_composition_rect) =
             if let Some((fragment, delta)) = cached {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
@@ -1762,6 +1760,13 @@ impl WidgetPod {
                     (scene, Vec::new(), bounds, ime)
                 }
             } else {
+                let mut child_ctx = parent_ctx.child(
+                    self.id,
+                    self.layout_state.arranged_bounds,
+                    presentation_transform,
+                );
+                child_ctx.inherited = self.inherited.clone();
+                child_ctx.output_cache = output_cache.clone();
                 crate::layout_work::record(|work| work.paint_executions += 1);
                 let started = start_widget_timing();
                 let observations = ObservationScope::new(
@@ -1816,10 +1821,18 @@ impl WidgetPod {
                 self.build_layer_descriptor(&scene, parent_ctx.frame_time),
                 scene,
             );
+            parent_ctx.extend_widget_paint_bounds(widget_paint_bounds);
+        } else if let Some(scene) = parent_ctx.scene.append_recycling(scene) {
+            parent_ctx
+                .widget_paint_bounds
+                .append(&mut widget_paint_bounds);
+            parent_ctx.resources.spare.borrow_mut().push(PaintBuffers {
+                scene,
+                bounds: widget_paint_bounds,
+            });
         } else {
-            parent_ctx.append_scene(scene);
+            parent_ctx.extend_widget_paint_bounds(widget_paint_bounds);
         }
-        parent_ctx.extend_widget_paint_bounds(widget_paint_bounds);
         parent_ctx.extend_images(images);
         parent_ctx.extend_ime_composition_rect(ime_composition_rect);
     }
@@ -3704,6 +3717,9 @@ pub struct ArrangeCtx {
     presentation_transform: Transform,
     scope: Rc<ArrangeScope>,
     invalidations: Vec<InvalidationRequest>,
+    // A freshly arranged subtree emits paint requests at every level.
+    // Pass empty storage between siblings while keeping their requests local.
+    spare_invalidations: Vec<Vec<InvalidationRequest>>,
     wake_requests: Vec<WakeRequest>,
     inherited: Option<Rc<InheritedScope>>,
 }
@@ -3764,6 +3780,7 @@ impl ArrangeCtx {
             presentation_transform,
             scope,
             invalidations: Vec::new(),
+            spare_invalidations: Vec::new(),
             wake_requests: Vec::new(),
             inherited: None,
         }
@@ -3956,10 +3973,6 @@ impl ArrangeCtx {
         std::mem::take(&mut self.wake_requests)
     }
 
-    pub(crate) fn extend_invalidations(&mut self, invalidations: Vec<InvalidationRequest>) {
-        self.invalidations.extend(invalidations);
-    }
-
     pub(crate) fn extend_wake_requests(&mut self, wake_requests: Vec<WakeRequest>) {
         self.wake_requests.extend(wake_requests);
     }
@@ -3972,6 +3985,22 @@ impl ArrangeCtx {
     }
 }
 
+#[derive(Debug)]
+struct PaintResources {
+    text_system: Arc<TextSystem>,
+    font_registry: Arc<FontRegistry>,
+    image_registry: Arc<ImageRegistry>,
+    // Empty storage shared only by this paint traversal. No borrow is
+    // held across a widget callback or a nested paint.
+    spare: std::cell::RefCell<Vec<PaintBuffers>>,
+}
+
+#[derive(Debug, Default)]
+struct PaintBuffers {
+    scene: Scene,
+    bounds: Vec<(WidgetId, Rect)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaintCtx {
     pub(crate) output_cache: Option<crate::output_cache::OutputScope>,
@@ -3982,9 +4011,7 @@ pub struct PaintCtx {
     bounds: Rect,
     presentation_transform: Transform,
     dpi_info: DpiInfo,
-    text_system: Arc<TextSystem>,
-    font_registry: Arc<FontRegistry>,
-    image_registry: Arc<ImageRegistry>,
+    resources: Rc<PaintResources>,
     scene: Scene,
     images: Vec<(ImageHandle, PaintImageResource)>,
     /// Every painted widget's bounds, in paint order; a later entry for the
@@ -4071,31 +4098,45 @@ impl PaintCtx {
         font_registry: Arc<FontRegistry>,
         image_registry: Arc<ImageRegistry>,
     ) -> Self {
-        Self::new_with_transform(
+        Self::with_resources(
             window_id,
             widget_id,
             bounds,
             focused_widget_id,
             dpi_info,
-            text_system,
-            font_registry,
-            image_registry,
+            Rc::new(PaintResources {
+                text_system,
+                font_registry,
+                image_registry,
+                spare: Default::default(),
+            }),
             Transform::IDENTITY,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_with_transform(
+    fn child(&self, id: WidgetId, bounds: Rect, transform: Transform) -> Self {
+        Self::with_resources(
+            self.window_id,
+            id,
+            bounds,
+            self.focused_widget_id,
+            self.dpi_info,
+            Rc::clone(&self.resources),
+            transform,
+        )
+        .with_frame_time(self.frame_time)
+    }
+
+    fn with_resources(
         window_id: WindowId,
         widget_id: WidgetId,
         bounds: Rect,
         focused_widget_id: Option<WidgetId>,
         dpi_info: DpiInfo,
-        text_system: Arc<TextSystem>,
-        font_registry: Arc<FontRegistry>,
-        image_registry: Arc<ImageRegistry>,
+        resources: Rc<PaintResources>,
         presentation_transform: Transform,
     ) -> Self {
+        let buffers = resources.spare.borrow_mut().pop().unwrap_or_default();
         Self {
             output_cache: None,
             output_reusable: true,
@@ -4105,12 +4146,10 @@ impl PaintCtx {
             bounds,
             presentation_transform,
             dpi_info,
-            text_system,
-            font_registry,
-            image_registry,
-            scene: Scene::new(),
+            resources,
+            scene: buffers.scene,
             images: Vec::new(),
-            widget_paint_bounds: Vec::new(),
+            widget_paint_bounds: buffers.bounds,
             ime_composition_rect: None,
             frame_time: 0.0,
             inherited: None,
@@ -4196,8 +4235,9 @@ impl PaintCtx {
         text: impl Into<String>,
         style: TextStyle,
     ) -> sui_core::Result<TextMeasurement> {
-        self.text_system
-            .measure_text(text, style, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .measure_text(text, style, self.resources.font_registry.as_ref())
     }
 
     pub fn shape_text(
@@ -4206,13 +4246,18 @@ impl PaintCtx {
         box_size: Size,
         style: TextStyle,
     ) -> sui_core::Result<TextLayout> {
-        self.text_system
-            .shape_text(text, box_size, style, self.font_registry.as_ref())
+        self.resources.text_system.shape_text(
+            text,
+            box_size,
+            style,
+            self.resources.font_registry.as_ref(),
+        )
     }
 
     pub fn layout_text_document(&self, request: TextLayoutRequest) -> sui_core::Result<TextLayout> {
-        self.text_system
-            .layout_document(request, self.font_registry.as_ref())
+        self.resources
+            .text_system
+            .layout_document(request, self.resources.font_registry.as_ref())
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -4269,10 +4314,10 @@ impl PaintCtx {
         };
         let fallback_run = TextRun { rect, text, style };
 
-        match self.text_system.shape_text_run_persistent(
+        match self.resources.text_system.shape_text_run_persistent(
             Some(stable_text_run_handle(&layout_run)),
             &layout_run,
-            self.font_registry.as_ref(),
+            self.resources.font_registry.as_ref(),
         ) {
             Ok(layout) => self.scene.push(SceneCommand::DrawShapedText(
                 ShapedText::new(rect.origin, &layout).with_color(paint_color),
@@ -4282,7 +4327,7 @@ impl PaintCtx {
     }
 
     pub fn draw_text_layout(&mut self, origin: Point, layout: &TextLayout) {
-        let persistent = self.text_system.adopt_layout(layout.clone());
+        let persistent = self.resources.text_system.adopt_layout(layout.clone());
         self.scene
             .push(SceneCommand::DrawShapedText(ShapedText::new(
                 origin,
@@ -4296,14 +4341,14 @@ impl PaintCtx {
         layout: &TextLayout,
         color: Color,
     ) {
-        let persistent = self.text_system.adopt_layout(layout.clone());
+        let persistent = self.resources.text_system.adopt_layout(layout.clone());
         self.scene.push(SceneCommand::DrawShapedText(
             ShapedText::new(origin, &persistent).with_color(color),
         ));
     }
 
     pub fn draw_persistent_text_layout(&mut self, origin: Point, layout: &PersistentTextLayout) {
-        self.text_system.touch_persistent_layout(layout);
+        self.resources.text_system.touch_persistent_layout(layout);
         self.scene
             .push(SceneCommand::DrawShapedText(ShapedText::new(
                 origin, layout,
@@ -4316,7 +4361,7 @@ impl PaintCtx {
         layout: &PersistentTextLayout,
         color: Color,
     ) {
-        self.text_system.touch_persistent_layout(layout);
+        self.resources.text_system.touch_persistent_layout(layout);
         self.scene.push(SceneCommand::DrawShapedText(
             ShapedText::new(origin, layout).with_color(color),
         ));
@@ -4328,7 +4373,7 @@ impl PaintCtx {
         layout: &PersistentTextLayout,
         line_range: std::ops::Range<usize>,
     ) {
-        self.text_system.touch_persistent_layout(layout);
+        self.resources.text_system.touch_persistent_layout(layout);
         self.scene
             .push(SceneCommand::DrawShapedTextWindow(ShapedTextWindow::new(
                 origin, layout, line_range,
@@ -4342,7 +4387,7 @@ impl PaintCtx {
         line_range: std::ops::Range<usize>,
         color: Color,
     ) {
-        self.text_system.touch_persistent_layout(layout);
+        self.resources.text_system.touch_persistent_layout(layout);
         self.scene.push(SceneCommand::DrawShapedTextWindow(
             ShapedTextWindow::new(origin, layout, line_range).with_color(color),
         ));
@@ -4370,7 +4415,7 @@ impl PaintCtx {
     }
 
     pub fn image_registered(&self, image: ImageHandle) -> bool {
-        self.image_registry.contains(image)
+        self.resources.image_registry.contains(image)
             || self.images.iter().any(|(handle, _)| *handle == image)
     }
 
@@ -4503,18 +4548,7 @@ impl PaintCtx {
         paint: impl FnOnce(&mut PaintCtx) -> R,
     ) -> R {
         let presentation_transform = transform.then(self.presentation_transform);
-        let mut child_ctx = PaintCtx::new_with_transform(
-            self.window_id,
-            self.widget_id,
-            self.bounds,
-            self.focused_widget_id,
-            self.dpi_info,
-            Arc::clone(&self.text_system),
-            Arc::clone(&self.font_registry),
-            Arc::clone(&self.image_registry),
-            presentation_transform,
-        )
-        .with_frame_time(self.frame_time);
+        let mut child_ctx = self.child(self.widget_id, self.bounds, presentation_transform);
         child_ctx.inherited = self.inherited.clone();
         let output = paint(&mut child_ctx);
         let (scene, images, mut widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();
@@ -4582,18 +4616,7 @@ impl PaintCtx {
         bounds: Rect,
         paint: impl FnOnce(&mut PaintCtx) -> R,
     ) -> R {
-        let mut child_ctx = PaintCtx::new_with_transform(
-            self.window_id,
-            owner,
-            bounds,
-            self.focused_widget_id,
-            self.dpi_info,
-            Arc::clone(&self.text_system),
-            Arc::clone(&self.font_registry),
-            Arc::clone(&self.image_registry),
-            self.presentation_transform,
-        )
-        .with_frame_time(self.frame_time);
+        let mut child_ctx = self.child(owner, bounds, self.presentation_transform);
         child_ctx.inherited = self.inherited.clone();
         child_ctx.output_cache = self.output_cache.clone();
         let output = paint(&mut child_ctx);
@@ -4634,10 +4657,6 @@ impl PaintCtx {
             .push(SceneCommand::Layer(SceneLayer::from_descriptor(
                 descriptor, scene,
             )));
-    }
-
-    pub(crate) fn append_scene(&mut self, scene: Scene) {
-        self.scene.append(scene);
     }
 
     pub(crate) fn record_widget_paint_bounds(&mut self, widget_id: WidgetId, paint_bounds: Rect) {
