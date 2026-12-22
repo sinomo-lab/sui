@@ -711,14 +711,12 @@ impl TextSurface {
 
         let composition_active = self.editor.composition().is_some();
         let line_style = self.display_text_style();
-        // Wrapped lines take as many rows as they need.
+        // Box height controls vertical centering, not line breaking. Use the
+        // same height in both modes so a tall fallback face can't shift the
+        // baseline of a line that still fits on one row.
         let line_box_size = Size::new(
             self.layout_box_width(available_width),
-            if self.wrap == TextWrap::NoWrap {
-                line_style.line_height.max(1.0)
-            } else {
-                f32::INFINITY
-            },
+            line_style.line_height.max(1.0),
         );
         let viewport_height = if constraints.max.height.is_finite() {
             (constraints.max.height - padding.top - padding.bottom).max(0.0)
@@ -1101,9 +1099,12 @@ impl TextSurface {
         let mut top = 0.0;
         for layout in &self.line_layouts {
             tops.push(top);
-            top += layout.as_ref().map_or(slot_height, |layout| {
-                layout.measurement().height.max(slot_height)
-            });
+            // Only additional rows should grow the slot. The measured font
+            // ascent and descent can extend beyond the row they occupy.
+            top += layout
+                .as_ref()
+                .and_then(|layout| layout.lines().last())
+                .map_or(slot_height, |row| row.rect.max_y().max(slot_height));
         }
         tops.push(top);
         self.line_tops = tops;
@@ -1941,19 +1942,6 @@ impl TextSurface {
         self.line_slot_height_for_style(&self.resolved_text_style())
     }
 
-    fn line_layout_height(&self, layout: &PersistentTextLayout, base_line_height: f32) -> f32 {
-        layout.measurement().height.max(base_line_height)
-    }
-
-    fn line_layout_y_offset(
-        &self,
-        layout: &PersistentTextLayout,
-        base_line_height: f32,
-        slot_height: f32,
-    ) -> f32 {
-        ((slot_height - self.line_layout_height(layout, base_line_height)).max(0.0)) * 0.5
-    }
-
     fn line_origin_y(
         &self,
         line_index: usize,
@@ -1961,15 +1949,8 @@ impl TextSurface {
         base_line_height: f32,
         slot_height: f32,
     ) -> f32 {
-        if self.line_tops.len() > 1 {
-            // A wrapped line is as tall as its rows, and at least a slot.
-            let top = self.line_top_for(line_index, slot_height);
-            let extent = self.line_top_for(line_index + 1, slot_height) - top;
-            return top
-                + (extent - self.line_layout_height(layout, base_line_height)).max(0.0) * 0.5;
-        }
-        line_index as f32 * slot_height
-            + self.line_layout_y_offset(layout, base_line_height, slot_height)
+        let height = layout.measurement().height.max(base_line_height);
+        self.line_top_for(line_index, slot_height) + (slot_height - height).max(0.0) * 0.5
     }
 
     fn line_index_for_offset(&self, offset: usize) -> usize {
@@ -2728,6 +2709,65 @@ mod tests {
     }
 
     #[test]
+    fn toggling_wrap_keeps_tall_glyphs_on_the_same_row() {
+        // Give the middle line a face whose ascent and descent exceed the
+        // requested row height, independent of installed fallback fonts.
+        let font = sui_core::FontHandle::new(1);
+        let mut fonts = sui_text::FontRegistry::new();
+        fonts.insert(
+            font,
+            sui_text::RegisteredFont::from_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT),
+        );
+        let mut ctx = MeasureCtx::with_layout(
+            WindowId::new(1),
+            sui_core::WidgetId::new(1),
+            Rect::ZERO,
+            sui_layout::LayoutContext::new(
+                Default::default(),
+                Default::default(),
+                fonts.into(),
+                Default::default(),
+            ),
+        );
+        let style = TextStyle {
+            font: Some(font),
+            font_size: 13.0,
+            line_height: 18.0,
+            ..TextStyle::default()
+        };
+        let mut surface = TextSurface::new("Editor")
+            .value("first\nmixed\nlast")
+            .text_style(style.clone())
+            .style_spans(vec![TextSurfaceStyleSpan::new(
+                6..11,
+                TextStyle {
+                    font_size: 16.0,
+                    ..style
+                },
+            )]);
+        let mut measure = |wrap| {
+            surface.set_wrap(wrap);
+            surface.measure(&mut ctx, Constraints::tight(Size::new(320.0, 120.0)));
+            let middle = surface.line_layouts[1].as_ref().unwrap();
+            assert_eq!(middle.lines().len(), 1);
+            assert!(middle.measurement().height > 18.0);
+            let baseline =
+                surface.line_origin_y(1, middle, 18.0, 18.0) + middle.lines()[0].baseline;
+            let carets = [6, 12].map(|offset| {
+                surface
+                    .caret_rect_for_cursor(TextCursor::new(offset))
+                    .unwrap()
+            });
+            (baseline, carets, surface.multi_line_content_size().height)
+        };
+        let unwrapped = measure(TextWrap::NoWrap);
+        assert_eq!(unwrapped.2, 54.0);
+        assert_eq!(measure(TextWrap::Word), unwrapped);
+        assert_eq!(measure(TextWrap::Character), unwrapped);
+        assert_eq!(measure(TextWrap::NoWrap), unwrapped);
+    }
+
+    #[test]
     fn text_surface_wraps_each_line_in_its_own_layout() {
         let value = "alpha beta gamma delta epsilon zeta eta theta iota\nsecond wrapped line";
         let (mut runtime, window_id) = build_runtime(
@@ -2756,12 +2796,10 @@ mod tests {
             layouts[0].lines().len() > 1,
             "the first line wraps onto more than one row"
         );
-        // The second line starts below every row of the first.
-        assert!(
-            shaped[1].origin.y >= shaped[0].origin.y + layouts[0].measurement().height - 0.5,
-            "{:?} {:?}",
-            shaped[0].origin,
-            shaped[1].origin
+        // The second line starts immediately below the last wrapped row.
+        assert_approx_eq(
+            shaped[1].origin.y,
+            shaped[0].origin.y + layouts[0].lines().last().unwrap().rect.max_y(),
         );
     }
 
