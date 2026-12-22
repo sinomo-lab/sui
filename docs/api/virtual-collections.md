@@ -21,6 +21,11 @@ allocating a widget subtree for every row.
 
 ## Estimated Item Heights
 
+In Rust, `VirtualScrollView::overscan_fraction` sets how much extra content
+stays active above and below the viewport. The default is 0.75 viewport
+heights on each side. Widget book uses `.overscan_fraction(0.25)` because
+one off-screen story can contain hundreds of widgets.
+
 A `VirtualScrollView` whose children are costly to measure can measure only
 the ones near its viewport:
 

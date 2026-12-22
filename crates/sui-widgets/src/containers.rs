@@ -4669,6 +4669,7 @@ impl ScrollView {
 }
 
 pub struct VirtualScrollView {
+    overscan_fraction: f32,
     theme: WidgetTheme,
     scroll_bar_colors: ScrollBarColorSource,
     name: Option<String>,
@@ -4745,8 +4746,18 @@ enum HeldPlace {
 }
 
 impl VirtualScrollView {
+    /// The fraction of the viewport height to keep active above and below
+    /// the viewport. Defaults to 0.75. Negative or non-finite values are ignored.
+    pub fn overscan_fraction(mut self, fraction: f32) -> Self {
+        if fraction.is_finite() && fraction >= 0.0 {
+            self.overscan_fraction = fraction;
+        }
+        self
+    }
+
     pub fn new() -> Self {
         Self {
+            overscan_fraction: 0.75,
             theme: WidgetTheme::default(),
             scroll_bar_colors: ScrollBarColorSource::Theme,
             name: None,
@@ -5069,8 +5080,16 @@ impl VirtualScrollView {
         offset_y.clamp(0.0, max_scroll)
     }
 
+    fn overscan(&self, height: f32) -> f32 {
+        if height.is_finite() {
+            height * self.overscan_fraction
+        } else {
+            0.0
+        }
+    }
+
     fn visible_range_for_offset(&self, viewport_height: f32, offset_y: f32) -> Range<usize> {
-        let overdraw = viewport_height * 0.75;
+        let overdraw = self.overscan(viewport_height);
         let visible_top = (offset_y - overdraw).max(0.0);
         let visible_bottom = offset_y + viewport_height + overdraw;
         let child_count = self.children.len();
@@ -5152,18 +5171,17 @@ impl VirtualScrollView {
         while end < count && measured(end) {
             end += 1;
         }
-        // The range starts at the first child that reaches three quarters of
-        // a viewport above the offset, and ends before the first child that
-        // starts that far below the viewport.
+        // Match the buffer on both sides used by visible_range_for_offset.
+        let buffer = self.overscan(range_height);
         let low = if first == 0 {
             f32::NEG_INFINITY
         } else {
-            self.item_offsets[first - 1] + self.item_heights[first - 1] + range_height * 0.75
+            self.item_offsets[first - 1] + self.item_heights[first - 1] + buffer
         };
         let high = if end >= count {
             f32::INFINITY
         } else {
-            self.item_offsets[end] - range_height * 1.75
+            self.item_offsets[end] - (range_height + buffer)
         };
         (low, high)
     }
@@ -9645,6 +9663,36 @@ mod tests {
         runtime
             .handle_event(window_id, Event::Pointer(scroll))
             .unwrap();
+    }
+
+    #[test]
+    fn virtual_scroll_view_uses_the_same_overscan_for_rows_and_measurement() {
+        let rows = EstimatedRows::new(20, 20.0);
+        let root = SizedBox::new()
+            .size(Size::new(80.0, 40.0))
+            .child(rows.view().overscan_fraction(0.25));
+        let (mut runtime, id) = build_runtime(root);
+        let first = runtime.render(id).unwrap();
+        assert!(row_bounds(&first, 2).is_some());
+        assert!(row_bounds(&first, 3).is_none());
+        assert_eq!(
+            rows.state.inner.borrow().measure_free_offsets,
+            Some((f32::NEG_INFINITY, 10.0))
+        );
+
+        // At offset 45 the ten-pixel buffer reaches from 35 through 95.
+        wheel_rows(&mut runtime, id, -45.0);
+        let scrolled = runtime.render(id).unwrap();
+        for index in 0..20 {
+            assert_eq!(
+                row_bounds(&scrolled, index).is_some(),
+                (1..=4).contains(&index)
+            );
+        }
+        assert_eq!(
+            rows.state.inner.borrow().measure_free_offsets,
+            Some((30.0, 50.0))
+        );
     }
 
     #[test]

@@ -1144,7 +1144,9 @@ struct ProbeCache {
 struct LayoutState {
     measured_size: Size,
     arranged_bounds: Rect,
-    relative_presentation_transform: Transform,
+    // Some marks a separate coordinate space, even when its origin happens
+    // to coincide with its parent's and the transform is the identity.
+    relative_presentation_transform: Option<Transform>,
     presentation_transform: Transform,
     last_constraints: Constraints,
     measure_valid: bool,
@@ -1156,7 +1158,7 @@ impl Default for LayoutState {
         Self {
             measured_size: Size::ZERO,
             arranged_bounds: Rect::ZERO,
-            relative_presentation_transform: Transform::IDENTITY,
+            relative_presentation_transform: None,
             presentation_transform: Transform::IDENTITY,
             last_constraints: Constraints::default(),
             measure_valid: false,
@@ -1597,7 +1599,7 @@ impl WidgetPod {
     }
 
     pub fn arrange(&mut self, parent_ctx: &mut ArrangeCtx, bounds: Rect) {
-        self.arrange_with_transform(parent_ctx, bounds, Transform::IDENTITY);
+        self.arrange_with_transform(parent_ctx, bounds, None);
     }
 
     /// Arrange this widget in parent coordinates and apply an affine transform
@@ -1608,22 +1610,24 @@ impl WidgetPod {
         bounds: Rect,
         transform: Transform,
     ) {
-        self.arrange_with_transform(parent_ctx, bounds, transform);
+        self.arrange_with_transform(parent_ctx, bounds, Some(transform));
     }
 
     fn arrange_with_transform(
         &mut self,
         parent_ctx: &mut ArrangeCtx,
         bounds: Rect,
-        transform: Transform,
+        transform: Option<Transform>,
     ) {
         crate::layout_work::record(|work| work.arrange_requests += 1);
-        let presentation_transform = transform.then(parent_ctx.presentation_transform());
+        let parent_transform = parent_ctx.presentation_transform();
+        let presentation_transform =
+            transform.map_or(parent_transform, |t| t.then(parent_transform));
+        self.layout_state.relative_presentation_transform = transform;
         if self.layout_state.arrange_valid
             && !parent_ctx.scope().must_rearrange(self.id)
             && self.layout_state.arranged_bounds == bounds
         {
-            self.layout_state.relative_presentation_transform = transform;
             if self.layout_state.presentation_transform != presentation_transform {
                 self.layout_state.presentation_transform = presentation_transform;
                 let mut visitor = ReprojectPresentationVisitor {
@@ -1639,7 +1643,6 @@ impl WidgetPod {
         let delta = bounds.origin - self.layout_state.arranged_bounds.origin;
         crate::layout_work::record(|work| work.translations += u64::from(delta != Vector::ZERO));
         self.layout_state.arranged_bounds = bounds;
-        self.layout_state.relative_presentation_transform = transform;
         self.layout_state.presentation_transform = presentation_transform;
         self.layout_state.arrange_valid = true;
         self.translate_descendants(delta);
@@ -2373,7 +2376,10 @@ impl WidgetPod {
             return;
         }
 
-        let mut visitor = TranslateVisitor { delta };
+        let mut visitor = TranslateVisitor {
+            delta,
+            parent_transform: self.layout_state.presentation_transform,
+        };
         self.visit_children_mut(&mut visitor);
     }
 
@@ -2390,7 +2396,7 @@ impl WidgetPod {
         self.layout_state.presentation_transform = self
             .layout_state
             .relative_presentation_transform
-            .then(parent_transform);
+            .map_or(parent_transform, |t| t.then(parent_transform));
         let mut visitor = ReprojectPresentationVisitor {
             parent_transform: self.layout_state.presentation_transform,
         };
@@ -2493,11 +2499,20 @@ impl WidgetPodMutVisitor for ReprojectPresentationVisitor {
 
 struct TranslateVisitor {
     delta: Vector,
+    parent_transform: Transform,
 }
 
 impl WidgetPodMutVisitor for TranslateVisitor {
     fn visit(&mut self, child: &mut WidgetPod) {
-        child.translate_subtree(self.delta);
+        if let Some(relative) = child.layout_state.relative_presentation_transform {
+            // Move the transformed coordinate space in parent units. Its
+            // contents retain their own local positions, even under zoom.
+            child.layout_state.relative_presentation_transform =
+                Some(relative.then(Transform::translation_vector(self.delta)));
+            child.reproject_presentation_subtree(self.parent_transform);
+        } else {
+            child.translate_subtree(self.delta);
+        }
     }
 }
 
@@ -4944,6 +4959,50 @@ mod tests {
                 SemanticsRole::Text,
                 ctx.bounds(),
             ));
+        }
+    }
+
+    #[test]
+    fn scrolling_a_zoomed_child_moves_its_origin_in_parent_units() {
+        let mut child = WidgetPod::new(BoundsLeaf);
+        let mut ctx =
+            ArrangeCtx::new_at(WindowId::new(1), WidgetId::new(2), DpiInfo::default(), 0.0);
+        let bounds = Rect::new(20., 30., 90., 36.);
+        let transform = Transform::scale(0.5, 0.5).then(Transform::translation(35., 40.));
+        child.arrange_transformed(&mut ctx, bounds, transform);
+        let delta = Vector::new(0., -96.);
+        super::TranslateVisitor {
+            delta,
+            parent_transform: Transform::IDENTITY,
+        }
+        .visit(&mut child);
+        assert_eq!(child.bounds(), bounds);
+        assert_eq!(
+            child
+                .presentation_transform()
+                .transform_rect_bbox(child.bounds()),
+            transform.transform_rect_bbox(bounds).translate(delta)
+        );
+    }
+
+    #[test]
+    fn scrolling_through_identity_keeps_the_child_in_local_coordinates() {
+        let mut child = WidgetPod::new(BoundsLeaf);
+        let mut ctx = ArrangeCtx::new(WindowId::new(1), WidgetId::new(2), DpiInfo::default());
+        let bounds = Rect::new(8.0, 4.0, 20.0, 10.0);
+        child.arrange_transformed(&mut ctx, bounds, Transform::translation(0.0, 40.0));
+        let parent = Transform::scale(2.0, 0.5);
+        for y in [0.0, -40.0] {
+            super::TranslateVisitor {
+                delta: Vector::new(0.0, -40.0),
+                parent_transform: parent,
+            }
+            .visit(&mut child);
+            assert_eq!(child.bounds(), bounds);
+            assert_eq!(
+                child.presentation_transform(),
+                Transform::translation(0.0, y).then(parent)
+            );
         }
     }
 

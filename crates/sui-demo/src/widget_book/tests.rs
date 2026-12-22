@@ -593,6 +593,48 @@ fn after_every_rail_jump_the_next_scroll_moves_the_current_entry() -> Result<()>
 }
 
 #[test]
+fn scrolling_keeps_the_hosted_button_aligned_with_the_zoomed_canvas() -> Result<()> {
+    let (mut runtime, id) = build_runtime(Size::new(1600.0, 930.0), build_widget_book_gallery())?;
+    let mut time = 1.0;
+    let first = run_frames(&mut runtime, id, &mut time)?;
+    let link =
+        node(&first.semantics, SemanticsRole::Link, "Canvas and ruler").expect("canvas story link");
+    runtime.handle_semantics_action(id, link.id, SemanticsActionRequest::Activate)?;
+    let mut output = run_frames(&mut runtime, id, &mut time)?;
+    let gallery = gallery_bounds(&output.semantics);
+    // Scroll in the page margin so the canvas itself does not zoom.
+    let position = Point::new(gallery.x() + 8.0, center(gallery).y);
+    let mut last_y = named(&output.semantics, "Vector canvas")
+        .expect("canvas")
+        .bounds
+        .y();
+    for dy in [96.0, 96.0, -96.0, -96.0] {
+        let mut wheel = PointerEvent::new(PointerEventKind::Scroll, position);
+        wheel.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, dy)));
+        runtime.handle_event(id, Event::Pointer(wheel))?;
+        output = run_frames(&mut runtime, id, &mut time)?;
+        let canvas = named(&output.semantics, "Vector canvas").expect("canvas");
+        let button = named(&output.semantics, "Hosted widget").expect("canvas button");
+        assert!((canvas.bounds.y() - last_y) * dy > 0.0);
+        last_y = canvas.bounds.y();
+        // The story centers (256, 146) at 0.9x and places the button at (100, 96).
+        let origin = center(canvas.bounds) + Vector::new(-156.0 * 0.9, -50.0 * 0.9);
+        assert!((button.bounds.x() - origin.x).abs() < 0.01);
+        assert!((button.bounds.y() - origin.y).abs() < 0.01);
+    }
+    let button = named(&output.semantics, "Hosted widget").expect("canvas button");
+    click(&mut runtime, id, center(button.bounds))?;
+    let clicked = runtime.render(id)?;
+    assert!(
+        named(&clicked.semantics, "Hosted widget")
+            .unwrap()
+            .state
+            .focused
+    );
+    Ok(())
+}
+
+#[test]
 fn opening_the_book_builds_only_the_items_near_the_viewport() -> Result<()> {
     BUILT_ITEMS.with(|built| built.set(0));
     let (mut runtime, window_id) =
@@ -1115,6 +1157,34 @@ fn embedded_book_repaints_when_the_application_theme_changes() -> Result<()> {
         light.frame.scene, dark.frame.scene,
         "the embedded book should repaint when the application theme changes"
     );
+    Ok(())
+}
+
+#[test]
+fn keyboard_scroll_reaches_both_ends_of_the_narrow_book() -> Result<()> {
+    let (mut runtime, id) = build_runtime(Size::new(720.0, 540.0), build_widget_book_gallery())?;
+    let mut time = 1.0;
+    let first = run_frames(&mut runtime, id, &mut time)?;
+    let gallery = gallery_bounds(&first.semantics);
+    click(
+        &mut runtime,
+        id,
+        Point::new(gallery.x() + 8.0, center(gallery).y),
+    )?;
+    let all = stories();
+    for (key, story) in [("End", all.last().unwrap()), ("Home", &all[0])] {
+        runtime.handle_event(
+            id,
+            Event::Keyboard(sui::KeyboardEvent::new(key, sui::KeyState::Pressed)),
+        )?;
+        let output = run_frames(&mut runtime, id, &mut time)?;
+        let region = named(&output.semantics, &story.region_name()).expect("story is laid out");
+        assert!(
+            region.bounds.intersection(gallery).is_some(),
+            "{key} should show {}",
+            story.title
+        );
+    }
     Ok(())
 }
 

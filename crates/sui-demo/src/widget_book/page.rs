@@ -127,7 +127,10 @@ pub(crate) fn build_page(
     scroll_state: ScrollState,
 ) -> VirtualScrollView {
     let items = page_items();
+    // A story can contain hundreds of widgets. Keep one quarter of a
+    // viewport on either side ready for the next scroll.
     let page = VirtualScrollView::new()
+        .overscan_fraction(0.25)
         .name(GALLERY_SCROLL_NAME)
         .state(scroll_state)
         .padding(PAGE_PADDING)
