@@ -629,7 +629,6 @@ pub(crate) struct TextLayoutData {
 pub struct TextLayout {
     pub(crate) data: Arc<TextLayoutData>,
     pub(crate) document: Arc<TextDocument>,
-    pub(crate) primary_style: TextStyle,
     /// The version of what the layout draws: its shaping and the colors of
     /// its document. Layouts that differ only in color share `data`.
     pub(crate) version: TextLayoutVersion,
@@ -825,7 +824,8 @@ impl TextLayout {
     }
 
     pub fn style(&self) -> &TextStyle {
-        &self.primary_style
+        // All layout constructors normalize empty documents and spans.
+        &self.document.paragraphs[0].spans[0].style
     }
 
     pub fn box_size(&self) -> Size {
@@ -1071,7 +1071,6 @@ impl TextLayout {
 
     pub(crate) fn from_data(data: Arc<TextLayoutData>, document: TextDocument) -> Self {
         Self {
-            primary_style: document.primary_style(),
             version: drawn_version(data.metadata.version, &document),
             document: Arc::new(document),
             data,

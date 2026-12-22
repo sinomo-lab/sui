@@ -196,7 +196,7 @@ pub struct EditableTextSemantics {
     pub scroll_y: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct SemanticsNode {
     pub id: WidgetId,
     pub parent: Option<WidgetId>,
@@ -214,6 +214,46 @@ pub struct SemanticsNode {
     pub popup: Option<SemanticsPopupKind>,
     pub live_region: Option<SemanticsLiveRegion>,
     pub bounds: Rect,
+}
+
+impl Clone for SemanticsNode {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            parent: self.parent,
+            role: self.role.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            value: self.value.clone(),
+            numeric_step: self.numeric_step,
+            state: self.state.clone(),
+            actions: self.actions.clone(),
+            editable_text: self.editable_text.clone(),
+            relations: self.relations.clone(),
+            popup: self.popup,
+            live_region: self.live_region,
+            bounds: self.bounds,
+        }
+    }
+
+    // A runtime snapshot and its caller both need independent nodes. Reuse
+    // the snapshot's string and action storage even when all IDs changed.
+    fn clone_from(&mut self, source: &Self) {
+        self.id = source.id;
+        self.parent = source.parent;
+        self.role = source.role.clone();
+        self.name.clone_from(&source.name);
+        self.description.clone_from(&source.description);
+        self.value.clone_from(&source.value);
+        self.numeric_step = source.numeric_step;
+        self.state = source.state.clone();
+        self.actions.clone_from(&source.actions);
+        self.editable_text.clone_from(&source.editable_text);
+        self.relations.clone_from(&source.relations);
+        self.popup = source.popup;
+        self.live_region = source.live_region;
+        self.bounds = source.bounds;
+    }
 }
 
 impl SemanticsNode {

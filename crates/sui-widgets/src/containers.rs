@@ -860,7 +860,7 @@ impl Stack {
     where
         W: Widget + 'static,
     {
-        self.children.push(child);
+        self.push(child);
         self
     }
 
@@ -868,6 +868,9 @@ impl Stack {
     where
         W: Widget + 'static,
     {
+        if self.children.is_empty() {
+            self.children = WidgetChildren::with_capacity(2);
+        }
         self.children.push(child);
     }
 

@@ -4877,6 +4877,7 @@ dependencies = [
 name = "sinomo-ui-widgets"
 version = "0.8.1"
 dependencies = [
+ "lru 0.19.0",
  "palette",
  "pulldown-cmark",
  "serde",

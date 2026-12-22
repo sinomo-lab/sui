@@ -182,6 +182,14 @@ pub trait Widget {
         self.measure(ctx, constraints)
     }
 
+    /// Whether a height constraint only clamps the result of an otherwise
+    /// identical unbounded-height size probe. Opt in only when no child
+    /// measurement, dependency or width depends on the available height.
+    /// The committed measurement always runs independently of this hint.
+    fn clamps_probe_height(&self) -> bool {
+        false
+    }
+
     /// Query one component of `measure_size` under exactly the same constraints.
     /// Overrides may avoid computing the other component, but must return the
     /// same extent. Like size probes, this does not replace final measurement.
@@ -1127,6 +1135,30 @@ impl Drop for WidgetPod {
     fn drop(&mut self) {
         crate::layout_work::record(|work| work.dropped += 1);
         crate::reactive::clear_widget(self.id);
+        if let Some(cache) = self.probe_cache.take() {
+            let _ = SPARE_PROBES.try_with(|spares| {
+                let mut spares = spares.borrow_mut();
+                if spares.len() < 4096 {
+                    spares.push(cache);
+                }
+            });
+        }
+    }
+}
+
+// Rebuilt subtrees discard thousands of these small, fixed-size allocations
+// together. Keep at most 640 KiB on the UI thread and no widget references.
+thread_local! {
+    #[allow(clippy::vec_box)]
+    static SPARE_PROBES: std::cell::RefCell<Vec<Box<ProbeCache>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn acquire_probe_cache() -> Box<ProbeCache> {
+    if let Some(mut cache) = SPARE_PROBES.with(|spares| spares.borrow_mut().pop()) {
+        *cache = ProbeCache::default();
+        cache
+    } else {
+        Box::default()
     }
 }
 
@@ -1330,7 +1362,21 @@ impl WidgetPod {
             crate::layout_work::record(|work| work.probe_cache_hits += 1);
             return size;
         }
-        let cache = self.probe_cache.get_or_insert_with(Default::default);
+        if axis.is_none()
+            && let Some((prior, None, size)) = self
+                .probe_cache
+                .as_ref()
+                .and_then(|cache| cache.measurements[0])
+            && prior.max.height == f32::INFINITY
+            && prior.min.height == 0.0
+            && prior.max.width == constraints.max.width
+            && prior.min.width == constraints.min.width
+            && self.widget.clamps_probe_height()
+        {
+            crate::layout_work::record(|work| work.probe_cache_hits += 1);
+            return constraints.clamp(size);
+        }
+        let cache = self.probe_cache.get_or_insert_with(acquire_probe_cache);
         let revision = cache.revision;
         let shared = parent_ctx
             .query_cache
@@ -1375,7 +1421,7 @@ impl WidgetPod {
             }
             size
         };
-        let cache = self.probe_cache.get_or_insert_with(Default::default);
+        let cache = self.probe_cache.get_or_insert_with(acquire_probe_cache);
         if cache.measurements[0].is_none_or(|(key, kind, _)| key != constraints || kind != axis) {
             cache.measurements.rotate_right(1);
         }
@@ -1574,7 +1620,7 @@ impl WidgetPod {
         parent_ctx.extend_wake_requests(child_ctx.take_wake_requests());
         let intrinsic = IntrinsicSize::new(intrinsic.minimum, intrinsic.natural);
         self.probe_cache
-            .get_or_insert_with(Default::default)
+            .get_or_insert_with(acquire_probe_cache)
             .intrinsics[axis_index] = Some((cross, intrinsic));
         intrinsic
     }
@@ -4254,6 +4300,23 @@ impl PaintCtx {
         )
     }
 
+    /// Shape a plain paragraph with the current font registry.
+    pub fn layout_plain_text(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        paragraph: sui_text::TextParagraphStyle,
+        box_size: Option<Size>,
+    ) -> sui_core::Result<TextLayout> {
+        self.resources.text_system.layout_plain_text(
+            text,
+            style,
+            paragraph,
+            box_size,
+            &self.resources.font_registry,
+        )
+    }
+
     pub fn layout_text_document(&self, request: TextLayoutRequest) -> sui_core::Result<TextLayout> {
         self.resources
             .text_system
@@ -5317,6 +5380,43 @@ mod tests {
         pod.measure(&mut ctx, c);
         assert_eq!(commits.get(), 2);
         assert_eq!(width.get(), 100.0);
+    }
+
+    #[test]
+    fn height_only_probe_reuse_is_opt_in_and_does_not_cross_widget_lifetimes() {
+        struct Probe {
+            calls: Rc<Cell<u32>>,
+            width: f32,
+            clamp_height: bool,
+        }
+        impl Widget for Probe {
+            fn clamps_probe_height(&self) -> bool {
+                self.clamp_height
+            }
+            fn measure_size(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.calls.set(self.calls.get() + 1);
+                c.clamp(Size::new(self.width, 20.0))
+            }
+        }
+        let mut ctx = scoped_measure_ctx(WidgetId::new(u64::MAX), MeasureScope::default());
+        for (width, clamp_height) in [(80.0, true), (20.0, false), (40.0, true)] {
+            let calls = Rc::new(Cell::new(0));
+            let mut pod = WidgetPod::new(Probe {
+                calls: calls.clone(),
+                width,
+                clamp_height,
+            });
+            assert_eq!(
+                pod.probe_measure(&mut ctx, Constraints::UNBOUNDED),
+                Size::new(width, 20.0)
+            );
+            let c = Constraints::new(Size::ZERO, Size::new(f32::INFINITY, 10.0));
+            assert_eq!(pod.probe_measure(&mut ctx, c), Size::new(width, 10.0));
+            assert_eq!(calls.get(), if clamp_height { 1 } else { 2 });
+            let narrower = Constraints::new(Size::ZERO, Size::new(8.0, 10.0));
+            assert_eq!(pod.probe_measure(&mut ctx, narrower), narrower.max);
+            assert_eq!(calls.get(), if clamp_height { 2 } else { 3 });
+        }
     }
 
     #[test]

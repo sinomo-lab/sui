@@ -80,6 +80,52 @@ fn hash_value(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+/// A borrowed single-span request. Both size and shape lookups must
+/// agree with hash_document_into, including the explicit box dimensions.
+struct PlainKey<'a> {
+    text: &'a str,
+    style: TextStyleCacheKey,
+    paragraph: &'a TextParagraphStyle,
+    face: FaceCacheKey,
+    size: Option<SizeCacheKey>,
+}
+
+fn same_color(a: sui_core::Color, b: sui_core::Color) -> bool {
+    a.space == b.space
+        && a.red.to_bits() == b.red.to_bits()
+        && a.green.to_bits() == b.green.to_bits()
+        && a.blue.to_bits() == b.blue.to_bits()
+        && a.alpha.to_bits() == b.alpha.to_bits()
+}
+
+impl PlainKey<'_> {
+    fn hash(&self) -> u64 {
+        FxBuildHasher.hash_one((
+            1usize,
+            self.paragraph,
+            1usize,
+            self.text,
+            self.style,
+            self.face,
+            self.size,
+        ))
+    }
+
+    fn matches(&self, key: &TextLayoutCacheKey) -> bool {
+        let [p] = key.paragraphs.as_slice() else {
+            return false;
+        };
+        let [s] = p.spans.as_slice() else {
+            return false;
+        };
+        key.box_size == self.size
+            && p.style == *self.paragraph
+            && s.text == self.text
+            && s.style == self.style
+            && s.face == self.face
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TextSpanCacheKey {
     text: String,
@@ -280,6 +326,9 @@ struct TextLayoutCacheBucket {
 struct TextLayoutCacheEntry {
     key: TextLayoutCacheKey,
     data: Arc<TextLayoutData>,
+    // A frame may already own exactly the document we want, including
+    // paint style. Never extend its lifetime just to save an allocation.
+    document: Weak<TextDocument>,
     retained_bytes: usize,
 }
 
@@ -306,7 +355,8 @@ fn layout_entry_bytes(key: &TextLayoutCacheKey, layout: &TextLayout) -> usize {
     // and strings, conservatively charging shared layout data to each entry.
     let data = &layout.data;
     size_of::<TextLayoutCacheEntry>()
-        + size_of::<crate::model::TextLayoutData>()
+        + size_of::<TextLayoutData>()
+        + size_of::<TextDocument>()
         + key.allocation_bytes()
         + data.text.capacity()
         + allocation_bytes(&data.faces)
@@ -388,7 +438,25 @@ impl TextLayoutCache {
                     self.frame - bucket.last_used_frame >= IDLE_LAYOUT_FRAMES
                 })
             {
-                self.evict_lru();
+                // A retained paint fragment can display a label for many
+                // frames without another shape request. Its live geometry
+                // is already paid for by the widget or frame. Renew only
+                // at the idle boundary, never during hard-limit eviction.
+                let live = self.entries.peek_lru().and_then(|(&hash, bucket)| {
+                    bucket
+                        .entries
+                        .iter()
+                        .any(|entry| Arc::strong_count(&entry.data) > 1)
+                        .then_some(hash)
+                });
+                if let Some(hash) = live {
+                    self.entries
+                        .get_mut(&hash)
+                        .expect("LRU entry")
+                        .last_used_frame = self.frame;
+                } else {
+                    self.evict_lru();
+                }
             }
         }
         self.frame_windows.push(window_id);
@@ -444,6 +512,51 @@ impl TextLayoutCache {
             hits: self.hits,
             misses: self.misses,
         }
+    }
+
+    /// Fast path for a repeated plain label. The caller falls back to
+    /// normal document layout on a miss, including the overflow index.
+    pub(crate) fn get_plain(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        paragraph: &TextParagraphStyle,
+        face: FaceCacheKey,
+        box_size: Option<Size>,
+    ) -> Option<TextLayout> {
+        let key = PlainKey {
+            text,
+            style: TextStyleCacheKey::new(style),
+            paragraph,
+            face,
+            size: box_size.map(SizeCacheKey::from),
+        };
+        let bucket = self.entries.get_mut(&key.hash())?;
+        bucket.last_used_frame = self.frame;
+        let entry = bucket
+            .entries
+            .iter_mut()
+            .find(|entry| key.matches(&entry.key))?;
+        let data = Arc::clone(&entry.data);
+        // The shape key excludes color. Resolve draw versions from the
+        // requested colors even when only a signed zero differs.
+        let layout = if let Some(doc) = entry.document.upgrade()
+            && same_color(doc.paragraphs[0].spans[0].style.color, style.color)
+        {
+            TextLayout {
+                version: crate::model::drawn_version(data.metadata.version, &doc),
+                document: doc,
+                data,
+            }
+        } else {
+            let mut doc = TextDocument::from_plain_text(text, style.clone());
+            doc.paragraphs[0].style = paragraph.clone();
+            let layout = TextLayout::from_data(data, doc);
+            entry.document = Arc::downgrade(&layout.document);
+            layout
+        };
+        self.hits += 1;
+        Some(layout)
     }
 
     pub(crate) fn get(
@@ -511,11 +624,13 @@ impl TextLayoutCache {
         if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
             existing.data = Arc::clone(&layout.data);
+            existing.document = Arc::downgrade(&layout.document);
             existing.retained_bytes = retained_bytes;
         } else {
             bucket.entries.push(TextLayoutCacheEntry {
                 key,
                 data: Arc::clone(&layout.data),
+                document: Arc::downgrade(&layout.document),
                 retained_bytes,
             });
             self.entry_count += 1;
@@ -618,30 +733,18 @@ impl TextSizeCache {
         style: &TextStyle,
         face: FaceCacheKey,
     ) -> Option<Size> {
-        let style = TextStyleCacheKey::new(style);
-        let paragraph = TextParagraphStyle::default();
-        // One paragraph, one span, no box (see hash_document_into).
-        let hash = FxBuildHasher.hash_one((
-            1usize,
-            &paragraph,
-            1usize,
+        let key = PlainKey {
             text,
-            style,
+            style: TextStyleCacheKey::new(style),
+            paragraph: &TextParagraphStyle::default(),
             face,
-            None::<SizeCacheKey>,
-        ));
-        self.entries.get(&hash)?.iter().find_map(|entry| {
-            let [p] = entry.key.paragraphs.as_slice() else {
-                return None;
-            };
-            let [s] = p.spans.as_slice() else { return None };
-            (entry.key.box_size.is_none()
-                && p.style == paragraph
-                && s.text == text
-                && s.style == style
-                && s.face == face)
-                .then_some(entry.size)
-        })
+            size: None,
+        };
+        self.entries
+            .get(&key.hash())?
+            .iter()
+            .find(|entry| key.matches(&entry.key))
+            .map(|entry| entry.size)
     }
 
     pub(crate) fn slot(

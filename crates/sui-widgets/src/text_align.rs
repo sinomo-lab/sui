@@ -263,6 +263,40 @@ pub struct Paragraph {
     box_width: f32,
 }
 
+// Both retained paragraphs and immediate paint calls place a single
+// line by its ink. Align wrapped lines inside the layout itself.
+fn shape_paragraph(
+    align: TextAlign,
+    max_width: f32,
+    shape: impl Fn(sui_text::TextParagraphStyle, Size) -> Option<TextLayout>,
+) -> Option<TextLayout> {
+    let width = if max_width.is_finite() {
+        max_width.max(1.0)
+    } else {
+        f32::INFINITY
+    };
+    let request = |align| {
+        shape(
+            sui_text::TextParagraphStyle {
+                align,
+                wrap: TextWrap::Word,
+                ..Default::default()
+            },
+            Size::new(width, f32::INFINITY),
+        )
+    };
+    let layout = request(TextAlign::Left);
+    if !matches!(align, TextAlign::Left | TextAlign::Start)
+        && layout
+            .as_ref()
+            .is_some_and(|layout| layout.lines().len() > 1)
+    {
+        request(align).or(layout)
+    } else {
+        layout
+    }
+}
+
 impl Paragraph {
     /// Lay out `text` wrapped to `max_width`, or unwrapped when it is
     /// infinite, with each line aligned by `align`.
@@ -274,34 +308,17 @@ impl Paragraph {
         max_width: f32,
     ) -> Self {
         let text = text.into();
-        let width = if max_width.is_finite() {
-            max_width.max(1.0)
-        } else {
-            f32::INFINITY
-        };
-        let request = |paragraph_align| {
-            // Shape in white and paint in the style's color, so the layout is
-            // shared across colors.
+        let layout = shape_paragraph(align, max_width, |paragraph, size| {
             let mut layout_style = style.clone();
             layout_style.color = Color::WHITE;
             let mut document = TextDocument::from_plain_text(text.clone(), layout_style);
-            for paragraph in &mut document.paragraphs {
-                paragraph.style.align = paragraph_align;
-                paragraph.style.wrap = TextWrap::Word;
+            for p in &mut document.paragraphs {
+                p.style = paragraph.clone();
             }
-            TextLayoutRequest::new(document).with_box_size(Size::new(width, f32::INFINITY))
-        };
-        // Lines laid out from the left edge are placed by their ink, which
-        // keeps a single line optically aligned. Several lines aligned
-        // otherwise are aligned by the layout itself.
-        let mut layout = shaper.shape_document(request(TextAlign::Left)).ok();
-        if !matches!(align, TextAlign::Left | TextAlign::Start)
-            && layout
-                .as_ref()
-                .is_some_and(|layout| layout.lines().len() > 1)
-        {
-            layout = shaper.shape_document(request(align)).ok().or(layout);
-        }
+            shaper
+                .shape_document(TextLayoutRequest::new(document).with_box_size(size))
+                .ok()
+        });
         let box_width = layout
             .as_ref()
             .map_or(0.0, |layout| layout.box_size().width);
@@ -488,8 +505,29 @@ pub fn paint_text(
     placement: impl Into<TextPlacement>,
 ) {
     let placement = placement.into();
-    let paragraph = Paragraph::new(ctx, text, style, placement.horizontal, rect.width());
-    paragraph.paint(ctx, rect, placement.vertical);
+    // An immediate paint needs neither an owned Paragraph nor a copy
+    // of the string when the layout is already in use.
+    let white = TextStyle {
+        color: Color::WHITE,
+        ..style.clone()
+    };
+    let layout = shape_paragraph(placement.horizontal, rect.width(), |paragraph, size| {
+        ctx.layout_plain_text(text, &white, paragraph, Some(size))
+            .ok()
+    });
+    if let Some(layout) = layout {
+        let origin = paragraph_origin(
+            ctx,
+            rect,
+            &layout,
+            alignment_fraction(placement.horizontal),
+            layout.box_size().width,
+            placement.vertical,
+        );
+        ctx.draw_text_layout_with_color(origin, &layout, style.color);
+    } else if !text.is_empty() {
+        ctx.draw_text(rect, text, style.clone());
+    }
 }
 
 /// How far below the top of a rect `height` tall the baseline of `text`

@@ -305,6 +305,68 @@ impl TextSystem {
         )
     }
 
+    /// Lay out a single style without constructing an owned document
+    /// when a previous frame still holds the same paragraph.
+    pub fn layout_plain_text(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        paragraph: crate::TextParagraphStyle,
+        box_size: Option<Size>,
+        fonts: &FontRegistry,
+    ) -> Result<TextLayout> {
+        if !text.contains('\n') {
+            let started = text_timing_enabled().then(Instant::now);
+            let face = match style.font {
+                Some(handle) => registered_face_key(fonts, handle)?,
+                None => self.text_system_state()?.default_face_key(),
+            };
+            let lookup = started.map(|_| Instant::now());
+            let cached = self
+                .layout_cache
+                .lock()
+                .map_err(|_| Error::new("text layout cache lock was poisoned"))?
+                .get_plain(text, style, &paragraph, face, box_size);
+            if let Some(layout) = cached {
+                if let (Some(start), Some(lookup)) = (started, lookup) {
+                    record_text_timing(
+                        start.elapsed().as_micros() as u64,
+                        lookup.duration_since(start).as_micros() as u64,
+                        lookup.elapsed().as_micros() as u64,
+                        0,
+                        true,
+                    );
+                }
+                return Ok(layout);
+            }
+        }
+        let mut document = TextDocument::from_plain_text(text, style.clone());
+        for p in &mut document.paragraphs {
+            p.style = paragraph.clone();
+        }
+        self.layout_document(TextLayoutRequest { document, box_size }, fonts)
+    }
+
+    /// Keep the natural layout of an immutable label under a content handle.
+    /// Recreating a widget with identical text must not invalidate the draw
+    /// packets of every other widget in the same batch.
+    pub fn layout_label_persistent(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        fonts: &FontRegistry,
+    ) -> Result<PersistentTextLayout> {
+        let layout = self.layout_plain_text(text, style, Default::default(), None, fonts)?;
+        // The layout ID covers shaping. Include the drawn version so labels
+        // of different colors can coexist in the same immutable frame.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (layout.id(), layout.version()).hash(&mut hash);
+        let label = PersistentTextLayout::new(TextLayoutHandle::new(hash.finish()), layout);
+        self.touch_persistent_layout(&label);
+        Ok(label)
+    }
+
     pub fn layout_document(
         &self,
         request: TextLayoutRequest,
@@ -360,7 +422,9 @@ impl TextSystem {
 
     pub fn adopt_layout(&self, layout: TextLayout) -> PersistentTextLayout {
         let handle = TextLayoutHandle::from_layout_id(layout.id());
-        self.store_persistent_layout(handle, layout)
+        let persistent = PersistentTextLayout::new(handle, layout);
+        self.touch_persistent_layout(&persistent);
+        persistent
     }
 
     pub fn touch_persistent_layout(&self, layout: &PersistentTextLayout) {
@@ -409,8 +473,10 @@ impl TextSystem {
     ///
     /// The layout cache counts frames to tell the layouts in use from those
     /// that changing text has left behind. Once it holds more than a few
-    /// megabytes, a new frame drops the layouts that none of the last
-    /// sixteen frames used, least recently used first. Windows that draw in
+    /// megabytes, a new frame drops unreferenced layouts that none of the
+    /// last sixteen frames used, least recently used first. A widget or a
+    /// retained frame can keep displaying text without measuring it again.
+    /// The hard byte and entry limits always apply. Windows that draw in
     /// turn count as one frame, which ends when one of them begins its next.
     ///
     /// A text system that is never told of a frame keeps layouts up to its
@@ -712,6 +778,47 @@ mod cache_tests {
     }
 
     #[test]
+    fn repeated_labels_share_documents_and_handles_without_aliasing_other_colors() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        let label = |text, color| {
+            system
+                .layout_label_persistent(text, &TextStyle::new(color), &fonts)
+                .unwrap()
+        };
+        let first = label("Open", sui_core::Color::WHITE);
+        let registry = system.text_layout_registry();
+        let second = label("Open", sui_core::Color::WHITE);
+        assert_eq!(first.handle(), second.handle());
+        assert!(Arc::ptr_eq(
+            &first.layout().document,
+            &second.layout().document
+        ));
+        assert!(Arc::ptr_eq(&registry, &system.text_layout_registry()));
+        let other = label("Open", sui_core::Color::BLACK);
+        assert_ne!(first.handle(), other.handle());
+        assert!(first.shares_storage_with(&other));
+        let registry = system.text_layout_registry();
+        assert_eq!(registry.get(first.handle()), Some(first.layout()));
+        assert_eq!(registry.get(other.handle()), Some(other.layout()));
+        assert_eq!(first.style().color, sui_core::Color::WHITE);
+        assert_eq!(other.style().color, sui_core::Color::BLACK);
+        for text in ["", "line one\nline two", "אבג"] {
+            let plain = label(text, sui_core::Color::WHITE);
+            let full = system
+                .layout_document(
+                    TextLayoutRequest::new(TextDocument::from_plain_text(
+                        text,
+                        TextStyle::new(sui_core::Color::WHITE),
+                    )),
+                    &fonts,
+                )
+                .unwrap();
+            assert_eq!(plain.layout(), &full);
+        }
+    }
+
+    #[test]
     fn layout_cache_evicts_lru_entries_without_invalidating_pinned_layouts() {
         let system = TextSystem {
             layout_cache: Mutex::new(TextLayoutCache::with_limits(2, usize::MAX)),
@@ -887,6 +994,39 @@ mod cache_tests {
         assert_eq!(system.layout_cache_snapshot().hits, frames + 1);
         shape(&system, &fonts, format!("{} ms", frames - kept - 1));
         assert_eq!(system.layout_cache_snapshot().misses, snapshot.misses + 1);
+    }
+
+    #[test]
+    fn retained_text_survives_idle_sweeps_until_its_last_snapshot_is_gone() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(
+                TextLayoutCache::with_limits(8, usize::MAX).with_idle_limit(0),
+            ),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+        let live = system
+            .shape_text(
+                "visible",
+                Size::new(200.0, 40.0),
+                TextStyle::default(),
+                &fonts,
+            )
+            .unwrap();
+        shape(&system, &fonts, "discard");
+        for _ in 0..(2 * crate::cache::IDLE_LAYOUT_FRAMES) {
+            system.begin_frame(window);
+        }
+        assert_eq!(system.layout_cache_snapshot().entries, 1);
+        shape(&system, &fonts, "visible");
+        assert_eq!(system.layout_cache_snapshot().hits, 1);
+        drop(live);
+        for _ in 0..crate::cache::IDLE_LAYOUT_FRAMES {
+            system.begin_frame(window);
+        }
+        assert_eq!(system.layout_cache_snapshot().entries, 0);
     }
 
     #[test]

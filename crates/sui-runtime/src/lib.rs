@@ -3718,7 +3718,20 @@ impl WindowState {
             );
             self.schedule.extend(&pass_invalidations);
             invalidations.extend(pass_invalidations);
-            graph_changes = if root_repaint_covers_graph_changes {
+            // A root remeasure already rebuilds all output. On a flat
+            // graph there are no independent layers to move or refresh,
+            // so diffing the outgoing and incoming IDs adds no damage.
+            let full_flat_layout = invalidations.iter().any(|request| {
+                matches!(
+                    request.kind,
+                    InvalidationKind::Measure | InvalidationKind::Text
+                ) && request.target == InvalidationTarget::Widget(self.root.id())
+            }) && !self
+                .graph
+                .nodes
+                .values()
+                .any(|node| node.paint_boundary == PaintBoundaryMode::Explicit);
+            graph_changes = if root_repaint_covers_graph_changes || full_flat_layout {
                 GraphChangeSet::default()
             } else {
                 self.collect_graph_changes(
@@ -3963,7 +3976,7 @@ impl WindowState {
             }
         }
 
-        if self.schedule.semantics || self.last_semantics.is_empty() {
+        let updated_semantics = if self.schedule.semantics || self.last_semantics.is_empty() {
             let started = Instant::now();
             let mut semantics_ctx = SemanticsCtx::new(
                 self.id,
@@ -3975,11 +3988,15 @@ impl WindowState {
             semantics_ctx.output_cache = output_cache::OutputCache::scope(&self.output_cache);
             self.root.semantics(&mut semantics_ctx);
             let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
-            self.last_semantics = self.filter_modal_semantics(semantics);
+            let semantics = self.filter_modal_semantics(semantics);
             if diagnostics_enabled {
                 diagnostics.push(FramePhase::Semantics, started.elapsed());
             }
-        }
+            self.last_semantics.clone_from(&semantics);
+            Some(semantics)
+        } else {
+            None
+        };
 
         // What is under a pointer that has not moved can change with a frame,
         // as when content scrolls or a widget is replaced.
@@ -4044,7 +4061,7 @@ impl WindowState {
         RenderOutput {
             title: self.title.clone(),
             frame,
-            semantics: self.last_semantics.clone(),
+            semantics: updated_semantics.unwrap_or_else(|| self.last_semantics.clone()),
             ime_composition_rect: self.ime_composition_rect.or(self.held_ime_composition_rect),
             diagnostics,
         }
@@ -4406,30 +4423,33 @@ impl WindowState {
     }
 
     fn collect_dirty_layers(&self, invalidations: &[InvalidationRequest]) -> Vec<WidgetId> {
-        let candidates: HashSet<WidgetId> = invalidations
-            .iter()
-            .filter(|request| {
-                matches!(
-                    request.kind,
-                    InvalidationKind::Measure
-                        | InvalidationKind::Clip
-                        | InvalidationKind::Visibility
-                        | InvalidationKind::Paint
-                        | InvalidationKind::Text
-                        | InvalidationKind::Resources
-                )
-            })
-            .map(|request| match request.target {
+        if self.last_frame.is_none() {
+            return vec![self.root.id()];
+        }
+        let mut candidates = FxHashSet::default();
+        for request in invalidations {
+            if !matches!(
+                request.kind,
+                InvalidationKind::Measure
+                    | InvalidationKind::Clip
+                    | InvalidationKind::Visibility
+                    | InvalidationKind::Paint
+                    | InvalidationKind::Text
+                    | InvalidationKind::Resources
+            ) {
+                continue;
+            }
+            let boundary = match request.target {
                 InvalidationTarget::Widget(widget_id) if self.graph.contains(widget_id) => self
                     .graph
                     .nearest_paint_boundary_ancestor_or_root(widget_id),
-                InvalidationTarget::Widget(_) => self.root.id(),
-                InvalidationTarget::Window(_) | InvalidationTarget::Surface(_) => self.root.id(),
-            })
-            .collect();
-
-        if self.last_frame.is_none() || candidates.contains(&self.root.id()) {
-            return vec![self.root.id()];
+                _ => self.root.id(),
+            };
+            // A root repaint covers every later request in this pass.
+            if boundary == self.root.id() {
+                return vec![boundary];
+            }
+            candidates.insert(boundary);
         }
 
         let mut candidates: Vec<_> = candidates

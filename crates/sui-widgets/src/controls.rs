@@ -2059,6 +2059,9 @@ impl Button {
 }
 
 impl Widget for Button {
+    fn clamps_probe_height(&self) -> bool {
+        self.label_reader.is_none() && !self.theme.has_reader()
+    }
     fn supports_output_reuse(&self) -> bool {
         !self.theme.has_reader() && !self.enabled.is_live()
     }
@@ -2095,13 +2098,7 @@ impl Widget for Button {
         let min_size = self.resolved_min_size();
         let label_layout = ctx
             .layout()
-            .layout_document_persistent(
-                self.label_layout.as_ref().map(|layout| layout.handle()),
-                sui_text::TextLayoutRequest::new(sui_text::TextDocument::from_plain_text(
-                    self.label.clone(),
-                    text_style.clone(),
-                )),
-            )
+            .layout_label_persistent(&self.label, &text_style)
             .ok();
         let measurement = label_layout
             .as_ref()

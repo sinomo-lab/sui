@@ -50,6 +50,29 @@ pub(crate) fn snap_width_to_pixels(ctx: &PaintCtx, width: f32) -> f32 {
     (width * scale).round().max(1.0) / scale
 }
 
+// Rebuilding a control does not change its snapped outline. Share the
+// immutable path across frames, keyed on exact coordinates. Only the fixed
+// ten-element control shape goes into this bounded UI-thread cache.
+fn rounded_path(rect: Rect, radius: f32) -> Path {
+    thread_local! {
+        static OUTLINES: std::cell::RefCell<lru::LruCache<[u32; 5], Path>> =
+            std::cell::RefCell::new(lru::LruCache::unbounded());
+    }
+    let key = [rect.x(), rect.y(), rect.width(), rect.height(), radius].map(f32::to_bits);
+    OUTLINES.with(|outlines| {
+        let mut outlines = outlines.borrow_mut();
+        if let Some(path) = outlines.get(&key) {
+            return path.clone();
+        }
+        if outlines.len() >= 4096 {
+            outlines.pop_lru();
+        }
+        let path = Path::rounded_rect(rect, radius);
+        outlines.put(key, path.clone());
+        path
+    })
+}
+
 /// Draws a border along the inside of the rounded `rect`, both snapped to
 /// physical pixels. `width` is in logical pixels and is rounded to whole
 /// physical ones.
@@ -66,7 +89,7 @@ pub(crate) fn stroke_border(ctx: &mut PaintCtx, rect: Rect, radius: f32, width: 
     }
     let half = width * 0.5;
     ctx.stroke(
-        Path::rounded_rect(rect.inflate(-half, -half), radius - half),
+        rounded_path(rect.inflate(-half, -half), radius - half),
         color,
         StrokeStyle::new(width),
     );
@@ -84,7 +107,7 @@ pub(crate) fn draw_control_shape(
     border: Color,
 ) {
     let bounds = snap_to_pixels(ctx, bounds);
-    ctx.fill(Path::rounded_rect(bounds, radius), background);
+    ctx.fill(rounded_path(bounds, radius), background);
     stroke_border(ctx, bounds, radius, border_width, border);
 }
 
@@ -101,7 +124,7 @@ pub(crate) fn draw_focus_ring(
     let bounds = snap_to_pixels(ctx, bounds);
     let outset = physical_pixels(ctx, metrics.focus_ring_outset);
     ctx.stroke(
-        Path::rounded_rect(bounds.inflate(outset, outset), radius + outset),
+        rounded_path(bounds.inflate(outset, outset), radius + outset),
         color,
         StrokeStyle::new(physical_pixels(ctx, metrics.focus_ring_width)),
     );

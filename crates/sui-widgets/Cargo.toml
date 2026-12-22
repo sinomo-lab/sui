@@ -21,6 +21,7 @@ doctest = false
 serde = ["dep:serde"]
 
 [dependencies]
+lru = { workspace = true }
 palette = { workspace = true }
 pulldown-cmark = { workspace = true }
 serde = { workspace = true, optional = true }

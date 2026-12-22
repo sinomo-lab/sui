@@ -360,6 +360,9 @@ impl Label {
 }
 
 impl Widget for Label {
+    fn clamps_probe_height(&self) -> bool {
+        self.supports_output_reuse()
+    }
     fn supports_output_reuse(&self) -> bool {
         // What a reader returns can change with nothing telling the runtime.
         // A style, a color or text made from the theme changes with the

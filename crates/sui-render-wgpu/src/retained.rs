@@ -678,6 +678,7 @@ pub(crate) struct CompositionTraversalState {
 
 #[derive(Debug, Clone, PartialEq)]
 struct SnapshotSpanInput {
+    root_viewport: Option<Rect>,
     state: CompositionTraversalState,
     scopes: [usize; 3],
     local_clips: Vec<bool>,
@@ -751,6 +752,80 @@ impl CompositionTraversalState {
                 .map(|(_, node_id)| *node_id)
                 .unwrap_or(ClipNodeId::ROOT),
             effect_node: self.effect_node,
+        }
+    }
+}
+
+/// Only direct root commands have a fixed relationship to the viewport.
+/// Retained layers can move into view without rebuilding their contents.
+#[derive(Clone, Copy)]
+pub(crate) struct RootViewport<'a> {
+    bounds: Rect,
+    layouts: &'a sui_text::TextLayoutRegistry,
+}
+
+impl<'a> RootViewport<'a> {
+    fn new(frame: &'a SceneFrame, feather_width: f32) -> Self {
+        // Cover analytic edge feathering, pixel snapping and glyph fringes.
+        let margin = crate::scene::analytic_coverage_outset(feather_width)
+            + 2.0 / (frame.scale_factor).max(f32::EPSILON);
+        Self {
+            bounds: Rect::from_origin_size(Point::ZERO, frame.viewport).inflate(margin, margin),
+            layouts: &frame.text_layout_registry,
+        }
+    }
+
+    fn skip(
+        &self,
+        command: &SceneCommand,
+        remaining: &mut std::slice::Iter<'_, SceneCommand>,
+    ) -> bool {
+        let outside = |r: Rect| {
+            r.max_y() < self.bounds.y()
+                || r.y() > self.bounds.max_y()
+                || r.max_x() < self.bounds.x()
+                || r.x() > self.bounds.max_x()
+        };
+        match command {
+            // Leave inexpensive rectangle batches intact. Their stable
+            // packet boundaries allow moving lists to reuse the whole batch.
+            SceneCommand::FillPath { path, .. } => outside(path.bounds()),
+            SceneCommand::StrokePath { path, stroke, .. } if stroke.width.is_finite() => {
+                // Leave enough room for square caps and the tessellator's
+                // default miter limit as well as the viewport's AA margin.
+                let reach = 4.0 * stroke.width.abs();
+                outside(path.bounds().inflate(reach, reach))
+            }
+            SceneCommand::DrawShapedText(text) => {
+                // Ink may overhang the line box and some bitmap glyphs
+                // have no ink bounds. Keep a command if either is visible.
+                outside(text.translated_bounds())
+                    && text.resolve(self.layouts).is_some_and(|layout| {
+                        layout
+                            .lines()
+                            .iter()
+                            .all(|line| outside(line.rect.translate(text.origin.to_vector())))
+                    })
+            }
+            SceneCommand::PushClip { rect } if outside(*rect) => {
+                // A balanced run of clipped text has no effect on later
+                // transforms, backgrounds or clip state. Keep invalid handles
+                // on the ordinary path so the renderer still reports them.
+                let mut scan = remaining.clone();
+                for next in scan.by_ref() {
+                    match next {
+                        SceneCommand::DrawShapedText(text)
+                            if text.resolve(self.layouts).is_some() => {}
+                        SceneCommand::PopClip => {
+                            *remaining = scan;
+                            return true;
+                        }
+                        _ => break,
+                    }
+                }
+                false
+            }
+            _ => false,
         }
     }
 }
@@ -884,7 +959,8 @@ impl RetainedCompositorState {
         self.path_cache.begin_frame(self.frame_index);
         let mut frame_stats = RetainedCompositorFrameStats::default();
         let scene_traversal_started = self.diagnostics_enabled.then(Instant::now);
-        let snapshot = self.build_snapshot(&frame.scene, text_engine.lcd_blending_supported)?;
+        let snapshot =
+            self.build_snapshot(frame, feather_width, text_engine.lcd_blending_supported)?;
         frame_stats.snapshot_commands_replayed = self.snapshot_commands_replayed;
         frame_stats.snapshot_commands_reused = self.snapshot_commands_reused;
         if let Some(started) = scene_traversal_started {
@@ -926,7 +1002,8 @@ impl RetainedCompositorState {
 
     pub(crate) fn build_snapshot(
         &mut self,
-        scene: &Scene,
+        frame: &SceneFrame,
+        feather_width: f32,
         lcd_blending_supported: bool,
     ) -> Result<CompositorSnapshot> {
         self.reset_property_trees();
@@ -936,7 +1013,8 @@ impl RetainedCompositorState {
         let mut snapshot = CompositorSnapshot::default();
         snapshot.root = self.build_container_snapshot(
             CompositionContainerId::Root,
-            scene,
+            &frame.scene,
+            Some(RootViewport::new(frame, feather_width)),
             CompositionTraversalState {
                 text_lcd_allowed: lcd_blending_supported,
                 ..CompositionTraversalState::default()
@@ -954,6 +1032,7 @@ impl RetainedCompositorState {
         &mut self,
         container: CompositionContainerId,
         scene: &Scene,
+        root: Option<RootViewport<'_>>,
         mut state: CompositionTraversalState,
         snapshot: &mut CompositorSnapshot,
         parent_layer: Option<SceneLayerId>,
@@ -1053,6 +1132,7 @@ impl RetainedCompositorState {
                 };
                 if cache_enabled
                     && let Some(cached) = self.snapshot_spans.get_mut(&cache_id)
+                    && cached.input.root_viewport == root.map(|view| view.bounds)
                     && cached.input.scopes == scopes
                     && cached.input.next_transform == self.next_transform_node
                     && cached.input.next_clip == self.next_clip_node
@@ -1102,6 +1182,7 @@ impl RetainedCompositorState {
                 };
                 // Copy traversal stacks only when keeping a new candidate.
                 let input = save_snapshot.then(|| SnapshotSpanInput {
+                    root_viewport: root.map(|view| view.bounds),
                     state: state.clone(),
                     scopes,
                     local_clips: local_clips_untransformed.clone(),
@@ -1112,7 +1193,14 @@ impl RetainedCompositorState {
                     inherited_clip_count,
                 });
                 self.snapshot_commands_replayed += span_commands.len();
-                for command in span_commands {
+                let mut remaining = span_commands.iter();
+                while let Some(command) = remaining.next() {
+                    if let Some(view) = root
+                        && state.current_transform.is_identity()
+                        && view.skip(command, &mut remaining)
+                    {
+                        continue;
+                    }
                     if segment_start.is_none() {
                         segment_start = Some(state.resolved_state());
                     }
@@ -1246,6 +1334,7 @@ impl RetainedCompositorState {
         let container = self.build_container_snapshot(
             CompositionContainerId::Layer(layer.layer_id()),
             &layer.scene,
+            None,
             state,
             snapshot,
             Some(layer.layer_id()),
@@ -2869,6 +2958,48 @@ pub(crate) mod tests {
         ImageRegistry, LayerCompositionMode, SceneFrame, SceneLayerUpdate, SceneLayerUpdateKind,
     };
     use sui_text::{FontRegistry, TextLayoutRegistry};
+
+    #[test]
+    fn root_visibility_tracks_resizes_and_keeps_transformed_and_layer_content() {
+        let mut frame = SceneFrame::new(WindowId::new(28), Size::new(80.0, 60.0));
+        let outside = Rect::new(4.0, 128.0, 30.0, 20.0);
+        let fill = || SceneCommand::FillPath {
+            path: ScenePath::rounded_rect(outside, 4.0),
+            brush: Color::WHITE.into(),
+        };
+        frame.scene.push(fill());
+        let mut compositor = RetainedCompositorState::default();
+        let snapshot = compositor
+            .build_snapshot(&frame, DEFAULT_FEATHER_WIDTH, false)
+            .unwrap();
+        assert!(snapshot.root.packets.is_empty());
+        frame.viewport.height = 160.0;
+        frame.surface_size = frame.viewport;
+        let snapshot = compositor
+            .build_snapshot(&frame, DEFAULT_FEATHER_WIDTH, false)
+            .unwrap();
+        assert_eq!(snapshot.root.packets.len(), 1);
+        frame.viewport.height = 60.0;
+        frame.surface_size = frame.viewport;
+        frame.scene.push(SceneCommand::PushTransform {
+            transform: Transform::translation(0.0, -120.0),
+        });
+        frame.scene.push(fill());
+        frame.scene.push(SceneCommand::PopTransform);
+        let mut layer = Scene::new();
+        layer.push(fill());
+        frame.scene.push(SceneCommand::Layer(SceneLayer::new(
+            WidgetId::new(123),
+            outside,
+            layer,
+        )));
+        let snapshot = compositor
+            .build_snapshot(&frame, DEFAULT_FEATHER_WIDTH, false)
+            .unwrap();
+        assert_eq!(snapshot.root.packets.len(), 1);
+        assert_eq!(snapshot.root.packets[0].scene.commands().len(), 3);
+        assert_eq!(snapshot.layers.values().next().unwrap().packets.len(), 1);
+    }
 
     fn build_layer_frame(
         descriptor: sui_scene::SceneLayerDescriptor,

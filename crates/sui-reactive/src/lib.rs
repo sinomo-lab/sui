@@ -86,30 +86,26 @@ pub struct Change {
 
 type ObserverCallback = dyn Fn(Change) + Send + Sync + 'static;
 
-struct ObserverInner {
-    callback: Box<ObserverCallback>,
-}
-
 /// Cloneable change observer used by observable implementations.
 ///
 /// The callback runs on the thread that changed the observed value; see the
 /// [crate-level threading notes](crate#threads).
 #[derive(Clone)]
 pub struct Observer {
-    inner: Arc<ObserverInner>,
+    inner: Arc<ObserverCallback>,
 }
 
 impl Observer {
     pub fn new(callback: impl Fn(Change) + Send + Sync + 'static) -> Self {
         Self {
-            inner: Arc::new(ObserverInner {
-                callback: Box::new(callback),
-            }),
+            // Allocate the callback and reference counts together. Rebuilding
+            // an observed widget should not box the closure a second time.
+            inner: Arc::new(callback),
         }
     }
 
     pub fn notify(&self, change: Change) {
-        (self.inner.callback)(change);
+        (self.inner)(change);
     }
 
     pub fn downgrade(&self) -> WeakObserver {
@@ -128,7 +124,7 @@ impl fmt::Debug for Observer {
 /// Weak observer reference suitable for storage inside custom observables.
 #[derive(Clone)]
 pub struct WeakObserver {
-    inner: Weak<ObserverInner>,
+    inner: Weak<ObserverCallback>,
 }
 
 impl WeakObserver {
@@ -138,7 +134,7 @@ impl WeakObserver {
         let Some(observer) = self.inner.upgrade() else {
             return false;
         };
-        (observer.callback)(change);
+        observer(change);
         true
     }
 }
@@ -314,7 +310,7 @@ pub(crate) struct SignalCore {
     id: SourceId,
     name: Arc<str>,
     version: AtomicU64,
-    observers: Mutex<Vec<Weak<ObserverInner>>>,
+    observers: Mutex<Vec<Weak<ObserverCallback>>>,
 }
 
 impl SignalCore {
@@ -387,7 +383,7 @@ impl SignalCore {
             live
         };
         for observer in observers {
-            (observer.callback)(change.clone());
+            observer(change.clone());
         }
     }
 }

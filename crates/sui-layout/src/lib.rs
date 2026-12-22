@@ -794,6 +794,19 @@ impl LayoutContext {
             .layout_document(request, self.resources.font_registry.as_ref())
     }
 
+    /// Measure and register a label, reusing its document on a cache hit.
+    pub fn layout_label_persistent(
+        &self,
+        text: &str,
+        style: &TextStyle,
+    ) -> sui_core::Result<PersistentTextLayout> {
+        self.resources.text_system.layout_label_persistent(
+            text,
+            style,
+            &self.resources.font_registry,
+        )
+    }
+
     pub fn layout_document_persistent(
         &self,
         handle: Option<TextLayoutHandle>,
