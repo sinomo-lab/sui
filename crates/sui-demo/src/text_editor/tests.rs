@@ -226,13 +226,41 @@ fn documents_choose_wrapping_and_the_large_one_scrolls() -> Result<()> {
 }
 
 #[test]
-fn wrapping_and_direction_change_the_layout() -> Result<()> {
+fn on_screen_range_is_stable_when_visible_lines_fit() -> Result<()> {
     let app = page_app()?;
     let window = app.main_window()?;
     window.run_until_idle()?;
-    let editor = window
-        .get_by_role(SemanticsRole::TextInput)
-        .with_name(TEXT_EDITOR_NAME);
+    let toggle = window
+        .get_by_role(SemanticsRole::Switch)
+        .with_name(WRAP_LABEL);
+    let check_toggle = || -> Result<()> {
+        let before = inspector(&window, ON_SCREEN_NAME);
+        for checked in [true, false] {
+            toggle.click()?;
+            window.run_until_idle()?;
+            assert_eq!(wraps(&window), checked);
+            assert_eq!(inspector(&window, ON_SCREEN_NAME), before);
+        }
+        Ok(())
+    };
+    check_toggle()?;
+
+    // Wrapping a long line above the viewport should not shift the visible lines.
+    let editor = focus_at_start(&window)?;
+    editor.fill("word ".repeat(100))?;
+    editor.scroll_pixels(Vector::new(0.0, -47.0))?;
+    window.run_until_idle()?;
+    check_toggle()
+}
+
+#[test]
+fn wrapping_and_direction_change_the_layout() -> Result<()> {
+    let app = page_app()?;
+    let window = app.main_window()?;
+    let editor = focus_at_start(&window)?;
+    // Force a real line break even at the default wide window size.
+    editor.fill("word ".repeat(100))?;
+    window.run_until_idle()?;
     let unwrapped = inspector(&window, ON_SCREEN_NAME);
 
     window

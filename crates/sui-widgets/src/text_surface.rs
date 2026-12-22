@@ -136,7 +136,7 @@ pub struct TextSurfaceStatus {
     pub selected_chars: usize,
     /// The text an input method is composing, until it is committed.
     pub composition: Option<String>,
-    /// The document lines on screen, from 0.
+    /// The document lines at least partly on screen, from 0.
     pub visible_lines: Range<usize>,
     pub line_count: usize,
     /// The text's length in bytes.
@@ -294,11 +294,19 @@ impl TextSurface {
     /// Wrap lines to the surface's width, or not. Callers measure the
     /// surface again afterwards.
     pub fn set_wrap(&mut self, wrap: TextWrap) {
-        self.wrap = wrap;
-        if self.wrap != TextWrap::NoWrap {
-            let scroll_y = self.editor.scroll_y();
-            self.editor.set_scroll(0.0, scroll_y);
+        if self.wrap == wrap {
+            return;
         }
+        // The next measure starts with one row per document line. Remove
+        // extra wrapped rows above the view, keeping the first visible line
+        // and the offset within its visible row.
+        let mut scroll_y = self.editor.scroll_y();
+        if let Some((line, offset)) = self.scroll_anchor() {
+            let height = self.line_height();
+            scroll_y = line as f32 * height + offset % height;
+        }
+        self.editor.set_scroll(0.0, scroll_y);
+        self.wrap = wrap;
         self.invalidate_line_layouts();
     }
 
@@ -482,7 +490,7 @@ impl TextSurface {
     /// The document lines on screen, whether lines wrap or not.
     fn visible_document_lines(&self) -> Range<usize> {
         let visible = self.visible_line_range(self.viewport_height);
-        if self.has_line_layout_cache() {
+        if self.has_line_layout_cache() || visible.is_empty() {
             return visible;
         }
         let Some(layout) = self.layout.as_ref() else {
@@ -1757,54 +1765,34 @@ impl TextSurface {
     }
 
     fn line_range_with_overdraw(&self, viewport_height: f32, overdraw: f32) -> Range<usize> {
-        if self.has_line_layout_cache() {
-            if viewport_height <= 0.0 {
-                return 0..0;
-            }
+        if viewport_height <= 0.0 {
+            return 0..0;
+        }
 
-            let visible_top = (self.editor.scroll_y() - overdraw).max(0.0);
-            let visible_bottom = self.editor.scroll_y() + viewport_height + overdraw;
-            if self.line_tops.len() > 1 {
-                let start = self.line_index_for_y(visible_top);
-                let end = (self.line_index_for_y(visible_bottom) + 1)
-                    .min(self.line_count())
-                    .max(start + usize::from(start < self.line_count()));
-                return start.min(self.line_count())..end;
+        // Count a row only if it overlaps the viewport. A row that ends
+        // at the top or starts at the bottom is entirely outside it.
+        let visible_top = (self.editor.scroll_y() - overdraw).max(0.0);
+        let visible_bottom = self.editor.scroll_y() + viewport_height + overdraw;
+        if self.has_line_layout_cache() {
+            let count = self.line_count();
+            if !self.line_tops.is_empty() {
+                let start = self.line_tops[1..].partition_point(|&bottom| bottom <= visible_top);
+                let end = self.line_tops[..count].partition_point(|&top| top < visible_bottom);
+                return start..end;
             }
-            let line_height = self.line_height().max(1.0);
-            let start = (visible_top / line_height).floor() as usize;
-            let end = ((visible_bottom / line_height).ceil() as usize + 1)
-                .min(self.line_count())
-                .max(start + usize::from(start < self.line_count()));
-            return start.min(self.line_count())..end;
+            let height = self.line_height();
+            let start = (visible_top / height).floor() as usize;
+            let end = (visible_bottom / height).ceil() as usize;
+            return start.min(count)..end.min(count);
         }
 
         let Some(layout) = self.layout.as_ref() else {
             return 0..0;
         };
-        if layout.lines().is_empty() || viewport_height <= 0.0 {
-            return 0..0;
-        }
-
-        let visible_top = (self.editor.scroll_y() - overdraw).max(0.0);
-        let visible_bottom = self.editor.scroll_y() + viewport_height + overdraw;
-        let mut start = 0usize;
-        while start < layout.lines().len() {
-            if layout.lines()[start].rect.max_y() >= visible_top {
-                break;
-            }
-            start += 1;
-        }
-
-        let mut end = start;
-        while end < layout.lines().len() {
-            if layout.lines()[end].rect.y() > visible_bottom {
-                break;
-            }
-            end += 1;
-        }
-
-        start..end.max(start + usize::from(start < layout.lines().len()))
+        let lines = layout.lines();
+        let start = lines.partition_point(|line| line.rect.max_y() <= visible_top);
+        let end = lines.partition_point(|line| line.rect.y() < visible_bottom);
+        start..end
     }
 
     fn visible_line_range(&self, viewport_height: f32) -> Range<usize> {
@@ -2706,6 +2694,43 @@ mod tests {
                 .and_then(|text| text.resolve(output.frame.text_layout_registry.as_ref()))
                 .is_some_and(|layout| layout.text() == "line 00")
         );
+    }
+
+    #[test]
+    fn visible_lines_include_partial_rows_but_exclude_rows_touching_the_edges() {
+        for wrap in [TextWrap::NoWrap, TextWrap::Word, TextWrap::Character] {
+            let status = Signal::new(TextSurfaceStatus::default());
+            let surface = TextSurface::new("Editor")
+                .value("one\ntwo\nthree\nfour\nfive")
+                .wrap(wrap)
+                .padding(Insets::ZERO)
+                .min_height(0.0)
+                .text_style(TextStyle {
+                    font_size: 14.0,
+                    line_height: 20.0,
+                    ..TextStyle::default()
+                })
+                .status(status.clone());
+            let (mut runtime, window_id) = build_runtime(
+                crate::SizedBox::new()
+                    .size(Size::new(320.0, 40.0))
+                    .child(surface),
+            );
+            runtime.render(window_id).unwrap();
+            assert_eq!(status.get().visible_lines, 0..2, "{wrap:?}");
+
+            // A one-pixel scroll exposes the third line. After a full row,
+            // the first line is entirely above the viewport.
+            for (dy, expected) in [(1.0, 0..3), (19.0, 1..3), (100.0, 3..5)] {
+                let mut event = PointerEvent::new(PointerEventKind::Scroll, Point::new(10.0, 10.0));
+                event.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -dy)));
+                runtime
+                    .handle_event(window_id, Event::Pointer(event))
+                    .unwrap();
+                runtime.render(window_id).unwrap();
+                assert_eq!(status.get().visible_lines, expected, "{wrap:?}, dy={dy}");
+            }
+        }
     }
 
     #[test]
