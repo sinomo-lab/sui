@@ -1382,6 +1382,10 @@ struct WindowState {
     /// these times: when motion that changes their layout ends.
     motion_ends: HashMap<(WidgetId, InvalidationKind), Vec<f64>>,
     frame_pacing: FramePacing,
+    /// Layout and paint still need the presentation time of the final frame
+    /// after the scheduler has retired the last motion.
+    last_presentation_time: f64,
+    /// Used for frame deltas and timer deadlines. Resets when animation stops.
     last_animation_frame_time: Option<f64>,
     next_animation_frame_index: u64,
     pending_animation_wake_count: usize,
@@ -1487,6 +1491,7 @@ impl WindowState {
             active_motions: HashMap::new(),
             motion_ends: HashMap::new(),
             frame_pacing: FramePacing::Timer,
+            last_presentation_time: 0.0,
             last_animation_frame_time: None,
             next_animation_frame_index: 0,
             pending_animation_wake_count: 0,
@@ -2342,8 +2347,7 @@ impl WindowState {
     /// The time the frame being produced represents: the latest animation
     /// frame's (expected presentation) time, or the current time.
     fn frame_time(&self) -> f64 {
-        self.last_animation_frame_time
-            .map_or(self.last_tick_time, |frame| frame.max(self.last_tick_time))
+        self.last_presentation_time.max(self.last_tick_time)
     }
 
     /// Start an animation frame at `frame_time`: deliver frame events to the
@@ -2372,6 +2376,7 @@ impl WindowState {
                 })
             })
             .collect();
+        self.last_presentation_time = frame_time;
         self.last_animation_frame_time = Some(frame_time);
         self.tick_motions(frame_time);
         if self.delivering_animation_frames.is_empty() && !self.wants_animation_frame() {

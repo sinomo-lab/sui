@@ -7244,6 +7244,34 @@ fn motion_repaints_its_widget_each_frame_without_frame_events() {
 }
 
 #[test]
+fn final_display_frame_paints_at_the_time_that_finished_motion() {
+    let MotionHarness {
+        mut runtime,
+        window_id,
+        painted,
+        ..
+    } = build_motion_runtime();
+    runtime
+        .set_frame_pacing(window_id, FramePacing::Display)
+        .unwrap();
+    runtime.render(window_id).unwrap();
+    press(&mut runtime, window_id);
+
+    // The 100 ms transition ends on screen before the next refresh.
+    runtime.tick(0.090);
+    assert!(
+        runtime
+            .begin_animation_frame(window_id, 0.105)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!runtime.has_pending_animation_frames(window_id).unwrap());
+    runtime.tick(0.091);
+    runtime.render(window_id).unwrap();
+    assert_eq!(painted.borrow().last(), Some(&1.0));
+}
+
+#[test]
 fn display_paced_frames_carry_the_presentation_time() {
     let (mut runtime, window_id, state) = build_animation_wake_runtime(false);
     runtime

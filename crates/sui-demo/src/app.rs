@@ -5584,6 +5584,53 @@ final_max_luminance={final_max_luminance}
     }
 
     #[test]
+    fn closing_a_tab_finishes_the_slide_on_the_last_display_frame() -> Result<()> {
+        let shell = DevBrowserShell::with_initial_demo(
+            WindowRenderOptions::new(true, 1.0),
+            Some(WIDGET_BOOK_TAB_LABEL),
+        );
+        let editor = shell
+            .demos
+            .iter()
+            .position(|demo| demo.title == THEME_EDITOR_TAB_LABEL)
+            .unwrap();
+        shell.state.open_demo(editor);
+        let mut runtime = finish_dev_application(shell.into_root()).build()?;
+        let window_id = runtime.window_ids()[0];
+        runtime.set_frame_pacing(window_id, sui::FramePacing::Display)?;
+        let before = runtime.render(window_id)?;
+        let x =
+            |output: &RenderOutput, name| find_top_tab_button(&output.semantics, name).bounds.x();
+        let first = x(&before, WIDGET_BOOK_TAB_LABEL);
+        let second = x(&before, THEME_EDITOR_TAB_LABEL);
+        let plus = x(&before, "Open demo");
+        let close = find_top_tab_button(&before.semantics, "Close Widget book tab");
+        click_runtime_point(&mut runtime, window_id, center_of(close.bounds));
+        runtime.render(window_id)?;
+
+        // The desktop prepares each frame one refresh before it reaches the screen.
+        let mut display_frame = |presentation: f64| -> Result<RenderOutput> {
+            runtime.tick(presentation - 1.0 / 60.0);
+            for event in runtime.begin_animation_frame(window_id, presentation)? {
+                runtime.handle_event(window_id, event)?;
+            }
+            assert!(runtime.needs_render(window_id)?);
+            runtime.render(window_id)
+        };
+        let duration = DefaultTheme::default().motion.exit_spec().duration();
+        let mid = display_frame(duration * 0.5)?;
+        let moving = x(&mid, THEME_EDITOR_TAB_LABEL);
+        assert!(first < moving && moving < second);
+        assert!(x(&mid, "Open demo") < plus);
+
+        let end = display_frame(duration + 0.001)?;
+        assert!(!runtime.has_pending_animation_frames(window_id)?);
+        assert_eq!(x(&end, THEME_EDITOR_TAB_LABEL), first);
+        assert!((x(&end, "Open demo") - (plus - (second - first))).abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
     fn closing_a_tab_moves_the_open_button_after_the_remaining_tabs() -> Result<()> {
         let app = TestApp::new(|| build_dev_application().build())?;
         let window = app.main_window()?;
