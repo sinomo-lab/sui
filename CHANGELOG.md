@@ -4,63 +4,92 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## [Unreleased]
+## [0.8.2] - 2026-12-22
 
-### Themes
+Scroll views reuse painted rows, dotted grids take one draw command, and
+brush strokes can update a small region of a canvas. Switching themes now
+refreshes text colors in bare fields. Toggling line wrapping keeps the first
+visible document line in view.
+
+### Upgrading from 0.8.1
+
+Update the SUI crates together to `0.8.2`.
+
+- If you match `WidgetShader` exhaustively, add an arm for
+  `WidgetShader::DotGrid { .. }`. The shader draws the repeating dots in
+  `CanvasGridStyle::Dots`, including the grid behind a node graph.
+- If a custom widget returns `true` from `Widget::supports_output_reuse`,
+  the runtime can now move its painted output without calling `paint`.
+  Draw relative to the widget's bounds. If the drawing depends on its
+  absolute position in the window, return `false` (the default).
+
+### Widgets and themes
 
 - `FloatingWorkspace::scroll_bar_colors` and
   `FloatingWorkspace::scroll_bar_colors_with_theme` set the colors of the
-  scroll bars a view's frame shows when its content overflows it. Until now
-  those bars could only follow the workspace's theme.
+  scroll bars that appear when a view overflows its frame. Previously, those
+  bars always used the workspace's theme.
+- `VirtualScrollView::overscan_fraction` sets how much content stays active
+  above and below the viewport. The default remains 0.75 viewport heights on
+  each side. The widget book uses 0.25 to keep fewer offscreen stories active.
+- Custom widgets can use `ctx.inherited_shared::<T>()` to share an `Rc<T>`
+  snapshot of an inherited value such as a theme. The same observation rules
+  apply as for `ctx.inherited::<T>()`.
 
 ### Performance
 
-Scrolling does less work on each frame.
+- `ScrollView` and `VirtualScrollView` can move unchanged rows by whole
+  device pixels without repainting them, even as a virtual view measures
+  newly visible rows with estimated heights. Both views opt into output
+  reuse unless a reader supplies their theme. Widgets that paint under
+  their own transform still repaint when they move.
+- A widget in `LayerCompositionMode::Scroll` can request measurement,
+  arrangement or a partial repaint and keep the output of children that
+  only moved. A full repaint still paints the whole subtree. Requests from
+  rows that the view does not draw no longer force a full window repaint.
+- The renderer can offset existing geometry on the GPU when every point
+  moves by the same whole number of device pixels. It rebuilds geometry
+  under transforms and path clips, and where content crosses the edge of
+  a stationary clip.
+- Rebuilding a widget subtree reuses text layouts for unchanged labels,
+  along with storage for layout, painting and accessibility. The renderer
+  skips offscreen paths and text before building draw packets. Repeated
+  reads of an observed value no longer scan the widget's subscriptions.
+- After the first frame, the native renderer prepares the widget shader and
+  gradient pipelines in the background. On native targets,
+  `LayoutContext::prepare_emphasis` lets an application start matching fonts
+  for headings and emphasized text before they appear.
+- `PixelCanvas` packs and uploads the bounding rectangle of an edit when
+  the texture holds the previous revision. A new texture, a skipped revision
+  or a change of compositing source still needs the full image. Exports
+  always include the whole bitmap. `RegisteredImage::with_rgba8_region`
+  makes the same kind of update available for RGBA8 images without mipmaps.
+- On Windows, SUI sends AccessKit just the changed nodes and text runs when
+  the accessibility tree is stable. Changes to focus or tree structure still
+  trigger a full update.
 
-- A widget that opts into output reuse with `Widget::supports_output_reuse`
-  and that a scroll only moved keeps what it painted. The runtime draws that
-  output where the widget now stands and does not call its `paint`. This holds
-  for a move by a whole number of device pixels of a widget that draws under
-  no transform of its own; any other move paints as before. What such a widget
-  draws must therefore not depend on where it stands. Widgets under one that
-  has not opted in are painted on every frame, as before.
-- `ScrollView` and `VirtualScrollView` no longer ask for everything under them
-  to be painted when they scroll, nor does a `VirtualScrollView` with
-  estimated item heights when it measures the rows a scroll brings in.
-  `VirtualScrollView` opts into output reuse as `ScrollView` does, unless a
-  reader supplies its theme, so the widgets under it can keep their output
-  too. A widget in `LayerCompositionMode::Scroll` that requests a measure, an
-  arrange or a paint of part of its area keeps the painted output of the
-  widgets under it that moved, and a transform request keeps the output of
-  everything under its target. A request to paint the whole widget still
-  paints all it holds.
-- Requests from widgets that are not drawn, such as rows a scroll moved out
-  of a virtual list or rows the list measured before it shows them, no longer
-  make the window paint everything again.
-- The renderer draws content that only moved from the geometry it built for
-  it, offset on the GPU, where it built the geometry again on every frame of a
-  scroll. Every position in the content must have moved by exactly the same
-  whole number of device pixels, so what is drawn does not depend on where
-  the geometry was built. Content is also built again when it draws under a
-  transform or a path clip, and while it crosses the edge of a clip that stays
-  in place, such as the edge of a scroll view.
-- A read of an observed value that repeats, as a theme read does on every
-  paint, takes the subscription registry once and no longer scans the widget's
-  subscriptions.
-- The renderer normalizes each retained text packet once per frame, a moved
-  scene keeps its bounds without visiting its commands, and comparing two
-  layouts no longer walks up the graph for every widget that moved.
+In the [December 21 web demo tests](docs/plans/rendering-performance-plan.md#web-retest),
+the 95th percentile of frame callback time while painting with a brush fell
+from 16.83 ms to 2.46 ms on one machine. The same tests showed no consistent
+improvement in frame cadence for the widget book or the animation demo.
 
 ### Fixed
 
-- Text is drawn again when only its color changed. A `TextLayout`'s version
-  covered how the text was shaped and left its colors out, so a draw of the
-  same text in another color was recorded as before, and a renderer kept what
-  it had drawn for the layer. A field with `FieldAppearance::Bare`, which
-  draws nothing but its text, kept the ink of the theme it was first drawn in
-  after its theme changed. The version now covers the colors of the layout's
-  text too. Layouts that differ only in color still share what was shaped and
-  keep the same `TextLayoutId`, and now have different versions.
+- The renderer redraws text when only its color changes. A field with
+  `FieldAppearance::Bare` could keep its old text color after a theme change.
+  Layouts that differ only in color still share the shaped text and the
+  same `TextLayoutId`, but now have distinct versions.
+- Scrolling keeps transformed children aligned with their parent. Zooming a
+  child no longer scales the distance it moves during a scroll.
+- Layout and paint use the last animation frame's presentation time even
+  after the scheduler goes idle. The demo's tab strip now settles into its
+  final position without waiting for another input event.
+- `TextSurface` keeps the first visible document line and consistent line
+  spacing when wrapping changes. Tall glyphs no longer shift the baseline
+  or caret on lines that still fit in one row.
+- `TextSurfaceStatus::visible_lines` includes partially visible document
+  lines and excludes rows that only touch the viewport edge. The demo's
+  **On screen** count follows the same rule with and without wrapping.
 
 ## [0.8.1] - 2026-12-20
 
@@ -1253,3 +1282,4 @@ Initial public alpha release of the Rust workspace.
 [0.7.1]: https://github.com/sinomo-lab/sui/compare/v0.7.0...v0.7.1
 [0.8.0]: https://github.com/sinomo-lab/sui/compare/v0.7.1...v0.8.0
 [0.8.1]: https://github.com/sinomo-lab/sui/compare/v0.8.0...v0.8.1
+[0.8.2]: https://github.com/sinomo-lab/sui/compare/v0.8.1...v0.8.2

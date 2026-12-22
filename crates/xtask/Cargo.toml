@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-version = "0.8.1"
+version = "0.8.2"
 description = "Development and release automation for the SUI workspace."
 authors.workspace = true
 categories.workspace = true
