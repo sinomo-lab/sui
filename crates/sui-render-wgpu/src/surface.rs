@@ -339,7 +339,7 @@ impl WgpuRenderer {
 
         let shared = self
             .shared
-            .as_ref()
+            .as_mut()
             .expect("renderer shared state initialized");
         let default_capabilities = DisplayCapabilities::default();
         let default_color_management = ColorManagementMode::default();
@@ -353,6 +353,15 @@ impl WgpuRenderer {
             default_capabilities.clone(),
             default_color_management,
         )?;
+
+        #[cfg(target_os = "android")]
+        shared.prepare_initial_pipelines(
+            if output_transform_requires_intermediate(output_strategy) {
+                wgpu::TextureFormat::Rgba16Float
+            } else {
+                config.format
+            },
+        );
 
         Ok(SurfaceState {
             window,

@@ -77,6 +77,40 @@ fn pipeline_preparation_deduplicates_and_respects_target_format() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn first_frame_pipelines_are_reused_only_for_the_prepared_variant() {
+    use crate::gpu::PipelineKind;
+    use crate::output::SdrFit;
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let shared = renderer.shared.as_mut().unwrap();
+    shared.offscreen = false;
+    shared.pipelines.clear();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    shared.prepare_initial_pipelines(format);
+    let jobs = shared.preparing.clone();
+    assert_eq!(jobs.len(), 3);
+    shared.prepare_initial_pipelines(format);
+    shared.sdr_fit = SdrFit::RollOff;
+    let other = shared.rounded_rect_pipeline(format).clone();
+    assert_eq!(shared.preparing.len(), 3);
+    shared.sdr_fit = SdrFit::Clip;
+    for kind in [
+        PipelineKind::RoundedRect,
+        PipelineKind::TextAtlas,
+        PipelineKind::AnalyticPath,
+    ] {
+        let dual = kind == PipelineKind::TextAtlas && shared.dual_source_blending_enabled;
+        let job = &jobs[&(format, kind, SdrFit::Clip, dual)];
+        let pipeline = shared.pipeline_for(format, kind);
+        assert_eq!(job.get(), Some(pipeline));
+        assert_ne!(pipeline, &other);
+    }
+    shared.prepare_initial_pipelines(format);
+    assert!(shared.preparing.is_empty());
+}
+
+#[test]
 fn procedural_grid_matches_clipped_circles_and_repeats_at_far_edge() {
     use sui_core::Vector;
     use sui_scene::WidgetShader;

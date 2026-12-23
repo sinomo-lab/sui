@@ -207,8 +207,29 @@ impl SharedRenderer {
     /// Each key has its own cell, so a gradient never waits for the picker.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_pipelines(&mut self, format: wgpu::TextureFormat) {
+        self.prepare_pipeline_group(
+            format,
+            &[PipelineKind::WidgetShader, PipelineKind::GradientRect],
+        );
+    }
+
+    /// Compile the common Android first-frame pipelines concurrently with
+    /// layout. Each worker owns only GPU resources, never the native surface.
+    #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn prepare_initial_pipelines(&mut self, format: wgpu::TextureFormat) {
+        for kind in [
+            PipelineKind::RoundedRect,
+            PipelineKind::TextAtlas,
+            PipelineKind::AnalyticPath,
+        ] {
+            self.prepare_pipeline_group(format, &[kind]);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepare_pipeline_group(&mut self, format: wgpu::TextureFormat, kinds: &[PipelineKind]) {
         let mut jobs = Vec::new();
-        for kind in [PipelineKind::WidgetShader, PipelineKind::GradientRect] {
+        for &kind in kinds {
             let key = self.pipeline_key(format, kind);
             if !self.pipelines.contains_key(&key) && !self.preparing.contains_key(&key) {
                 let ready = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -239,10 +260,7 @@ impl SharedRenderer {
     ) -> &wgpu::RenderPipeline {
         let key = self.pipeline_key(format, kind);
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(
-            kind,
-            PipelineKind::WidgetShader | PipelineKind::GradientRect
-        ) && !self.preparing.is_empty()
+        if !self.preparing.is_empty()
             && let Some(ready) = self.preparing.remove(&key)
         {
             // Only wait if this exact variant is already being built. An

@@ -1184,10 +1184,11 @@ impl DesktopApp {
             {
                 accesskit_snapshot.synchronized = false;
             }
-            // Interop clients may create GPU resources during initial layout.
-            // Keep their context available at the original boundary; ordinary
-            // windows can overlap device setup with the size/DPI layout below.
-            let prepare_in_background = self.renderer.external_texture_registry().is_none();
+            // Interop clients need their GPU context during layout. Android
+            // creates its device synchronously, so register the resumed surface
+            // early and overlap pipeline compilation with layout instead.
+            let prepare_in_background =
+                !cfg!(target_os = "android") && self.renderer.external_texture_registry().is_none();
             if prepare_in_background {
                 self.renderer
                     .prepare_window(window_id, Arc::clone(&window))?;
