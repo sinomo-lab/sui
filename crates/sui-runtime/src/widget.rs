@@ -1489,7 +1489,13 @@ impl WidgetPod {
         // - otherwise a pod whose own id is listed dirty re-measures, while a clean
         //   pod measured before under identical constraints returns its cached size
         //   without recursing.
-        let force = parent_ctx.child_force();
+        // The window starts layout with a context bearing the root's own ID.
+        // Its local invalidation must not also count as a forced ancestor.
+        let force = if parent_ctx.widget_id == self.id {
+            parent_ctx.force
+        } else {
+            parent_ctx.child_force()
+        };
         let must_remeasure = self.invalidate_probes(parent_ctx);
         // A widget that now stands in another scope of inherited values is
         // measured again, and so is everything under it as the measure
@@ -3327,8 +3333,8 @@ impl EventCtx {
 /// - `dirty`: pods that must recompute their own measure — the changed widgets
 ///   plus every ancestor on the path from the root (an ancestor's layout can
 ///   depend on a descendant's size).
-/// - `subtree_roots`: the changed widgets themselves; entering their children
-///   forces the whole subtree to re-measure, because the change is inside them.
+/// - `subtree_roots`: the changed widgets themselves. By default their
+///   descendants also measure again, since a parent may have mutated them.
 static NEXT_MEASURE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
@@ -3423,6 +3429,7 @@ pub struct MeasureCtx {
     scope: Rc<MeasureScope>,
     /// Whether the pod this ctx belongs to is inside a forced subtree.
     force: bool,
+    retain_child_measurements: bool,
     probing: bool,
     query_cache: Option<crate::measure_cache::SharedQueryCache>,
     query_context: Option<crate::measure_cache::QueryContext>,
@@ -3472,6 +3479,7 @@ impl MeasureCtx {
             wake_requests: Vec::new(),
             scope,
             force,
+            retain_child_measurements: false,
             probing: false,
             query_cache: None,
             query_context: None,
@@ -3528,11 +3536,17 @@ impl MeasureCtx {
         &self.scope
     }
 
-    /// Whether the *children* of this pod must be force-remeasured: either this
-    /// pod is already inside a forced subtree, or this pod is itself a changed
-    /// widget whose subtree must be rebuilt.
+    /// Allow clean children to reuse measurements when this widget itself
+    /// was invalidated. Call only when each retained child tracks its own
+    /// inputs and the parent replaces children whose inputs it changes.
+    /// Ancestor invalidations, dirty children, new constraints and changes
+    /// to the inherited layout context still require fresh measurements.
+    pub fn retain_child_measurements(&mut self) {
+        self.retain_child_measurements = true;
+    }
+
     pub(crate) fn child_force(&self) -> bool {
-        self.force || self.scope.forces_subtree(self.widget_id)
+        self.force || (!self.retain_child_measurements && self.scope.forces_subtree(self.widget_id))
     }
 
     /// Build the measure ctx for a child pod, carrying the shared scope and the
@@ -5770,6 +5784,45 @@ mod tests {
             100.0,
             "a scalar cache hit did not restore the final layout state"
         );
+    }
+
+    #[test]
+    fn retaining_child_measurements_only_relaxes_the_parents_own_invalidation() {
+        struct RetainingParent(WidgetPod);
+        impl Widget for RetainingParent {
+            fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+                ctx.retain_child_measurements();
+                self.0.probe_measure(ctx, constraints);
+                self.0.measure(ctx, constraints)
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let child = WidgetPod::new(CountingChild {
+            measures: calls.clone(),
+        });
+        let child_id = child.id();
+        let mut parent = WidgetPod::new(RetainingParent(child));
+        let parent_id = parent.id();
+        let root = WidgetId::new(u64::MAX);
+        let mut measure = |scope, width| {
+            calls.set(0);
+            let mut ctx = scoped_measure_ctx(root, scope);
+            parent.measure(&mut ctx, Constraints::tight(Size::new(width, 10.0)));
+            calls.get()
+        };
+        let local = || MeasureScope::scoped([parent_id].into(), [parent_id].into());
+        assert_eq!(measure(MeasureScope::force_all(), 100.0), 2);
+        assert_eq!(
+            measure(local(), 100.0),
+            0,
+            "reuse both the probe and the committed size"
+        );
+        assert_eq!(measure(local(), 80.0), 2, "width changed");
+        let both = MeasureScope::scoped([parent_id, child_id].into(), [parent_id, child_id].into());
+        assert_eq!(measure(both, 80.0), 2, "the child is independently dirty");
+        let ancestor = MeasureScope::scoped([root].into(), [root].into());
+        assert_eq!(measure(ancestor, 80.0), 2, "an ancestor forces the subtree");
+        assert_eq!(measure(MeasureScope::force_all(), 80.0), 2);
     }
 
     #[test]

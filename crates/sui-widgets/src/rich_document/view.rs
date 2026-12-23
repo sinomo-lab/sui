@@ -742,6 +742,9 @@ impl RichDocumentView {
         self.theme.follow(ctx);
         let _ = ctx.observe(self.model.structure_observable());
         self.sync_blocks();
+        // Each retained block observes its own signal. A change to the
+        // document's order alone does not invalidate its siblings' sizes.
+        ctx.retain_child_measurements();
         let child_constraints =
             Constraints::new(Size::ZERO, Size::new(constraints.max.width, f32::INFINITY));
         let mut width = 0.0_f32;
@@ -4640,6 +4643,44 @@ mod tests {
         runtime.render(window_id).unwrap();
         assert_eq!(measures.get(), 0);
         assert!(state.content_size().height > height);
+
+        let height = state.content_size().height;
+        model.append_markdown("\n\nNew paragraph");
+        runtime.render(window_id).unwrap();
+        assert_eq!(measures.get(), 0, "adding a sibling keeps the prefix clean");
+        assert!(state.content_size().height > height);
+    }
+
+    #[test]
+    fn coalesced_block_change_and_append_remeasure_only_the_changed_renderer() {
+        let registry = RichDocumentRendererRegistry::new();
+        let measures = Rc::new(Cell::new(0));
+        registry.register("extension:tool-call", {
+            let measures = Rc::clone(&measures);
+            move |context: RichDocumentRenderContext| ExtensionProbe {
+                block: context.block,
+                measures: Some(Rc::clone(&measures)),
+            }
+        });
+        let model = RichDocumentModel::new();
+        let changed = model.append_extension(RichExtensionBlock::new("tool-call", "Pending"));
+        model.append_extension(RichExtensionBlock::new("tool-call", "Stable"));
+        let (mut runtime, window) =
+            runtime(RichDocumentView::new(model.clone()).renderer_registry(registry));
+        let first = runtime.render(window).unwrap();
+        let id = node(&first.semantics, SemanticsRole::Status, "Custom: Pending").id;
+        measures.set(0);
+        model.update_structured(
+            changed,
+            RichDocumentBlockKind::Extension(RichExtensionBlock::new("tool-call", "Ready")),
+        );
+        model.append_markdown("Next");
+        let next = runtime.render(window).unwrap();
+        assert_eq!(measures.get(), 1);
+        assert_eq!(
+            node(&next.semantics, SemanticsRole::Status, "Custom: Ready").id,
+            id
+        );
     }
 
     #[test]
