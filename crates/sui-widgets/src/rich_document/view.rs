@@ -428,6 +428,7 @@ pub struct RichDocumentView {
     style: Rc<RichDocumentStyle>,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     blocks: HashMap<RichBlockId, RetainedBlock>,
+    synced_revision: Option<u64>,
     order: Vec<RichBlockId>,
     /// The space each block of `order` has above it on top of the gap
     /// between blocks.
@@ -455,6 +456,7 @@ impl RichDocumentView {
             style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
             highlighter: Rc::new(BasicSyntaxHighlighter),
             blocks: HashMap::new(),
+            synced_revision: None,
             order: Vec::new(),
             space_above: Vec::new(),
             measured_heights: HashMap::new(),
@@ -601,12 +603,17 @@ impl RichDocumentView {
             Some(source) => source(theme),
             None => RichDocumentStyle::article(theme),
         };
+        let revision = self.model.revision();
         if theme != self.block_theme || style != *self.style {
             // Blocks are built for one theme and style: start them over.
             self.block_theme = theme;
             self.style = Rc::new(style);
             self.blocks.clear();
             self.measured_heights.clear();
+        } else if self.synced_revision == Some(revision) {
+            // A width probe and its final layout can share the block tree.
+            // Each still measures against its own constraints below.
+            return;
         }
         let blocks = self.model.blocks();
         let order = blocks.iter().map(|block| block.id).collect::<Vec<_>>();
@@ -671,6 +678,46 @@ impl RichDocumentView {
         }
         self.order = order;
         self.state.set_order(self.order.clone());
+        self.synced_revision = Some(revision);
+    }
+
+    fn measure_blocks(
+        &mut self,
+        ctx: &mut MeasureCtx,
+        constraints: Constraints,
+        probe: bool,
+    ) -> Size {
+        self.theme.follow(ctx);
+        let _ = ctx.observe(self.model.structure_observable());
+        self.sync_blocks();
+        let child_constraints =
+            Constraints::new(Size::ZERO, Size::new(constraints.max.width, f32::INFINITY));
+        let mut width = 0.0_f32;
+        let mut height = 0.0_f32;
+        for (index, id) in self.order.iter().enumerate() {
+            let gap = self.gap_before(index);
+            let Some(block) = self.blocks.get_mut(id) else {
+                continue;
+            };
+            let size = if probe {
+                block.pod.probe_measure(ctx, child_constraints)
+            } else {
+                let size = block.pod.measure(ctx, child_constraints);
+                self.measured_heights.insert(*id, size.height);
+                size
+            };
+            width = width.max(size.width);
+            height += gap + size.height;
+            // With a fixed width and the height limit reached, later blocks
+            // cannot change the clamped size. Always commit the full document.
+            if probe
+                && constraints.min.width == constraints.max.width
+                && height >= constraints.max.height
+            {
+                break;
+            }
+        }
+        constraints.clamp(Size::new(width, height))
     }
 
     /// The space between the block at `index` of `order` and the one
@@ -1060,29 +1107,22 @@ impl Widget for RichDocumentView {
         }
     }
 
+    fn clamps_probe_height(&self) -> bool {
+        // Blocks always receive unbounded height. Only the document is clamped.
+        true
+    }
+
+    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.measure_blocks(ctx, constraints, true)
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        self.theme.follow(ctx);
-        let _ = ctx.observe(self.model.structure_observable());
-        self.sync_blocks();
-        let child_constraints =
-            Constraints::new(Size::ZERO, Size::new(constraints.max.width, f32::INFINITY));
-        let mut width = 0.0_f32;
-        let mut height = 0.0_f32;
-        for (index, id) in self.order.iter().enumerate() {
-            let gap = self.gap_before(index);
-            let Some(block) = self.blocks.get_mut(id) else {
-                continue;
-            };
-            let size = block.pod.measure(ctx, child_constraints);
-            width = width.max(size.width);
-            height += gap + size.height;
-            self.measured_heights.insert(*id, size.height);
-        }
+        let size = self.measure_blocks(ctx, constraints, false);
         let selection = self.state.selection();
         if let (Some(anchor), Some(focus)) = (selection.anchor, selection.focus) {
             self.update_selection(anchor, focus);
         }
-        constraints.clamp(Size::new(width, height))
+        size
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -4489,6 +4529,65 @@ mod tests {
             .id,
             widget_id
         );
+    }
+
+    #[test]
+    fn shrinking_document_releases_its_gutter_and_scroll_offset() {
+        let model = RichDocumentModel::from_markdown("long line ".repeat(100));
+        let state = ScrollState::new();
+        let (mut runtime, window_id) = runtime(SizedBox::new().size(Size::new(240.0, 80.0)).child(
+            ScrollView::vertical(RichDocumentView::new(model.clone())).state(state.clone()),
+        ));
+        runtime.render(window_id).unwrap();
+        model.append_markdown("more");
+        runtime.render(window_id).unwrap();
+        assert!(state.viewport_size().width < 240.0);
+        state.set_offset(Vector::new(0.0, 60.0));
+        model.set_markdown("short");
+        runtime.render(window_id).unwrap();
+        assert_eq!(state.viewport_size(), Size::new(240.0, 80.0));
+        assert_eq!(state.current_offset(), Vector::ZERO);
+    }
+
+    #[test]
+    fn scrolling_document_reuses_prefix_measurements_when_the_tail_changes() {
+        let registry = RichDocumentRendererRegistry::new();
+        let measures = Rc::new(Cell::new(0));
+        let renderer_measures = Rc::clone(&measures);
+        registry.register(
+            "extension:tool-call",
+            move |context: RichDocumentRenderContext| ExtensionProbe {
+                block: context.block,
+                measures: Some(Rc::clone(&renderer_measures)),
+            },
+        );
+        let model = RichDocumentModel::new();
+        for _ in 0..32 {
+            model.append_extension(RichExtensionBlock::new("tool-call", "Stable prefix"));
+        }
+        model.append_markdown("Streaming");
+        let state = ScrollState::new();
+        let view = RichDocumentView::new(model.clone()).renderer_registry(registry);
+        let (mut runtime, window_id) = runtime(
+            SizedBox::new()
+                .size(Size::new(240.0, 80.0))
+                .child(ScrollView::vertical(view).state(state.clone())),
+        );
+        runtime.render(window_id).unwrap();
+        assert!(state.viewport_size().width < 240.0);
+        let height = state.content_size().height;
+        measures.set(0);
+        model.append_markdown(" more");
+        runtime.render(window_id).unwrap();
+        assert!(
+            measures.get() < 32,
+            "the overflow probe must stop at the viewport"
+        );
+        measures.set(0);
+        model.append_markdown(&" words that wrap onto several lines".repeat(8));
+        runtime.render(window_id).unwrap();
+        assert_eq!(measures.get(), 0);
+        assert!(state.content_size().height > height);
     }
 
     #[test]

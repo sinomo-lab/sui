@@ -1316,6 +1316,12 @@ impl WidgetPod {
         self.translate_descendants(delta);
     }
 
+    /// Whether this widget opts into height-clamped size probes.
+    /// See [`Widget::clamps_probe_height`].
+    pub fn clamps_probe_height(&self) -> bool {
+        self.widget.clamps_probe_height()
+    }
+
     /// Query a size without requiring the widget's retained layout to match it.
     ///
     /// Keep four recent results locally, backed by the window's bounded query
@@ -1371,7 +1377,7 @@ impl WidgetPod {
             && prior.min.height == 0.0
             && prior.max.width == constraints.max.width
             && prior.min.width == constraints.min.width
-            && self.widget.clamps_probe_height()
+            && self.clamps_probe_height()
         {
             crate::layout_work::record(|work| work.probe_cache_hits += 1);
             return constraints.clamp(size);

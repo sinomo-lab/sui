@@ -5737,7 +5737,7 @@ impl Widget for ScrollView {
         // Start without bars on every measure so shrinking content releases its
         // gutter. Remeasure after reserving space so wrapped text uses the real
         // viewport width; both axes can need one additional resolution pass.
-        for _ in 0..3 {
+        for pass in 0..3 {
             let available = scroll_viewport_size(constraints.max, self.gutter);
             let hint = Size::new(
                 if available.width.is_finite() {
@@ -5783,6 +5783,32 @@ impl Widget for ScrollView {
                     .resolve(hint.height, height_intrinsic.minimum);
             } else if available.height.is_finite() {
                 child_constraints.min.height = available.height;
+            }
+            // Probe at full width so a shrinking child can release its gutter
+            // without replacing the committed layout of every unchanged row.
+            if pass == 0
+                && previous_gutter.width > 0.0
+                && self.scroll_axes() == ScrollAxes::Vertical
+                && self.content_height == ContentExtent::Natural
+                && available.width.is_finite()
+                && available.height.is_finite()
+                && self.child.child().clamps_probe_height()
+            {
+                // One representable step past the overflow threshold suffices
+                // for children whose natural height is simply clamped.
+                let mut probe = child_constraints;
+                probe.max.height = (available.height + f32::EPSILON).next_up();
+                let size = self.child.measure_size(ctx, probe);
+                self.gutter = scroll_bar_gutter(
+                    self.scroll_bars,
+                    ScrollAxes::Vertical,
+                    available,
+                    size,
+                    theme.metrics.scroll_bar_thickness,
+                );
+                if self.gutter != Size::ZERO {
+                    continue;
+                }
             }
             self.content_size = self.child.measure(ctx, child_constraints);
             outer = constraints.clamp(Size::new(
@@ -8944,11 +8970,17 @@ mod tests {
             short: Signal<bool>,
         }
         impl Widget for ResponsiveContent {
+            fn clamps_probe_height(&self) -> bool {
+                true
+            }
+
             fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-                let height = if ctx.observe(&self.short) {
-                    20.0
-                } else if constraints.max.width < 100.0 {
+                // After shrinking it fits only if we check the full width.
+                let short = ctx.observe(&self.short);
+                let height = if constraints.max.width < 100.0 {
                     240.0
+                } else if short {
+                    20.0
                 } else {
                     120.0
                 };
