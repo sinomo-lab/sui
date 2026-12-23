@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt,
     ops::Range,
     sync::{Arc, Mutex, MutexGuard},
@@ -378,17 +378,31 @@ enum RichDocumentSegment {
     Markdown {
         source_range: Range<usize>,
         blocks: Vec<RichDocumentBlock>,
+        /// Number of blocks before the part that the next append can change.
+        stable_prefix: usize,
     },
     Structured(RichDocumentBlock),
 }
 
 impl RichDocumentSegment {
-    fn block_count(&self) -> usize {
+    fn blocks(&self) -> &[RichDocumentBlock] {
         match self {
-            Self::Markdown { blocks, .. } => blocks.len(),
-            Self::Structured(_) => 1,
+            Self::Markdown { blocks, .. } => blocks,
+            Self::Structured(block) => std::slice::from_ref(block),
         }
     }
+}
+
+// Block source ranges can overlap (for example, a list containing a code
+// block). Stop at the first overlap, even if a later block ends earlier.
+fn stable_markdown_prefix(blocks: &[RichDocumentBlock]) -> usize {
+    let Some(last) = blocks.last() else {
+        return 0;
+    };
+    blocks
+        .iter()
+        .take_while(|block| block.source_range.end <= last.source_range.start)
+        .count()
 }
 
 impl RichDocumentModel {
@@ -450,10 +464,6 @@ impl RichDocumentModel {
         &self.structure_revision
     }
 
-    pub(crate) fn block_signal(&self, id: RichBlockId) -> Option<Signal<RichDocumentBlock>> {
-        self.lock_inner().block_signals.get(&id).cloned()
-    }
-
     pub fn set_markdown(&self, markdown: impl Into<String>) -> bool {
         let markdown = markdown.into();
         let (changed, structure_changed) = {
@@ -482,11 +492,13 @@ impl RichDocumentModel {
             if source_len > 0 {
                 inner.segments.push(RichDocumentSegment::Markdown {
                     source_range: 0..source_len,
+                    stable_prefix: stable_markdown_prefix(&markdown_blocks),
                     blocks: markdown_blocks,
                 });
             }
             inner.segments.extend(structured);
-            let structure_changed = commit_update(&mut inner, old, 0..source_len, 0, false);
+            let next = flatten_blocks(&inner);
+            let structure_changed = commit_update(&mut inner, &old, &next, 0..source_len, 0, false);
             (inner.revision, structure_changed)
         };
         let _ = self.revision.set(changed);
@@ -506,61 +518,58 @@ impl RichDocumentModel {
         }
         let (changed, structure_changed) = {
             let mut inner = self.lock_inner();
-            let old = flatten_blocks(&inner);
             let old_source_len = inner.markdown.len();
-            let last_markdown = inner.segments.last().and_then(|segment| match segment {
-                RichDocumentSegment::Markdown {
-                    source_range,
-                    blocks,
-                } => Some((source_range.clone(), blocks.clone())),
-                RichDocumentSegment::Structured(_) => None,
-            });
             inner.markdown.push_str(fragment);
             let source_len = inner.markdown.len();
-            let (reparse_start, reused_prefix_blocks) = if let Some((range, blocks)) = last_markdown
-            {
-                let reparse_start = blocks
-                    .last()
-                    .map(|block| block.source_range.start)
-                    .unwrap_or(range.start)
-                    .min(old_source_len);
-                let local_prefix = blocks
-                    .iter()
-                    .take_while(|block| block.source_range.end <= reparse_start)
-                    .count();
-                let segment_prefix = inner.segments[..inner.segments.len().saturating_sub(1)]
-                    .iter()
-                    .map(RichDocumentSegment::block_count)
-                    .sum::<usize>();
-                let parsed = parse_markdown_blocks(&inner.markdown[reparse_start..], reparse_start);
-                let mut next = blocks[..local_prefix].to_vec();
-                next.extend(assign_block_ids(&mut inner, parsed));
-                if let Some(RichDocumentSegment::Markdown {
+            // Keep the completed blocks in their original allocation.
+            let (reparse_start, old) = match inner.segments.last_mut() {
+                Some(RichDocumentSegment::Markdown {
                     source_range,
                     blocks,
-                }) = inner.segments.last_mut()
-                {
+                    stable_prefix,
+                }) => {
+                    let start = blocks
+                        .last()
+                        .map_or(source_range.start, |block| block.source_range.start)
+                        .min(old_source_len);
                     source_range.end = source_len;
-                    *blocks = next;
+                    (start, blocks.split_off(*stable_prefix))
                 }
-                (reparse_start, segment_prefix + local_prefix)
-            } else {
-                let reused = old.len();
-                let parsed = parse_markdown_blocks(fragment, old_source_len);
-                let blocks = assign_block_ids(&mut inner, parsed);
-                inner.segments.push(RichDocumentSegment::Markdown {
-                    source_range: old_source_len..source_len,
-                    blocks,
-                });
-                (old_source_len, reused)
+                _ => (old_source_len, Vec::new()),
             };
+            // There is exactly one signal for each live block before this edit.
+            let reused_prefix_blocks = inner.block_signals.len() - old.len();
+            let parsed = parse_markdown_blocks(&inner.markdown[reparse_start..], reparse_start);
+            let next = assign_block_ids(&mut inner, parsed);
             let structure_changed = commit_update(
                 &mut inner,
-                old,
+                &old,
+                &next,
                 reparse_start..source_len,
                 reused_prefix_blocks,
                 true,
             );
+            if let Some(RichDocumentSegment::Markdown {
+                blocks,
+                stable_prefix,
+                ..
+            }) = inner.segments.last_mut()
+            {
+                // A nonempty replacement starts after the retained prefix. If
+                // the tail vanished, the last retained block is mutable again.
+                *stable_prefix = if next.is_empty() {
+                    stable_markdown_prefix(blocks)
+                } else {
+                    blocks.len() + stable_markdown_prefix(&next)
+                };
+                blocks.extend(next);
+            } else {
+                inner.segments.push(RichDocumentSegment::Markdown {
+                    source_range: reparse_start..source_len,
+                    stable_prefix: stable_markdown_prefix(&next),
+                    blocks: next,
+                });
+            }
             (inner.revision, structure_changed)
         };
         let _ = self.revision.set(changed);
@@ -587,7 +596,6 @@ impl RichDocumentModel {
         }
         let (changed, structure_changed) = {
             let mut inner = self.lock_inner();
-            let old = flatten_blocks(&inner);
             let Some(segment_index) = inner.segments.iter().position(
                 |segment| matches!(segment, RichDocumentSegment::Structured(block) if block.id == id),
             )
@@ -596,7 +604,7 @@ impl RichDocumentModel {
             };
             let reused_prefix_blocks = inner.segments[..segment_index]
                 .iter()
-                .map(RichDocumentSegment::block_count)
+                .map(|segment| segment.blocks().len())
                 .sum();
             let RichDocumentSegment::Structured(block) = &mut inner.segments[segment_index] else {
                 unreachable!("structured segment index changed")
@@ -604,16 +612,18 @@ impl RichDocumentModel {
             if block.kind == kind {
                 return false;
             }
+            let old = block.clone();
             block.kind = kind;
-            inner.revision = inner.revision.wrapping_add(1);
-            inner.last_update = RichDocumentUpdate {
-                revision: inner.revision,
-                reparsed_source: inner.markdown.len()..inner.markdown.len(),
+            let next = block.clone();
+            let end = inner.markdown.len();
+            let structure_changed = commit_update(
+                &mut inner,
+                &[old],
+                &[next],
+                end..end,
                 reused_prefix_blocks,
-                changed_block_ids: vec![id],
-                append_only: false,
-            };
-            let structure_changed = reconcile_block_signals(&mut inner, &old);
+                false,
+            );
             (inner.revision, structure_changed)
         };
         let _ = self.revision.set(changed);
@@ -626,31 +636,24 @@ impl RichDocumentModel {
     fn append_structured(&self, kind: RichDocumentBlockKind) -> RichBlockId {
         let (id, revision, structure_changed) = {
             let mut inner = self.lock_inner();
-            let old = flatten_blocks(&inner);
             let id = RichBlockId::new(inner.next_id);
             inner.next_id = inner.next_id.wrapping_add(1).max(1);
             let end = inner.markdown.len();
-            inner
-                .segments
-                .push(RichDocumentSegment::Structured(RichDocumentBlock {
-                    id,
-                    source_range: end..end,
-                    kind,
-                }));
-            inner.revision = inner.revision.wrapping_add(1);
-            inner.last_update = RichDocumentUpdate {
-                revision: inner.revision,
-                reparsed_source: end..end,
-                reused_prefix_blocks: inner
-                    .segments
-                    .iter()
-                    .take(inner.segments.len().saturating_sub(1))
-                    .map(RichDocumentSegment::block_count)
-                    .sum(),
-                changed_block_ids: vec![id],
-                append_only: true,
+            let block = RichDocumentBlock {
+                id,
+                source_range: end..end,
+                kind,
             };
-            let structure_changed = reconcile_block_signals(&mut inner, &old);
+            let reused_prefix_blocks = inner.block_signals.len();
+            let structure_changed = commit_update(
+                &mut inner,
+                &[],
+                std::slice::from_ref(&block),
+                end..end,
+                reused_prefix_blocks,
+                true,
+            );
+            inner.segments.push(RichDocumentSegment::Structured(block));
             (id, inner.revision, structure_changed)
         };
         let _ = self.revision.set(revision);
@@ -686,16 +689,12 @@ impl Observable<u64> for RichDocumentModel {
 }
 
 fn flatten_blocks(inner: &RichDocumentModelInner) -> Vec<RichDocumentBlock> {
-    let mut blocks = Vec::new();
-    for segment in &inner.segments {
-        match segment {
-            RichDocumentSegment::Markdown {
-                blocks: markdown, ..
-            } => blocks.extend(markdown.iter().cloned()),
-            RichDocumentSegment::Structured(block) => blocks.push(block.clone()),
-        }
-    }
-    blocks
+    inner
+        .segments
+        .iter()
+        .flat_map(RichDocumentSegment::blocks)
+        .cloned()
+        .collect()
 }
 
 fn assign_block_ids(
@@ -720,31 +719,33 @@ fn assign_block_ids(
         .collect()
 }
 
+// Both slices cover only the replaced range. No ID outside that range
+// changes ownership, so its signal and subscriptions must stay untouched.
 fn commit_update(
     inner: &mut RichDocumentModelInner,
-    old: Vec<RichDocumentBlock>,
+    old: &[RichDocumentBlock],
+    next: &[RichDocumentBlock],
     reparsed_source: Range<usize>,
     reused_prefix_blocks: usize,
     append_only: bool,
 ) -> bool {
     inner.revision = inner.revision.wrapping_add(1);
-    let old_by_id = old
+    let mut removed = old
         .iter()
-        .cloned()
         .map(|block| (block.id, block))
         .collect::<HashMap<_, _>>();
-    let next = flatten_blocks(inner);
-    let next_ids = next.iter().map(|block| block.id).collect::<HashSet<_>>();
-    let mut changed_block_ids = next
-        .iter()
-        .filter(|block| old_by_id.get(&block.id) != Some(block))
-        .map(|block| block.id)
-        .collect::<Vec<_>>();
-    changed_block_ids.extend(
-        old.iter()
-            .filter(|block| !next_ids.contains(&block.id))
-            .map(|block| block.id),
-    );
+    let mut changed_block_ids = Vec::new();
+    for block in next {
+        if removed.remove(&block.id) != Some(block) {
+            changed_block_ids.push(block.id);
+        }
+    }
+    for block in old {
+        if removed.contains_key(&block.id) {
+            changed_block_ids.push(block.id);
+            inner.block_signals.remove(&block.id);
+        }
+    }
     inner.last_update = RichDocumentUpdate {
         revision: inner.revision,
         reparsed_source,
@@ -752,32 +753,30 @@ fn commit_update(
         changed_block_ids,
         append_only,
     };
-    reconcile_block_signals(inner, &old)
+    reconcile_block_signals(inner, old, next)
 }
 
-fn reconcile_block_signals(inner: &mut RichDocumentModelInner, old: &[RichDocumentBlock]) -> bool {
-    let next = flatten_blocks(inner);
-    let old_structure = old
-        .iter()
-        .map(|block| (block.id, block.renderer_key()))
-        .collect::<Vec<_>>();
-    let next_structure = next
-        .iter()
-        .map(|block| (block.id, block.renderer_key()))
-        .collect::<Vec<_>>();
-    let live = next.iter().map(|block| block.id).collect::<HashSet<_>>();
-    inner.block_signals.retain(|id, _| live.contains(id));
+fn reconcile_block_signals(
+    inner: &mut RichDocumentModelInner,
+    old: &[RichDocumentBlock],
+    next: &[RichDocumentBlock],
+) -> bool {
+    let structure_changed = old.len() != next.len()
+        || old
+            .iter()
+            .zip(next)
+            .any(|(a, b)| a.id != b.id || a.renderer_key() != b.renderer_key());
     for block in next {
         if let Some(signal) = inner.block_signals.get(&block.id) {
-            let _ = signal.set(block);
+            let _ = signal.set(block.clone());
         } else {
             inner.block_signals.insert(
                 block.id,
-                Signal::named(format!("RichDocumentBlock({})", block.id), block),
+                Signal::named(format!("RichDocumentBlock({})", block.id), block.clone()),
             );
         }
     }
-    old_structure != next_structure
+    structure_changed
 }
 
 fn block_discriminant(kind: &RichDocumentBlockKind) -> &'static str {
@@ -1705,6 +1704,88 @@ mod model_tests {
         assert!(update.append_only);
         assert_eq!(update.reused_prefix_blocks, 1);
         assert_eq!(update.reparsed_source.start, before[1].source_range.start);
+    }
+
+    #[test]
+    fn append_reconciles_retyped_and_removed_tail_blocks_in_document_order() {
+        let model = RichDocumentModel::from_markdown("Keep\n\nTitle");
+        let old = model.blocks();
+        let prefix = model.lock_inner().block_signals[&old[0].id].clone();
+        model.append_markdown("\n---\n\nBody");
+        let blocks = model.blocks();
+        assert_eq!(blocks[0], old[0]);
+        assert!(matches!(
+            blocks[1].kind,
+            RichDocumentBlockKind::Heading { level: 2, .. }
+        ));
+        let update = model.last_update();
+        assert_eq!(update.reused_prefix_blocks, 1);
+        assert_eq!(
+            update.changed_block_ids,
+            [blocks[1].id, blocks[2].id, old[1].id]
+        );
+        let inner = model.lock_inner();
+        assert_eq!(
+            prefix.source_id(),
+            inner.block_signals[&old[0].id].source_id()
+        );
+        assert!(!inner.block_signals.contains_key(&old[1].id));
+        assert_eq!(inner.block_signals.len(), blocks.len());
+        for block in blocks {
+            assert_eq!(inner.block_signals[&block.id].get(), block);
+        }
+    }
+
+    #[test]
+    fn streaming_signals_and_update_diagnostics_match_a_full_diff() {
+        let model = RichDocumentModel::new();
+        for fragment in [
+            "\n",
+            "Intro",
+            " text",
+            "\n\n",
+            "# Heading",
+            "\n\n- First",
+            "\n- Second",
+            "\n\n~~~rust\n",
+            "let x = 1;",
+            "\n~~~\n\n",
+            "End",
+            "\n\n1. first\n\n   ~~~\n   code\n   ~~~\n\n2. last",
+            " item",
+        ] {
+            let before = model.snapshot();
+            model.append_markdown(fragment);
+            let after = model.snapshot();
+            let update = after.last_update;
+            assert_eq!(after.revision, before.revision + 1);
+            assert_eq!(update.revision, after.revision);
+            assert!(update.append_only);
+            let prefix = update.reused_prefix_blocks;
+            let start = before.blocks.last().map_or(0, |b| b.source_range.start);
+            assert_eq!(update.reparsed_source, start..after.markdown.len());
+            assert_eq!(
+                prefix,
+                before
+                    .blocks
+                    .iter()
+                    .take_while(|b| b.source_range.end <= start)
+                    .count()
+            );
+            assert_eq!(before.blocks[..prefix], after.blocks[..prefix]);
+            let added_or_changed = after.blocks.iter().filter(|b| !before.blocks.contains(b));
+            let removed = before
+                .blocks
+                .iter()
+                .filter(|b| !after.blocks.iter().any(|n| n.id == b.id));
+            let expected: Vec<_> = added_or_changed.chain(removed).map(|b| b.id).collect();
+            assert_eq!(update.changed_block_ids, expected);
+            let inner = model.lock_inner();
+            assert_eq!(inner.block_signals.len(), after.blocks.len());
+            for block in after.blocks {
+                assert_eq!(inner.block_signals[&block.id].get(), block);
+            }
+        }
     }
 
     #[test]

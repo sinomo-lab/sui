@@ -408,6 +408,13 @@ struct CodePan {
     last: Option<Point>,
 }
 
+struct BlockInput {
+    id: RichBlockId,
+    key: String,
+    heading: Option<u8>,
+    signal: Signal<RichDocumentBlock>,
+}
+
 struct RetainedBlock {
     key: String,
     value: Signal<RichDocumentBlock>,
@@ -597,52 +604,96 @@ impl RichDocumentView {
         &self.state
     }
 
+    // Snapshot order and signal identities together. The lock must be released
+    // before calling any application-defined renderer.
+    fn block_inputs(&self) -> Option<(u64, usize, Vec<BlockInput>)> {
+        let inner = self.model.lock_inner();
+        if self.synced_revision == Some(inner.revision) {
+            return None;
+        }
+        // A view that skipped revisions cannot rely on the latest edit's prefix.
+        let prefix = if inner.last_update.append_only
+            && self.synced_revision == Some(inner.revision.wrapping_sub(1))
+        {
+            inner.last_update.reused_prefix_blocks
+        } else {
+            0
+        };
+        let blocks = inner
+            .segments
+            .iter()
+            .flat_map(super::RichDocumentSegment::blocks)
+            .skip(prefix)
+            .map(|block| BlockInput {
+                id: block.id,
+                key: block.renderer_key(),
+                heading: match &block.kind {
+                    RichDocumentBlockKind::Heading { level, .. } => Some(*level),
+                    _ => None,
+                },
+                signal: inner.block_signals[&block.id].clone(),
+            })
+            .collect();
+        Some((inner.revision, prefix, blocks))
+    }
+
     fn sync_blocks(&mut self) {
         let theme = self.theme.get();
         let style = match &self.style_source {
             Some(source) => source(theme),
             None => RichDocumentStyle::article(theme),
         };
-        let revision = self.model.revision();
         if theme != self.block_theme || style != *self.style {
             // Blocks are built for one theme and style: start them over.
             self.block_theme = theme;
             self.style = Rc::new(style);
             self.blocks.clear();
             self.measured_heights.clear();
-        } else if self.synced_revision == Some(revision) {
-            // A width probe and its final layout can share the block tree.
-            // Each still measures against its own constraints below.
-            return;
+            self.synced_revision = None;
         }
-        let blocks = self.model.blocks();
-        let order = blocks.iter().map(|block| block.id).collect::<Vec<_>>();
-        self.space_above = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| match &block.kind {
-                RichDocumentBlockKind::Heading { level, .. } if index > 0 => {
-                    self.style.heading(*level).space_above.max(0.0)
+        let Some((revision, prefix, blocks)) = self.block_inputs() else {
+            return;
+        };
+        let order_changed = self.synced_revision.is_none()
+            || self.order[prefix..]
+                .iter()
+                .copied()
+                .ne(blocks.iter().map(|block| block.id));
+        if order_changed {
+            let live = blocks.iter().map(|block| block.id).collect::<HashSet<_>>();
+            for id in &self.order[prefix..] {
+                if !live.contains(id) {
+                    self.blocks.remove(id);
+                    self.measured_heights.remove(id);
+                }
+            }
+        }
+        self.order.truncate(prefix);
+        self.space_above.truncate(prefix);
+        for BlockInput {
+            id,
+            key,
+            heading,
+            signal,
+        } in blocks
+        {
+            let space = match heading {
+                Some(level) if !self.order.is_empty() => {
+                    self.style.heading(level).space_above.max(0.0)
                 }
                 _ => 0.0,
-            })
-            .collect();
-        let live = order.iter().copied().collect::<HashSet<_>>();
-        self.blocks.retain(|id, _| live.contains(id));
-        self.measured_heights.retain(|id, _| live.contains(id));
-
-        for block in blocks {
-            let key = block.renderer_key();
-            if let Some(retained) = self.blocks.get_mut(&block.id)
+            };
+            self.order.push(id);
+            self.space_above.push(space);
+            // A removed block can return with the same block ID but a new
+            // observable between two layouts.
+            if let Some(retained) = self.blocks.get(&id)
                 && retained.key == key
+                && retained.value.source_id() == signal.source_id()
             {
                 continue;
             }
-            let signal = self
-                .model
-                .block_signal(block.id)
-                .unwrap_or_else(|| Signal::named("DetachedRichDocumentBlock", block.clone()));
-            let text = Rc::new(RefCell::new(BlockTextHandle::new(block.id)));
+            let text = Rc::new(RefCell::new(BlockTextHandle::new(id)));
             let context = RichDocumentRenderContext {
                 block: signal.clone(),
                 state: self.state.clone(),
@@ -667,7 +718,7 @@ impl RichDocumentView {
                 |renderer| renderer(context),
             );
             self.blocks.insert(
-                block.id,
+                id,
                 RetainedBlock {
                     key,
                     value: signal,
@@ -676,8 +727,9 @@ impl RichDocumentView {
                 },
             );
         }
-        self.order = order;
-        self.state.set_order(self.order.clone());
+        if order_changed {
+            self.state.set_order(self.order.clone());
+        }
         self.synced_revision = Some(revision);
     }
 
@@ -4588,6 +4640,25 @@ mod tests {
         runtime.render(window_id).unwrap();
         assert_eq!(measures.get(), 0);
         assert!(state.content_size().height > height);
+    }
+
+    #[test]
+    fn skipped_revisions_reconnect_a_recreated_block_with_the_same_origin() {
+        let model = RichDocumentModel::from_markdown("First\n\nOld");
+        let mut view = RichDocumentView::new(model.clone());
+        view.sync_blocks();
+        let first = view.order[0];
+        let second = view.order[1];
+        let first_pod = view.blocks[&first].pod.id();
+        let old_signal = view.blocks[&second].value.source_id();
+        model.set_markdown("First");
+        model.append_markdown("\n\nNew");
+        view.sync_blocks();
+        assert_eq!(view.order, [first, second]);
+        assert_eq!(view.blocks[&first].pod.id(), first_pod);
+        assert_ne!(view.blocks[&second].value.source_id(), old_signal);
+        model.append_markdown(" text");
+        assert_eq!(view.blocks[&second].value.get().plain_text(), "New text");
     }
 
     #[test]
