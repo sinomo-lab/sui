@@ -27,7 +27,9 @@ use sui_text::{
     TextStyle, TextWrap,
 };
 
-use crate::frame::{draw_control_shape, physical_pixels, snap_to_pixels, stroke_border};
+use crate::frame::{
+    draw_control_shape, physical_pixels, snap_to_pixels, snap_width_to_pixels, stroke_border,
+};
 use crate::{
     DefaultTheme, ThemeTextToken, WidgetTheme,
     collection::{
@@ -6424,11 +6426,31 @@ pub(crate) fn draw_surface(
 ) {
     let palette = theme.palette;
     let metrics = theme.metrics;
+    let width = physical_pixels(ctx, metrics.border_width.max(1.0));
+    let transform = ctx.presentation_transform();
+    // A list can fill the screen. Avoid evaluating both analytic paths at every
+    // pixel. A translucent stroke needs the fill behind it. Keep the original
+    // paths for transforms that change the outline or its stroke width.
+    if palette.surface.alpha == 1.0
+        && palette.border.alpha == 1.0
+        && transform == Transform::translation(transform.dx, transform.dy)
+    {
+        ctx.fill_rrect_bordered(
+            snap_to_pixels(ctx, rect),
+            [metrics.corner_radius; 4],
+            palette.surface,
+            sui_scene::Border {
+                width: snap_width_to_pixels(ctx, width),
+                color: palette.border,
+            },
+        );
+        return;
+    }
     draw_control_shape(
         ctx,
         rect,
         metrics.corner_radius,
-        physical_pixels(ctx, metrics.border_width.max(1.0)),
+        width,
         palette.surface,
         palette.border,
     );
@@ -7777,6 +7799,10 @@ mod tests {
                     brush: Brush::Solid(color),
                     ..
                 }
+                | SceneCommand::FillRoundedRect {
+                    brush: Brush::Solid(color),
+                    ..
+                }
                 | SceneCommand::FillPath {
                     brush: Brush::Solid(color),
                     ..
@@ -7826,6 +7852,10 @@ mod tests {
             .frame
             .scene
             .visit_commands(&mut |command| match command {
+                SceneCommand::FillRoundedRect {
+                    border: Some(border),
+                    ..
+                } => colors.push(border.color),
                 SceneCommand::StrokeRect {
                     brush: Brush::Solid(color),
                     ..
@@ -8196,6 +8226,62 @@ mod tests {
 
         let dark_hover = super::data_row_state_fill(&DefaultTheme::dark(), false, 1.0, 0.0);
         assert!(dark_hover.alpha > 0.0 && dark_hover.alpha < 1.0);
+    }
+
+    #[test]
+    fn opaque_data_surface_uses_one_pixel_snapped_bordered_rect() -> Result<()> {
+        struct Surface(DefaultTheme, sui_core::Transform);
+        impl Widget for Surface {
+            fn paint(&self, ctx: &mut PaintCtx) {
+                ctx.with_transform(self.1, |ctx| {
+                    super::draw_surface(ctx, Rect::new(0.3, 0.7, 200.0, 120.0), &self.0, 0.0);
+                });
+            }
+        }
+        let theme = DefaultTheme::default();
+        let (mut runtime, window) = build_runtime(Surface(theme, sui_core::Transform::IDENTITY));
+        runtime.handle_event(
+            window,
+            Event::Window(WindowEvent::ScaleFactorChanged {
+                scale_factor: 2.625,
+                raw_dpi: None,
+                suggested_size: None,
+            }),
+        )?;
+        let output = runtime.render(window)?;
+        let mut count = 0;
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillRoundedRect {
+                rect,
+                radii,
+                brush,
+                border: Some(border),
+                ..
+            } = command
+            {
+                count += 1;
+                assert_eq!(*radii, [theme.metrics.corner_radius; 4]);
+                assert_eq!(*brush, Brush::Solid(theme.palette.surface));
+                assert_eq!(border.color, theme.palette.border);
+                assert!((border.width * 2.625 - 1.0).abs() < 1e-4);
+                for edge in [rect.x(), rect.y(), rect.max_x(), rect.max_y()] {
+                    let physical = edge * 2.625;
+                    assert!((physical - physical.round()).abs() < 1e-4);
+                }
+            }
+        });
+        assert_eq!(count, 1);
+        assert!(solid_stroke_widths(&output).is_empty());
+
+        let mut translucent = theme;
+        translucent.palette.border.alpha = 0.5;
+        for surface in [
+            Surface(translucent, sui_core::Transform::IDENTITY),
+            Surface(theme, sui_core::Transform::rotation(0.3)),
+        ] {
+            assert_eq!(solid_stroke_widths(&render(surface)).len(), 1);
+        }
+        Ok(())
     }
 
     #[test]
@@ -8752,15 +8838,7 @@ mod tests {
                 .expect("list semantics present")
                 .bounds
         };
-        let strokes = |output: &RenderOutput| {
-            let mut count = 0;
-            output.frame.scene.visit_commands(&mut |command| {
-                if matches!(command, SceneCommand::StrokePath { .. }) {
-                    count += 1;
-                }
-            });
-            count
-        };
+        let strokes = |output: &RenderOutput| solid_stroke_colors(output).len();
 
         let framed_list = bounds(&framed, SemanticsRole::List);
         let framed_row = bounds(&framed, SemanticsRole::ListItem);
