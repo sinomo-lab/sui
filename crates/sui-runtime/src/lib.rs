@@ -1236,12 +1236,11 @@ struct LayerDescriptorRefresh {
 struct GraphChangeSet {
     // Exact changed nodes, before promotion to a scene-layer repaint boundary.
     output_widgets: Vec<WidgetId>,
-    /// The changed nodes whose painted output is stale. A widget that only
-    /// moved is not among them: its output moves with it. Its parent is,
-    /// unless it moved the same way, for the parent's output holds the
-    /// widget where it was.
+    /// Changed nodes whose paint fragments are stale. A whole-pixel move
+    /// preserves the widget's own output, but its parent must move with it
+    /// to keep the child in the right place.
     paint_output_widgets: Vec<WidgetId>,
-    /// The widgets that moved and changed in no other way.
+    /// The widgets whose paint fragments can follow their movement.
     moved_widgets: FxHashSet<WidgetId>,
     /// Whether the changes were found by comparing the graph with the one
     /// before. Every widget drawn in either frame is then in one of the two,
@@ -4170,8 +4169,8 @@ impl WindowState {
                 }
             }
         }
-        // Widgets that only moved keep their painted output, so a scroll
-        // that moves half the graph is a broad change to semantics alone.
+        // Whole-pixel movement can preserve paint fragments while
+        // invalidating the semantic bounds of the entire list.
         let broad = |changed: &[WidgetId]| {
             !changed.is_empty() && changed.len().saturating_mul(2) >= self.graph.nodes.len()
         };
@@ -4573,7 +4572,10 @@ impl WindowState {
                         let only_moved = delta != Vector::ZERO
                             && previous_node.presentation_transform == node.presentation_transform
                             && previous_node.local_bounds.size == node.local_bounds.size;
-                        if only_moved {
+                        // Count subpixel shifts as misses before deciding whether to
+                        // populate the cache. Otherwise a flat layout that shifts
+                        // many siblings can rebuild every fragment every frame.
+                        if only_moved && output_cache::whole_pixel_delta(delta, self.scale_factor) {
                             moved_widgets.insert(node.id);
                             let parent_moved_alike = parent_moved
                                 .is_some_and(|parent| same_layer_translation(parent, delta));
@@ -4675,6 +4677,9 @@ impl WindowState {
         previous_scene: Option<&Scene>,
         transform_widgets: &[LayerTranslation],
     ) -> Vec<LayerTranslation> {
+        if transform_widgets.is_empty() {
+            return Vec::new();
+        }
         let previous_layers = previous_scene.map(collect_scene_layers).unwrap_or_default();
         transform_widgets
             .iter()
@@ -4688,6 +4693,12 @@ impl WindowState {
         previous_scene: Option<&Scene>,
         invalidations: &[InvalidationRequest],
     ) -> Vec<LayerTranslation> {
+        if !invalidations
+            .iter()
+            .any(|request| request.kind == InvalidationKind::Transform)
+        {
+            return Vec::new();
+        }
         let previous_layers = previous_scene.map(collect_scene_layers).unwrap_or_default();
         let mut translations = Vec::new();
 
@@ -5173,6 +5184,9 @@ impl WindowState {
     /// Whether every layer in `scene` already carries the graph's stack
     /// metadata and each level's stack surfaces are already in order.
     fn scene_stack_metadata_is_current(&self, scene: &Scene) -> bool {
+        if !scene.has_layers() {
+            return true;
+        }
         let mut last_stack_order = None;
         for command in scene.commands() {
             let SceneCommand::Layer(layer) = command else {

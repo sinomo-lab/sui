@@ -1033,7 +1033,16 @@ impl Scene {
         }
     }
 
+    /// Whether any command in this scene introduces a layer. A flat
+    /// command list can skip layer walks and keep its shared storage.
+    pub fn has_layers(&self) -> bool {
+        self.bounds.has_layers
+    }
+
     pub fn visit_layers(&self, visitor: &mut dyn FnMut(&SceneLayer)) {
+        if !self.has_layers() {
+            return;
+        }
         for command in self.commands.iter() {
             if let SceneCommand::Layer(layer) = command {
                 visitor(layer);
@@ -1043,15 +1052,13 @@ impl Scene {
     }
 
     pub fn visit_layers_mut(&mut self, visitor: &mut dyn FnMut(&mut SceneLayer)) {
+        if !self.has_layers() {
+            return;
+        }
         for command in Arc::make_mut(&mut self.commands) {
             if let SceneCommand::Layer(layer) = command {
                 visitor(layer);
-                if layer
-                    .scene
-                    .commands()
-                    .iter()
-                    .any(|command| matches!(command, SceneCommand::Layer(_)))
-                {
+                if layer.scene.has_layers() {
                     Arc::make_mut(&mut layer.scene).visit_layers_mut(visitor);
                 }
             }
@@ -1068,6 +1075,9 @@ impl Scene {
     }
 
     pub fn replace_layer(&mut self, widget_id: WidgetId, replacement: SceneLayer) -> bool {
+        if !self.has_layers() {
+            return false;
+        }
         let mut replaced = false;
         for command in Arc::make_mut(&mut self.commands) {
             match command {
@@ -1076,7 +1086,7 @@ impl Scene {
                     replaced = true;
                     break;
                 }
-                SceneCommand::Layer(layer) => {
+                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
                     if Arc::make_mut(&mut layer.scene).replace_layer(widget_id, replacement.clone())
                     {
                         replaced = true;
@@ -1110,6 +1120,9 @@ impl Scene {
     }
 
     pub fn translate_layer(&mut self, widget_id: WidgetId, delta: Vector) -> bool {
+        if !self.has_layers() {
+            return false;
+        }
         let mut translated = false;
         for command in Arc::make_mut(&mut self.commands) {
             match command {
@@ -1118,7 +1131,7 @@ impl Scene {
                     translated = true;
                     break;
                 }
-                SceneCommand::Layer(layer) => {
+                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
                     if Arc::make_mut(&mut layer.scene).translate_layer(widget_id, delta) {
                         translated = true;
                         break;
@@ -1139,6 +1152,9 @@ impl Scene {
         widget_id: WidgetId,
         descriptor: SceneLayerDescriptor,
     ) -> bool {
+        if !self.has_layers() {
+            return false;
+        }
         let mut replaced = false;
         for command in Arc::make_mut(&mut self.commands) {
             match command {
@@ -1147,7 +1163,7 @@ impl Scene {
                     replaced = true;
                     break;
                 }
-                SceneCommand::Layer(layer) => {
+                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
                     if Arc::make_mut(&mut layer.scene)
                         .replace_layer_descriptor(widget_id, descriptor.clone())
                     {
@@ -1166,6 +1182,9 @@ impl Scene {
     }
 
     pub fn layer_scene(&self, widget_id: WidgetId) -> Option<&Scene> {
+        if !self.has_layers() {
+            return None;
+        }
         for command in self.commands.iter() {
             match command {
                 SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
@@ -1184,6 +1203,9 @@ impl Scene {
     }
 
     pub fn reorder_stack_surfaces(&mut self) {
+        if !self.has_layers() {
+            return;
+        }
         let mut stack_layers = self
             .commands
             .iter()
@@ -1201,12 +1223,7 @@ impl Scene {
         let mut sorted_layers = stack_layers.into_iter().map(|(_, layer)| layer);
         for command in Arc::make_mut(&mut self.commands) {
             if let SceneCommand::Layer(layer) = command {
-                if layer
-                    .scene
-                    .commands()
-                    .iter()
-                    .any(|command| matches!(command, SceneCommand::Layer(_)))
-                {
+                if layer.scene.has_layers() {
                     Arc::make_mut(&mut layer.scene).reorder_stack_surfaces();
                 }
                 if layer.descriptor.is_stack_surface
@@ -1231,6 +1248,7 @@ struct SceneBoundsSummary {
     paint: Option<Rect>,
     /// Whether any of the commands pushes a transform.
     transformed: bool,
+    has_layers: bool,
 }
 
 impl SceneBoundsSummary {
@@ -1239,6 +1257,7 @@ impl SceneBoundsSummary {
         self.state.transform_stack.clear();
         self.state.clip_stack.clear();
         self.transformed = false;
+        self.has_layers = false;
         self.content = None;
         self.paint = None;
     }
@@ -1253,6 +1272,7 @@ impl SceneBoundsSummary {
 
     fn push(&mut self, command: &SceneCommand) {
         self.transformed |= matches!(command, SceneCommand::PushTransform { .. });
+        self.has_layers |= matches!(command, SceneCommand::Layer(_));
         let (content, paint) = self.state.command_bounds(command);
         Self::include(&mut self.content, content);
         Self::include(&mut self.paint, paint);
@@ -1262,6 +1282,7 @@ impl SceneBoundsSummary {
         debug_assert!(self.state.is_balanced());
         debug_assert!(other.state.is_balanced());
         self.transformed |= other.transformed;
+        self.has_layers |= other.has_layers;
         Self::include(&mut self.content, other.content);
         Self::include(&mut self.paint, other.paint);
     }
@@ -1952,6 +1973,36 @@ mod tests {
         assert_eq!(scene.bounds, recomputed);
         assert_eq!(scene.content_bounds(), recomputed.content);
         assert_eq!(scene.paint_bounds(), recomputed.paint);
+    }
+
+    #[test]
+    fn flat_layer_walks_keep_command_storage_and_appends_propagate_layers() {
+        let mut flat = Scene::new();
+        flat.push(SceneCommand::Clear(Color::WHITE));
+        let previous = flat.clone();
+        flat.visit_layers_mut(&mut |_| panic!("unexpected layer"));
+        flat.reorder_stack_surfaces();
+        assert!(!flat.translate_layer(WidgetId::new(1), Vector::new(2.0, 0.0)));
+        assert!(flat.shares_commands_with(&previous));
+
+        let id = WidgetId::new(22);
+        let mut child = Scene::new();
+        child.push(SceneCommand::Layer(SceneLayer::new(
+            id,
+            Rect::ZERO,
+            previous,
+        )));
+        let mut translated = flat.clone();
+        translated.append_translated(&child, Vector::new(3.0, 0.0));
+        assert!(translated.layer_scene(id).is_some());
+        let spare = flat.append_recycling(child).unwrap();
+        assert!(!spare.has_layers());
+        assert!(flat.has_layers());
+        let mut visited = Vec::new();
+        flat.visit_layers_mut(&mut |layer| visited.push(layer.widget_id()));
+        assert_eq!(visited, [id]);
+        flat.clear();
+        assert!(!flat.has_layers());
     }
 
     #[test]

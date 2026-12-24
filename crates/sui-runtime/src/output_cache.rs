@@ -84,11 +84,15 @@ fn whole_pixel_move(from: &GeometryKey, to: &GeometryKey, scale_factor: f32) -> 
         return None;
     }
     let delta = to.bounds.origin - from.bounds.origin;
+    whole_pixel_delta(delta, scale_factor).then_some(delta)
+}
+
+pub(crate) fn whole_pixel_delta(delta: Vector, scale_factor: f32) -> bool {
     let whole = |distance: f32| {
         let pixels = distance * scale_factor;
         pixels.is_finite() && (pixels - pixels.round()).abs() <= WHOLE_PIXEL_SLACK
     };
-    (whole(delta.x) && whole(delta.y)).then_some(delta)
+    whole(delta.x) && whole(delta.y)
 }
 
 impl PaintFragment {
