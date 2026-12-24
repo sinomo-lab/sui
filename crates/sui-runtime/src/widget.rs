@@ -190,6 +190,15 @@ pub trait Widget {
         false
     }
 
+    /// Whether size and axis probes should always measure at unbounded
+    /// height and share the result for a given width. Only opt in if that
+    /// captures all dependencies and costs no more than a bounded probe.
+    /// A scrolling document, for example, can stop at the viewport even
+    /// when it can reuse an existing unbounded result.
+    fn prefers_natural_height_probe(&self) -> bool {
+        false
+    }
+
     /// Query one component of `measure_size` under exactly the same constraints.
     /// Overrides may avoid computing the other component, but must return the
     /// same extent. Like size probes, this does not replace final measurement.
@@ -1372,7 +1381,8 @@ impl WidgetPod {
     }
 
     /// Size-only query for one axis; shares the exact-key, invalidation and
-    /// bounded eviction rules of `probe_measure`, with a distinct query kind.
+    /// bounded eviction rules of `probe_measure`. Widgets opting into
+    /// natural-height probes share a full size across axes.
     pub fn probe_measure_axis(
         &mut self,
         parent_ctx: &mut MeasureCtx,
@@ -1393,6 +1403,25 @@ impl WidgetPod {
         axis: Option<Axis>,
     ) -> Size {
         crate::layout_work::record(|work| work.probe_requests += 1);
+        // A height-clamped widget needs one natural size per width. Flex
+        // asks for an axis, then the full size at its allocated height.
+        // Share that scalar result without skipping the committed measure.
+        if self.widget.prefers_natural_height_probe() {
+            let natural = Constraints::new(
+                Size::new(constraints.min.width, 0.0),
+                Size::new(constraints.max.width, f32::INFINITY),
+            );
+            return constraints.clamp(self.cached_probe(parent_ctx, natural, None));
+        }
+        self.cached_probe(parent_ctx, constraints, axis)
+    }
+
+    fn cached_probe(
+        &mut self,
+        parent_ctx: &mut MeasureCtx,
+        constraints: Constraints,
+        axis: Option<Axis>,
+    ) -> Size {
         let must_remeasure = self.invalidate_probes(parent_ctx);
         let scope_changed = self.adopt_inherited(parent_ctx.inherited.as_ref());
         if let Some(size) = self.probe_cache.as_ref().and_then(|cache| {
@@ -5631,6 +5660,42 @@ mod tests {
             assert_eq!(pod.probe_measure(&mut ctx, narrower), narrower.max);
             assert_eq!(calls.get(), if clamp_height { 2 } else { 3 });
         }
+    }
+
+    #[test]
+    fn flex_axis_and_size_probes_share_only_a_current_natural_height() {
+        use sui_layout::Axis;
+        struct Label(Rc<Cell<usize>>);
+        impl Widget for Label {
+            fn prefers_natural_height_probe(&self) -> bool {
+                true
+            }
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.0.set(self.0.get() + 1);
+                c.clamp(Size::new(90.0, 30.0))
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let mut child = WidgetPod::new(Label(calls.clone()));
+        let root = WidgetId::new(u64::MAX);
+        let mut ctx = scoped_measure_ctx(root, MeasureScope::default());
+        let small = Constraints::new(Size::ZERO, Size::new(60.0, 12.0));
+        let tall = Constraints::new(Size::new(0.0, 35.0), Size::new(60.0, 40.0));
+        assert_eq!(
+            child.probe_measure_axis(&mut ctx, small, Axis::Vertical),
+            12.0
+        );
+        assert_eq!(
+            child.probe_measure_axis(&mut ctx, tall, Axis::Horizontal),
+            60.0
+        );
+        assert_eq!(child.probe_measure(&mut ctx, tall), Size::new(60.0, 35.0));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(child.measure(&mut ctx, small), small.max);
+        assert_eq!(calls.get(), 2);
+        let mut dirty = scoped_measure_ctx(root, MeasureScope::force_all());
+        assert_eq!(child.probe_measure(&mut dirty, tall), Size::new(60.0, 35.0));
+        assert_eq!(calls.get(), 3);
     }
 
     #[test]

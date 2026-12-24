@@ -63,15 +63,18 @@ fn pipeline_preparation_deduplicates_and_respects_target_format() {
     let key = (hdr, PipelineKind::WidgetShader, SdrFit::None, false);
     shared.prepare_pipelines(hdr);
     let job = shared.preparing[&key].clone();
+    let clear = shared.preparing[&(hdr, PipelineKind::ClearRect, SdrFit::None, false)].clone();
     shared.prepare_pipelines(hdr);
-    assert_eq!(shared.preparing.len(), 2);
+    assert_eq!(shared.preparing.len(), 3);
+    let clear_pipeline = shared.clear_rect_pipeline(hdr);
+    assert_eq!(clear.get(), Some(clear_pipeline));
     assert!(std::sync::Arc::ptr_eq(&job, &shared.preparing[&key]));
     let pipeline = shared.widget_shader_pipeline(hdr).clone();
     assert_eq!(job.get(), Some(&pipeline));
     shared.prepare_pipelines(hdr);
     assert_eq!(shared.preparing.len(), 1);
     shared.prepare_pipelines(sdr);
-    assert_eq!(shared.preparing.len(), 3);
+    assert_eq!(shared.preparing.len(), 4);
     assert_ne!(shared.widget_shader_pipeline(sdr), &pipeline);
     assert_eq!(shared.widget_shader_pipeline(hdr), &pipeline);
 }

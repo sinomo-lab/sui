@@ -1,6 +1,8 @@
 //! Reusable destination buffers and staging storage for frame uploads.
 use bytemuck::Pod;
 
+const STAGING_CHUNK_BYTES: usize = 256 * 1024;
+
 #[derive(Default)]
 pub(crate) struct GpuUploads {
     belt: Option<wgpu::util::StagingBelt>,
@@ -23,20 +25,27 @@ impl GpuUploads {
         offset: u64,
         bytes: &[u8],
     ) {
-        let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) else {
+        if bytes.is_empty() {
             return;
-        };
+        }
         self.bytes_written = self.bytes_written.wrapping_add(bytes.len() as u64);
-        let belt = self
-            .belt
-            .get_or_insert_with(|| wgpu::util::StagingBelt::new(device.clone(), 256 * 1024));
+        let belt = self.belt.get_or_insert_with(|| {
+            wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES as u64)
+        });
         let encoder = self.encoder.get_or_insert_with(|| {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("SUI frame uploads"),
             })
         });
-        belt.write_buffer(encoder, target, offset, size)
-            .copy_from_slice(bytes);
+        // The belt allocates oversized writes at their exact length. A text
+        // stream growing a few glyphs each frame would strand a succession
+        // of slightly smaller buffers. Keep every piece reusable.
+        for (index, chunk) in bytes.chunks(STAGING_CHUNK_BYTES).enumerate() {
+            let start = offset + (index * STAGING_CHUNK_BYTES) as u64;
+            let size = wgpu::BufferSize::new(chunk.len() as u64).expect("nonempty chunk");
+            belt.write_buffer(encoder, target, start, size)
+                .copy_from_slice(chunk);
+        }
     }
 
     pub(crate) fn finish(&mut self) -> Option<wgpu::CommandBuffer> {
@@ -104,7 +113,10 @@ impl VertexBuffer {
         }
         if bytes.len() <= MAX_VERTEX_SHADOW_BYTES {
             if self.shadow.capacity() < bytes.len() {
-                self.shadow.reserve_exact(bytes.len() - self.shadow.len());
+                // Grow with the vertex buffer rather than reallocating the
+                // shadow on every small increase in the glyph count.
+                let capacity = bytes.len().next_power_of_two().min(MAX_VERTEX_SHADOW_BYTES);
+                self.shadow.reserve_exact(capacity - self.shadow.len());
             }
             self.shadow.resize(bytes.len(), 0);
             self.shadow[range.clone()].copy_from_slice(&bytes[range]);
@@ -235,6 +247,39 @@ mod tests {
         assert_eq!(changed_vertex_range(&previous, &changed[..128]), 68..72);
         assert_eq!(changed_vertex_range(&[], &previous), 0..256);
         assert_eq!(changed_vertex_range(&previous, &[]), 0..0);
+    }
+
+    #[test]
+    fn chunked_upload_preserves_nonzero_offsets_and_the_short_last_piece() {
+        let mut renderer = crate::WgpuRenderer::new();
+        renderer.ensure_shared(None).unwrap();
+        let shared = renderer.shared.as_ref().unwrap();
+        let chunk = super::STAGING_CHUNK_BYTES;
+        let mut data = vec![1u8; 2 * chunk + 12];
+        data[chunk..].fill(2);
+        data[2 * chunk..].fill(3);
+        let target = shared.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("chunked upload readback"),
+            size: data.len() as u64 + 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut uploads = super::GpuUploads::default();
+        uploads.write_buffer(&shared.device, &target, 8, &data);
+        assert_eq!(uploads.bytes_written, data.len() as u64);
+        shared.queue.submit(uploads.finish());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slice = target.slice(..);
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        shared
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        rx.recv().unwrap().unwrap();
+        let copied = slice.get_mapped_range().unwrap();
+        assert_eq!(&copied[..8], &[0; 8]);
+        assert_eq!(&copied[8..8 + data.len()], data.as_slice());
+        assert_eq!(&copied[8 + data.len()..], &[0; 8]);
     }
 
     #[test]

@@ -427,6 +427,12 @@ impl Widget for Label {
     fn clamps_probe_height(&self) -> bool {
         self.supports_output_reuse()
     }
+    fn prefers_natural_height_probe(&self) -> bool {
+        // Wrapping depends only on width. Measuring a label always
+        // computes the line height before clamping it to the available box.
+        self.clamps_probe_height()
+    }
+
     fn supports_output_reuse(&self) -> bool {
         // What a reader returns can change with nothing telling the runtime.
         // A style, a color or text made from the theme changes with the

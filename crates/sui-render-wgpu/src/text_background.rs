@@ -20,6 +20,11 @@ fn contains(outer: Rect, inner: Rect) -> bool {
 }
 
 impl TextBackground {
+    /// A single backdrop, possibly unknown, for every position in this packet.
+    pub(crate) fn uniform_color(&self) -> Option<Option<Color>> {
+        self.regions.is_empty().then_some(self.clear)
+    }
+
     pub(crate) fn color_under(&self, bounds: Rect) -> Option<Color> {
         for (rect, color) in self.regions.iter().rev() {
             if rect.intersection(bounds).is_some() {

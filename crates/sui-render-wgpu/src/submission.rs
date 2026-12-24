@@ -901,11 +901,10 @@ pub(crate) fn reorder_draw_ops_for_batching(
     if BATCH_REORDER_DISABLED.with(std::cell::Cell::get) {
         return;
     }
-    // A homogeneous text run is already in batch order. Computing bounds
-    // here would scan all four corners of every glyph a second time.
+    // A run of text, optionally preceded by a single background draw,
+    // cannot benefit from reordering. Avoid scanning every glyph again.
     if draw_ops.draw_ops.len() < 3
-        || draw_ops
-            .draw_ops
+        || draw_ops.draw_ops[1..]
             .iter()
             .all(|op| op.kind == DrawOpKind::TextAtlas)
     {
@@ -1314,6 +1313,11 @@ pub(crate) fn group_fragments(
         });
         if !current {
             let mut merged = DrawOpArena::default();
+            merged.text_instances.reserve_exact(
+                run.iter()
+                    .map(|fragment| fragment.draw_ops.text_instances.len())
+                    .sum(),
+            );
             for fragment in run.iter() {
                 merged.append_fragment(&fragment.draw_ops);
             }

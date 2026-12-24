@@ -2722,3 +2722,129 @@ pub(crate) fn text_atlas_shaders_pass_wgsl_uniformity_validation() {
         .unwrap_or_else(|error| panic!("{name} WGSL should validate: {error:?}"));
     }
 }
+
+#[test]
+fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
+    use crate::draw::{DrawOpArena, SceneRasterState};
+    let mut fonts = FontRegistry::new();
+    let font = FontHandle::new(1);
+    fonts.insert(font, load_test_font());
+    let system = TextSystem::new();
+    let shape = |color| {
+        system
+            .shape_text(
+                "Moving office text across lines",
+                Size::new(121.0, f32::INFINITY),
+                TextStyle {
+                    font: Some(font),
+                    color,
+                    ..TextStyle::default()
+                },
+                &fonts,
+            )
+            .unwrap()
+    };
+    let layout = shape(Color::WHITE);
+    let mut engine = TextEngine::new().unwrap();
+    engine.set_text_render_mode(TextRenderMode::Grayscale);
+    let mut state = SceneRasterState::new(&mut DrawOpArena::default());
+    let viewport = Size::new(411.42856, 868.5714);
+    let window = WindowId::new(9821);
+    let mut instances = Vec::new();
+    for (i, y) in [0.0, -7.5, 10.123, 123.375, 811.8333]
+        .into_iter()
+        .enumerate()
+    {
+        let origin = Point::new(4.3125, y);
+        engine.begin_frame(window);
+        let before = engine.glyph_cache_stats();
+        instances.clear();
+        engine
+            .append_text_layout(
+                &mut instances,
+                &state,
+                origin,
+                &layout,
+                None,
+                viewport,
+                2.625,
+            )
+            .unwrap();
+        assert!(!instances.is_empty());
+        if i != 0 {
+            assert_eq!(
+                engine.glyph_cache_stats(),
+                before,
+                "a moved run should bypass glyph lookups"
+            );
+            assert_eq!(
+                engine.atlas.mask.pages[0].last_used_frame,
+                engine.frame_counter
+            );
+        }
+        assert_eq!(engine.frame_stats().glyph_instances, instances.len());
+        let mut fresh = Vec::new();
+        engine
+            .append_text_layout_window(
+                &mut fresh,
+                &state,
+                origin,
+                &layout,
+                0..layout.lines().len(),
+                None,
+                viewport,
+                2.625,
+            )
+            .unwrap();
+        assert_eq!(instances, fresh, "at y={y}");
+    }
+
+    engine.atlas.mask.pages[0].clear_for_reuse();
+    engine.glyph_cache.clear();
+    engine.begin_frame(window);
+    let origin = Point::new(4.3125, 811.8333);
+    let mut restored = Vec::new();
+    engine
+        .append_text_layout(
+            &mut restored,
+            &state,
+            origin,
+            &layout,
+            None,
+            viewport,
+            2.625,
+        )
+        .unwrap();
+    assert!(engine.frame_stats().atlas_miss_count > 0);
+    assert_eq!(instances, restored);
+
+    let black = shape(Color::BLACK);
+    assert_eq!(layout.id(), black.id());
+    let mut changed = Vec::new();
+    engine
+        .append_text_layout(&mut changed, &state, origin, &black, None, viewport, 2.625)
+        .unwrap();
+    assert_ne!(changed[0].color, instances[0].color);
+    // Leave some ink inside the clip so whole-label culling cannot
+    // hide an incorrect cache hit.
+    state.push_clip(Rect::new(0.0, 800.0, 40.0, 68.0));
+    let mut clipped = Vec::new();
+    engine
+        .append_text_layout(&mut clipped, &state, origin, &black, None, viewport, 2.625)
+        .unwrap();
+    assert!(!clipped.is_empty() && clipped.len() < changed.len());
+    let mut reference = Vec::new();
+    engine
+        .append_text_layout_window(
+            &mut reference,
+            &state,
+            origin,
+            &black,
+            0..black.lines().len(),
+            None,
+            viewport,
+            2.625,
+        )
+        .unwrap();
+    assert_eq!(clipped, reference);
+}

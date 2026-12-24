@@ -22,6 +22,7 @@ use crate::text::TextAtlases;
 use crate::text::TextFrameStats;
 use crate::text::glyph_scale_bucket;
 use crate::text::glyph_scale_from_bucket;
+use crate::text_instances::{LabelCache, LabelInstances, Placement};
 use crate::text_policy::StemDarkening;
 use crate::text_policy::TextCoveragePolicy;
 use crate::text_policy::TextHinting;
@@ -61,6 +62,7 @@ use swash::zeno::Format as SwashFormat;
 use web_time::Instant;
 
 pub(crate) struct TextEngine {
+    labels: LabelCache,
     pub(crate) system: TextSystem,
     pub(crate) glyph_cache: rustc_hash::FxHashMap<GlyphCacheKey, CachedGlyphAtlas>,
     pub(crate) atlas: TextAtlases,
@@ -124,6 +126,7 @@ pub(crate) fn swash_font_id(face_key: GlyphFaceCacheKey) -> [u64; 2] {
 impl Default for TextEngine {
     fn default() -> Self {
         Self {
+            labels: Default::default(),
             system: TextSystem::new(),
             glyph_cache: rustc_hash::FxHashMap::default(),
             atlas: TextAtlases::default(),
@@ -361,6 +364,30 @@ impl TextEngine {
             return Ok(());
         }
 
+        let mut recording = None;
+        let policy = self.resolved_text_render_policy(state.active_text_render_policy());
+        if let Some(placement) = Placement::for_label(
+            layout,
+            state,
+            origin,
+            viewport,
+            raster_scale_factor,
+            policy,
+            color_override,
+        ) {
+            if let Some(cached) =
+                self.labels
+                    .get(layout, placement, &mut self.atlas, self.frame_counter)
+            {
+                let count = cached.append(atlas_instances, origin.y);
+                if self.diagnostics_enabled {
+                    self.frame_stats.glyph_instances += count;
+                    self.frame_stats.glyph_upload_bytes += count as u64 * TEXT_ATLAS_INSTANCE_SIZE;
+                }
+                return Ok(());
+            }
+            recording = Some(LabelInstances::new(layout, placement));
+        }
         self.append_layout_glyphs(
             atlas_instances,
             state,
@@ -369,7 +396,12 @@ impl TextEngine {
             color_override,
             viewport,
             raster_scale_factor,
-        )
+            &mut recording,
+        )?;
+        if let Some(recording) = recording {
+            self.labels.insert(layout, recording);
+        }
+        Ok(())
     }
 
     pub(crate) fn append_text_layout_window(
@@ -411,10 +443,11 @@ impl TextEngine {
             color_override,
             viewport,
             raster_scale_factor,
+            &mut None,
         )
     }
 
-    pub(crate) fn append_layout_glyphs<'a, I>(
+    fn append_layout_glyphs<'a, I>(
         &mut self,
         atlas_instances: &mut Vec<TextAtlasInstance>,
         state: &SceneRasterState,
@@ -423,6 +456,7 @@ impl TextEngine {
         color_override: Option<Color>,
         viewport: Size,
         raster_scale_factor: f32,
+        recording: &mut Option<LabelInstances>,
     ) -> Result<()>
     where
         I: IntoIterator<Item = sui_text::TextGlyphInstance<'a>>,
@@ -559,7 +593,7 @@ impl TextEngine {
                 })
             };
 
-            if let Some(atlas) = self.cached_glyph_primitive(
+            let Some(atlas) = self.cached_glyph_primitive(
                 glyph_face,
                 &mut swash_face,
                 face_key,
@@ -577,7 +611,13 @@ impl TextEngine {
                 hinting_target,
                 text_policy.stem_darkening,
                 glyph_style.weight.value(),
-            )? && let Some(instance) = build_text_atlas_instance(
+            )?
+            else {
+                // A full atlas can omit a glyph for this frame. Retry on the next one.
+                *recording = None;
+                continue;
+            };
+            if let Some(instance) = build_text_atlas_instance(
                 &atlas,
                 placement,
                 glyph.glyph.scale,
@@ -589,6 +629,15 @@ impl TextEngine {
                 inherited_inverse,
                 viewport,
             ) {
+                if let Some(run) = recording {
+                    run.record(
+                        instance,
+                        glyph.glyph.origin_y,
+                        glyph.glyph.scale,
+                        &atlas,
+                        &self.atlas,
+                    );
+                }
                 atlas_instances.push(instance);
                 if self.diagnostics_enabled {
                     self.frame_stats.glyph_instances += 1;

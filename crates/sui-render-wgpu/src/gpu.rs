@@ -209,7 +209,13 @@ impl SharedRenderer {
     pub(crate) fn prepare_pipelines(&mut self, format: wgpu::TextureFormat) {
         self.prepare_pipeline_group(
             format,
-            &[PipelineKind::WidgetShader, PipelineKind::GradientRect],
+            // The first partial redraw can arrive long after startup.
+            // Compile its clear pass off the submitting thread as well.
+            &[
+                PipelineKind::ClearRect,
+                PipelineKind::WidgetShader,
+                PipelineKind::GradientRect,
+            ],
         );
     }
 

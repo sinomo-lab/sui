@@ -18,7 +18,7 @@ pub use model::{
     TextLayoutRegistry, TextLayoutRequest, TextLayoutRun, TextLayoutVersion, TextLayoutView,
     TextLine, TextLineWindow, TextMeasurement, TextParagraph, TextParagraphLayout,
     TextParagraphStyle, TextRun, TextRunView, TextSelection, TextSelectionGeometry, TextSpan,
-    TextSpanId, TextStyle, TextWrap, TextWritingMode,
+    TextSpanId, TextStyle, TextWrap, TextWritingMode, WeakTextLayout,
 };
 pub use prepared::{PreparationCacheSnapshot, TextPreparationCacheSnapshot};
 pub use style::{FontFeature, FontFeatures, FontStretch, FontStyle, FontWeight};

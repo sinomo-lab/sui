@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::Deref,
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use sui_core::{Color, FontHandle, Point, Rect, Size, Vector};
@@ -634,6 +634,21 @@ pub struct TextLayout {
     pub(crate) version: TextLayoutVersion,
 }
 
+/// A non-owning identity for a layout and the document it draws. A cache
+/// can verify an exact match without keeping text, glyphs or fonts alive.
+#[derive(Debug, Clone)]
+pub struct WeakTextLayout {
+    data: Weak<TextLayoutData>,
+    document: Weak<TextDocument>,
+}
+
+impl WeakTextLayout {
+    pub fn matches(&self, layout: &TextLayout) -> bool {
+        self.data.as_ptr() == Arc::as_ptr(&layout.data)
+            && self.document.as_ptr() == Arc::as_ptr(&layout.document)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PersistentTextLayout {
     handle: TextLayoutHandle,
@@ -823,6 +838,14 @@ pub struct TextGlyphInstance<'a> {
 }
 
 impl TextLayout {
+    /// Identify this immutable layout without retaining its contents.
+    pub fn downgrade(&self) -> WeakTextLayout {
+        WeakTextLayout {
+            data: Arc::downgrade(&self.data),
+            document: Arc::downgrade(&self.document),
+        }
+    }
+
     pub fn id(&self) -> TextLayoutId {
         self.data.metadata.id
     }
