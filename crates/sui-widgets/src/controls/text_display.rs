@@ -647,6 +647,24 @@ impl Widget for Label {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         self.theme.follow(ctx);
+        // A freshly built label can paint from borrowed text. Resolve
+        // styles before borrowing a signal so user code never runs under
+        // its read lock.
+        if !self.single_line
+            && self.layout.is_none()
+            && self.text_reader.is_none()
+            && self.themed_text.is_none()
+        {
+            let style = self.resolved_style();
+            let mut draw =
+                |text: &str| paint_text(ctx, ctx.bounds(), text, &style, TextAlign::Start);
+            if let Some(source) = &self.text_source {
+                source.read(&mut |text| draw(text));
+            } else {
+                draw(&self.text);
+            }
+            return;
+        }
         let text = self.current_text();
         let style = self.resolved_style();
         if self.single_line {

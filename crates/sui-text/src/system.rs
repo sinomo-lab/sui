@@ -421,13 +421,23 @@ impl TextSystem {
     }
 
     pub fn adopt_layout(&self, layout: TextLayout) -> PersistentTextLayout {
+        let handle = self.register_layout(&layout);
+        PersistentTextLayout::new(handle, layout)
+    }
+
+    /// Register a borrowed layout for an immediate draw. Only a new or
+    /// replaced registry entry needs its own copy of the layout.
+    pub fn register_layout(&self, layout: &TextLayout) -> TextLayoutHandle {
         let handle = TextLayoutHandle::from_layout_id(layout.id());
-        let persistent = PersistentTextLayout::new(handle, layout);
-        self.touch_persistent_layout(&persistent);
-        persistent
+        self.touch_layout(handle, layout);
+        handle
     }
 
     pub fn touch_persistent_layout(&self, layout: &PersistentTextLayout) {
+        self.touch_layout(layout.handle(), layout.layout());
+    }
+
+    fn touch_layout(&self, handle: TextLayoutHandle, layout: &TextLayout) {
         let mut registry = self
             .persistent_layouts
             .lock()
@@ -435,13 +445,13 @@ impl TextSystem {
         // Painting a measured layout normally only confirms it is still
         // registered. Keep the previous frame's snapshot shared in that case.
         // Geometry alone cannot distinguish layouts drawn in different colors.
-        if let Some(current) = registry.get(layout.handle())
-            && Arc::ptr_eq(&current.data, &layout.layout().data)
-            && Arc::ptr_eq(&current.document, &layout.layout().document)
+        if let Some(current) = registry.get(handle)
+            && Arc::ptr_eq(&current.data, &layout.data)
+            && Arc::ptr_eq(&current.document, &layout.document)
         {
             return;
         }
-        Arc::make_mut(&mut registry).insert(layout.handle(), layout.layout().clone());
+        Arc::make_mut(&mut registry).insert(handle, layout.clone());
     }
 
     pub fn text_layout_registry(&self) -> Arc<TextLayoutRegistry> {
@@ -775,6 +785,38 @@ mod cache_tests {
             Some(white.layout())
         );
         assert_eq!(snapshot.get(black.handle()), Some(black.layout()));
+    }
+
+    #[test]
+    fn immediate_draws_reuse_the_matching_version_and_preserve_older_snapshots() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        let draw = |color| {
+            let layout = system
+                .layout_plain_text(
+                    "fresh label",
+                    &TextStyle::new(color),
+                    Default::default(),
+                    None,
+                    &fonts,
+                )
+                .unwrap();
+            let handle = system.register_layout(&layout);
+            (layout, handle, system.text_layout_registry())
+        };
+        let (first, handle, old) = draw(sui_core::Color::BLACK);
+        let (second, same, reused) = draw(sui_core::Color::BLACK);
+        assert_eq!(same, handle);
+        assert_eq!(first.version(), second.version());
+        assert!(Arc::ptr_eq(&old, &reused));
+        let (changed, same, current) = draw(sui_core::Color::WHITE);
+        assert_eq!(same, handle);
+        assert_ne!(changed.version(), first.version());
+        assert_eq!(old.get(handle), Some(&first));
+        assert_eq!(current.get(handle), Some(&changed));
+        let (again, _, latest) = draw(sui_core::Color::WHITE);
+        assert_eq!(again.version(), changed.version());
+        assert!(Arc::ptr_eq(&current, &latest));
     }
 
     #[test]

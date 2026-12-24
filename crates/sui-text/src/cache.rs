@@ -13,7 +13,7 @@ use sui_core::{FontHandle, Size, WindowId};
 use crate::{
     font::FaceCacheKey,
     model::{
-        FontFamilyStack, TextDocument, TextLayout, TextLayoutData, TextLayoutId,
+        FontFamilyStack, TextDocument, TextLayout, TextLayoutData, TextLayoutId, TextLayoutVersion,
         TextParagraphStyle, TextStyle,
     },
     style::{FontFeatures, FontStretch, FontStyle},
@@ -112,17 +112,14 @@ impl PlainKey<'_> {
     }
 
     fn matches(&self, key: &TextLayoutCacheKey) -> bool {
-        let [p] = key.paragraphs.as_slice() else {
-            return false;
-        };
-        let [s] = p.spans.as_slice() else {
+        let CachedText::Plain { paragraph, span } = &key.text else {
             return false;
         };
         key.box_size == self.size
-            && p.style == *self.paragraph
-            && s.text == self.text
-            && s.style == self.style
-            && s.face == self.face
+            && paragraph == self.paragraph
+            && span.text == self.text
+            && span.style == self.style
+            && span.face == self.face
     }
 }
 
@@ -140,16 +137,30 @@ struct TextParagraphCacheKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CachedText {
+    // Keep the common label in the entry itself. A rebuilt tree looks up
+    // every label, even if none of its widgets survives the previous frame.
+    Plain {
+        paragraph: TextParagraphStyle,
+        span: TextSpanCacheKey,
+    },
+    Document(Vec<TextParagraphCacheKey>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TextLayoutCacheKey {
-    paragraphs: Vec<TextParagraphCacheKey>,
+    text: CachedText,
     box_size: Option<SizeCacheKey>,
 }
 
 impl TextLayoutCacheKey {
     fn allocation_bytes(&self) -> usize {
-        allocation_bytes(&self.paragraphs)
-            + self
-                .paragraphs
+        let paragraphs = match &self.text {
+            CachedText::Plain { span, .. } => return span.text.capacity(),
+            CachedText::Document(paragraphs) => paragraphs,
+        };
+        allocation_bytes(paragraphs)
+            + paragraphs
                 .iter()
                 .map(|paragraph| {
                     allocation_bytes(&paragraph.spans)
@@ -177,6 +188,23 @@ impl TextLayoutCacheKey {
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
     ) -> Self {
+        let box_size = box_size.map(SizeCacheKey::from);
+        if let [paragraph] = document.paragraphs.as_slice()
+            && let [span] = paragraph.spans.as_slice()
+            && let [face] = span_face_keys
+        {
+            return Self {
+                box_size,
+                text: CachedText::Plain {
+                    paragraph: paragraph.style.clone(),
+                    span: TextSpanCacheKey {
+                        text: span.text.clone(),
+                        style: TextStyleCacheKey::new(&span.style),
+                        face: *face,
+                    },
+                },
+            };
+        }
         let mut span_index = 0;
         let paragraphs = document
             .paragraphs
@@ -201,8 +229,8 @@ impl TextLayoutCacheKey {
         debug_assert_eq!(span_index, span_face_keys.len());
 
         Self {
-            paragraphs,
-            box_size: box_size.map(SizeCacheKey::from),
+            text: CachedText::Document(paragraphs),
+            box_size,
         }
     }
 
@@ -248,12 +276,34 @@ impl TextLayoutCacheKey {
         if self.box_size != box_size.map(SizeCacheKey::from) {
             return false;
         }
-        if self.paragraphs.len() != document.paragraphs.len() {
+        let paragraphs = match &self.text {
+            CachedText::Plain { .. } => {
+                let [paragraph] = document.paragraphs.as_slice() else {
+                    return false;
+                };
+                let [span] = paragraph.spans.as_slice() else {
+                    return false;
+                };
+                let [face] = span_face_keys else {
+                    return false;
+                };
+                return PlainKey {
+                    text: &span.text,
+                    style: TextStyleCacheKey::new(&span.style),
+                    paragraph: &paragraph.style,
+                    face: *face,
+                    size: self.box_size,
+                }
+                .matches(self);
+            }
+            CachedText::Document(paragraphs) => paragraphs,
+        };
+        if paragraphs.len() != document.paragraphs.len() {
             return false;
         }
 
         let mut span_index = 0;
-        for (cached_paragraph, paragraph) in self.paragraphs.iter().zip(&document.paragraphs) {
+        for (cached_paragraph, paragraph) in paragraphs.iter().zip(&document.paragraphs) {
             if cached_paragraph.style != paragraph.style {
                 return false;
             }
@@ -329,6 +379,7 @@ struct TextLayoutCacheEntry {
     // A frame may already own exactly the document we want, including
     // paint style. Never extend its lifetime just to save an allocation.
     document: Weak<TextDocument>,
+    version: TextLayoutVersion,
     retained_bytes: usize,
 }
 
@@ -544,7 +595,7 @@ impl TextLayoutCache {
             && same_color(doc.paragraphs[0].spans[0].style.color, style.color)
         {
             TextLayout {
-                version: crate::model::drawn_version(data.metadata.version, &doc),
+                version: entry.version,
                 document: doc,
                 data,
             }
@@ -553,6 +604,7 @@ impl TextLayoutCache {
             doc.paragraphs[0].style = paragraph.clone();
             let layout = TextLayout::from_data(data, doc);
             entry.document = Arc::downgrade(&layout.document);
+            entry.version = layout.version();
             layout
         };
         self.hits += 1;
@@ -619,18 +671,24 @@ impl TextLayoutCache {
         }
         let bucket = self
             .entries
-            .get_or_insert_mut(hash, TextLayoutCacheBucket::default);
+            .get_or_insert_mut(hash, || TextLayoutCacheBucket {
+                // A second entry requires a hash collision.
+                entries: Vec::with_capacity(1),
+                ..Default::default()
+            });
         bucket.last_used_frame = self.frame;
         if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
             existing.data = Arc::clone(&layout.data);
             existing.document = Arc::downgrade(&layout.document);
+            existing.version = layout.version();
             existing.retained_bytes = retained_bytes;
         } else {
             bucket.entries.push(TextLayoutCacheEntry {
                 key,
                 data: Arc::clone(&layout.data),
                 document: Arc::downgrade(&layout.document),
+                version: layout.version(),
                 retained_bytes,
             });
             self.entry_count += 1;
@@ -772,7 +830,9 @@ impl TextSizeCache {
         if retained_bytes > self.max_bytes || self.max_entries == 0 {
             return;
         }
-        let bucket = self.entries.get_or_insert_mut(hash, Vec::new);
+        let bucket = self
+            .entries
+            .get_or_insert_mut(hash, || Vec::with_capacity(1));
         if let Some(existing) = bucket.iter_mut().find(|entry| entry.key == key) {
             existing.size = size;
             return;

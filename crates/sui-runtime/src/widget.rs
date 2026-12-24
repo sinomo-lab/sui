@@ -4395,11 +4395,10 @@ impl PaintCtx {
     }
 
     pub fn draw_text_layout(&mut self, origin: Point, layout: &TextLayout) {
-        let persistent = self.resources.text_system.adopt_layout(layout.clone());
+        let handle = self.resources.text_system.register_layout(layout);
         self.scene
-            .push(SceneCommand::DrawShapedText(ShapedText::new(
-                origin,
-                &persistent,
+            .push(SceneCommand::DrawShapedText(ShapedText::from_layout(
+                origin, handle, layout,
             )));
     }
 
@@ -4409,9 +4408,9 @@ impl PaintCtx {
         layout: &TextLayout,
         color: Color,
     ) {
-        let persistent = self.resources.text_system.adopt_layout(layout.clone());
+        let handle = self.resources.text_system.register_layout(layout);
         self.scene.push(SceneCommand::DrawShapedText(
-            ShapedText::new(origin, &persistent).with_color(color),
+            ShapedText::from_layout(origin, handle, layout).with_color(color),
         ));
     }
 
