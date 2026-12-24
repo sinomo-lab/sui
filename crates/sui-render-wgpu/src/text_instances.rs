@@ -9,7 +9,9 @@ use crate::primitives::to_ndc;
 use crate::text::{
     CachedGlyphAtlas, GLYPH_SUBPIXEL_VARIANTS_Y, TEXT_ATLAS_PAGE_SLOTS, TextAtlases,
 };
-use crate::text_engine::{ResolvedTextRenderPolicy, physical_pixel_phase};
+use crate::text_engine::{
+    ResolvedTextRenderPolicy, glyph_intersects_clip, physical_pixel_phase, text_cull_padding,
+};
 use crate::text_policy::TextRenderMode;
 use sui_core::{Color, Point, Size, Vector};
 use sui_text::{TextLayout, TextLayoutId, WeakTextLayout};
@@ -30,6 +32,7 @@ pub(super) struct Placement {
     policy: ResolvedTextRenderPolicy,
     background: Option<Color>,
     override_color: Option<[u32; 5]>,
+    culled: u128,
 }
 
 impl Placement {
@@ -47,7 +50,6 @@ impl Placement {
             || !state.current_transform.is_identity()
             || !state.text_raster_transform.is_identity()
             || state.pixel_snap_offset != Vector::ZERO
-            || state.current_clip_bounds().is_some()
             || policy.render_mode != TextRenderMode::Grayscale
             || scale <= 0.0
             || !scale.is_finite()
@@ -55,6 +57,22 @@ impl Placement {
             || !origin.y.is_finite()
         {
             return None;
+        }
+        // The clip is applied to the draw. Its only effect on the instances
+        // is the subset culled before rasterization. Record that subset so
+        // crossing an edge cannot reuse a partially visible label.
+        const { assert!(MAX_GLYPHS <= u128::BITS as usize) };
+        let mut culled = 0;
+        if let Some(clip) = state.current_clip_bounds() {
+            let padding = text_cull_padding(scale);
+            for (index, glyph) in layout.glyphs().iter().enumerate() {
+                let bounds = glyph
+                    .bounds
+                    .unwrap_or(layout.lines()[glyph.line_index].rect);
+                if !glyph_intersects_clip(bounds, origin, padding, state.current_transform, clip) {
+                    culled |= 1u128 << index;
+                }
+            }
         }
         // A fixed backdrop may intersect only part of a scrolling packet.
         // Grayscale text samples it per glyph. Only reuse a run if every
@@ -85,6 +103,7 @@ impl Placement {
             scale,
             policy,
             background,
+            culled,
             override_color: color.map(|c| {
                 [
                     c.space as u32,

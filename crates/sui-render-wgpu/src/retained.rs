@@ -700,6 +700,9 @@ struct SnapshotSpanInput {
 struct CachedSnapshotSpan {
     commands: Arc<[SceneCommand]>,
     input: SnapshotSpanInput,
+    // A clipped-out label is absent from the packets, so a registry
+    // change must recheck its handle before reusing this span.
+    culled_text: Option<(f32, std::sync::Weak<sui_text::TextLayoutRegistry>)>,
     end_state: CompositionTraversalState,
     end_scopes: [usize; 3],
     end_local_clips: Vec<bool>,
@@ -764,7 +767,8 @@ impl CompositionTraversalState {
 #[derive(Clone, Copy)]
 pub(crate) struct RootViewport<'a> {
     bounds: Rect,
-    layouts: &'a sui_text::TextLayoutRegistry,
+    layouts: &'a Arc<sui_text::TextLayoutRegistry>,
+    margin: f32,
 }
 
 impl<'a> RootViewport<'a> {
@@ -775,6 +779,7 @@ impl<'a> RootViewport<'a> {
         Self {
             bounds: Rect::from_origin_size(Point::ZERO, frame.viewport).inflate(margin, margin),
             layouts: &frame.text_layout_registry,
+            margin,
         }
     }
 
@@ -1017,7 +1022,7 @@ impl RetainedCompositorState {
         snapshot.root = self.build_container_snapshot(
             CompositionContainerId::Root,
             &frame.scene,
-            Some(RootViewport::new(frame, feather_width)),
+            RootViewport::new(frame, feather_width),
             CompositionTraversalState {
                 text_lcd_allowed: lcd_blending_supported,
                 ..CompositionTraversalState::default()
@@ -1035,12 +1040,16 @@ impl RetainedCompositorState {
         &mut self,
         container: CompositionContainerId,
         scene: &Scene,
-        root: Option<RootViewport<'_>>,
+        viewport: RootViewport<'_>,
         mut state: CompositionTraversalState,
         snapshot: &mut CompositorSnapshot,
         parent_layer: Option<SceneLayerId>,
         inherited_clip_count: usize,
     ) -> Result<RootSnapshot> {
+        let root = (container == CompositionContainerId::Root).then_some(viewport);
+        let layer_is_untransformed = root.is_none()
+            && state.current_transform.is_identity()
+            && state.composed_layer_properties.transform().is_identity();
         let mut result = RootSnapshot::default();
         let mut normal_items = Vec::new();
         let mut overlay_items = Vec::new();
@@ -1092,8 +1101,13 @@ impl RetainedCompositorState {
                     child_state.clip_stack.push((clip, node_id));
                 }
                 let phase = composition_phase_for_mode(layer.descriptor.composition_mode);
-                let layer_snapshot =
-                    self.build_layer_snapshot(layer, parent_layer, child_state, snapshot)?;
+                let layer_snapshot = self.build_layer_snapshot(
+                    layer,
+                    parent_layer,
+                    child_state,
+                    snapshot,
+                    viewport,
+                )?;
                 push_composition_item(
                     phase,
                     CompositionItem::Layer(layer.layer_id()),
@@ -1132,6 +1146,10 @@ impl RetainedCompositorState {
                     && cached.input.inherited_clip_count == inherited_clip_count
                     && cached.input.local_clips == local_clips_untransformed
                     && cached.input.state == state
+                    && cached.culled_text.as_ref().is_none_or(|(margin, layouts)| {
+                        *margin == viewport.margin
+                            && layouts.as_ptr() == Arc::as_ptr(viewport.layouts)
+                    })
                     && cached.commands.as_ref() == span_commands
                 {
                     for node in &cached.transforms {
@@ -1184,6 +1202,7 @@ impl RetainedCompositorState {
                     inherited_clip_count,
                 });
                 self.snapshot_commands_replayed += span_commands.len();
+                let mut culled_text = false;
                 let mut remaining = span_commands.iter();
                 while let Some(command) = remaining.next() {
                     if let Some(view) = root
@@ -1191,6 +1210,26 @@ impl RetainedCompositorState {
                         && view.skip(command, &mut remaining)
                     {
                         continue;
+                    }
+                    // A layer can move into view, but a clip pushed inside
+                    // that layer moves with the text. Never use an inherited
+                    // clip or the root viewport to discard a layer's content.
+                    if layer_is_untransformed
+                        && matches!(command, SceneCommand::DrawShapedText(_))
+                        && state.clip_stack.len() > inherited_clip_count
+                        && state.current_transform.is_identity()
+                        && local_clips_untransformed.last() == Some(&true)
+                        && let Some((ResolvedClipPrimitive::Rect(clip), _)) =
+                            state.clip_stack.last()
+                    {
+                        let local = RootViewport {
+                            bounds: clip.inflate(viewport.margin, viewport.margin),
+                            ..viewport
+                        };
+                        if local.skip(command, &mut remaining) {
+                            culled_text = true;
+                            continue;
+                        }
                     }
                     if segment_start.is_none() {
                         segment_start = Some(state.resolved_state());
@@ -1275,6 +1314,8 @@ impl RetainedCompositorState {
                         cache_id,
                         CachedSnapshotSpan {
                             commands: Arc::from(span_commands),
+                            culled_text: culled_text
+                                .then(|| (viewport.margin, Arc::downgrade(viewport.layouts))),
                             input,
                             end_state: state.clone(),
                             end_scopes: scopes,
@@ -1365,6 +1406,7 @@ impl RetainedCompositorState {
         parent_layer: Option<SceneLayerId>,
         mut state: CompositionTraversalState,
         snapshot: &mut CompositorSnapshot,
+        viewport: RootViewport<'_>,
     ) -> Result<LayerSnapshot> {
         let composed_properties = state
             .composed_layer_properties
@@ -1381,7 +1423,7 @@ impl RetainedCompositorState {
             self.build_container_snapshot(
                 CompositionContainerId::Layer(layer.layer_id()),
                 &layer.scene,
-                None,
+                viewport,
                 state,
                 snapshot,
                 Some(layer.layer_id()),
@@ -3026,6 +3068,64 @@ pub(crate) mod tests {
             packets[1].scene.paint_bounds(),
             Some(Rect::new(1.0, 20.0, 20.0, 8.0))
         );
+    }
+
+    #[test]
+    fn layer_text_culling_respects_local_clips_and_registry_changes() {
+        use sui_text::{ShapedText, TextSystem};
+        let text = TextSystem::new();
+        let layout = text
+            .layout_label_persistent("moving text", &TextStyle::default(), &FontRegistry::new())
+            .unwrap();
+        let viewport = Rect::new(0.0, 0.0, 180.0, 60.0);
+        let make = |local: bool, transformed: bool, y: f32| {
+            let mut frame = SceneFrame::new(WindowId::new(90), viewport.size);
+            frame.text_layout_registry = text.text_layout_registry();
+            frame.scene.push(SceneCommand::PushClip { rect: viewport });
+            let mut layer = Scene::new();
+            if local {
+                layer.push(SceneCommand::PushClip { rect: viewport });
+            }
+            if transformed {
+                layer.push(SceneCommand::PushTransform {
+                    transform: Transform::translation(0.0, -y),
+                });
+            }
+            layer.push(SceneCommand::DrawShapedText(ShapedText::new(
+                Point::new(0.0, y),
+                &layout,
+            )));
+            if transformed {
+                layer.push(SceneCommand::PopTransform);
+            }
+            if local {
+                layer.push(SceneCommand::PopClip);
+            }
+            frame.scene.push(SceneCommand::Layer(SceneLayer::new(
+                WidgetId::new(42),
+                viewport,
+                layer,
+            )));
+            frame.scene.push(SceneCommand::PopClip);
+            frame
+        };
+        let mut compositor = RetainedCompositorState::default();
+        let mut packets = |frame: &SceneFrame| {
+            let snapshot = compositor
+                .build_snapshot(frame, DEFAULT_FEATHER_WIDTH, false)
+                .unwrap();
+            snapshot.layers.values().next().unwrap().packets.len()
+        };
+        let mut clipped = make(true, false, 150.0);
+        assert_eq!(packets(&clipped), 0);
+        assert_eq!(packets(&clipped), 0);
+        // An invalid handle must reach normal renderer validation even
+        // when the preceding snapshot culled the same command.
+        clipped.text_layout_registry = Arc::default();
+        assert_eq!(packets(&clipped), 1);
+        assert_eq!(packets(&make(true, false, 10.0)), 1);
+        assert_eq!(packets(&make(false, false, 150.0)), 1);
+        assert_eq!(packets(&make(true, true, 150.0)), 1);
     }
 
     #[test]

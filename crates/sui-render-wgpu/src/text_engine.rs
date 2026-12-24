@@ -478,21 +478,16 @@ impl TextEngine {
             // Skip glyphs wholly outside the clip before rasterizing them, so text
             // scrolled out of view neither costs atlas space nor emits instances.
             // A glyph without outline bounds (a bitmap emoji) is judged by its line.
-            if let Some(clip) = clip {
-                let bounds = glyph
-                    .glyph
-                    .bounds
-                    .unwrap_or(glyph.line.rect)
-                    .translate(origin.to_vector())
-                    .inflate(cull_padding, cull_padding);
-                if state
-                    .current_transform
-                    .transform_rect_bbox(bounds)
-                    .intersection(clip)
-                    .is_none()
-                {
-                    continue;
-                }
+            if let Some(clip) = clip
+                && !glyph_intersects_clip(
+                    glyph.glyph.bounds.unwrap_or(glyph.line.rect),
+                    origin,
+                    cull_padding,
+                    state.current_transform,
+                    clip,
+                )
+            {
+                continue;
             }
 
             let face_index = glyph.glyph.face_index;
@@ -1590,9 +1585,25 @@ pub(crate) fn allows_lcd_text(transform: Transform) -> bool {
     transform_is_lcd_safe(transform)
 }
 
+pub(super) fn glyph_intersects_clip(
+    bounds: Rect,
+    origin: Point,
+    padding: f32,
+    transform: Transform,
+    clip: Rect,
+) -> bool {
+    let bounds = bounds
+        .translate(origin.to_vector())
+        .inflate(padding, padding);
+    transform
+        .transform_rect_bbox(bounds)
+        .intersection(clip)
+        .is_some()
+}
+
 /// Margin around glyph ink for culling, in layout units: antialiasing, pixel
 /// snapping and LCD fringes reach up to two physical pixels past the outline.
-fn text_cull_padding(glyph_raster_scale: f32) -> f32 {
+pub(super) fn text_cull_padding(glyph_raster_scale: f32) -> f32 {
     2.0 / glyph_raster_scale.max(f32::EPSILON)
 }
 

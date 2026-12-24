@@ -2847,6 +2847,42 @@ fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
         )
         .unwrap();
     assert_eq!(clipped, reference);
+
+    // A whole-pixel vertical move under the same horizontal clip keeps
+    // the selected glyphs. Widening it or crossing its edge changes them.
+    for (rect, y, reuse) in [
+        (Rect::new(0.0, 800.0, 40.0, 110.0), 811.8333, false),
+        (Rect::new(0.0, 800.0, 40.0, 110.0), 815.8333, true),
+        (Rect::new(0.0, 800.0, 100.0, 110.0), 815.8333, false),
+        (Rect::new(0.0, 800.0, 100.0, 110.0), 780.0, false),
+    ] {
+        let mut state = SceneRasterState::new(&mut DrawOpArena::default());
+        state.push_clip(rect);
+        let origin = Point::new(4.3125, y);
+        let before = engine.glyph_cache_stats();
+        let mut actual = Vec::new();
+        engine
+            .append_text_layout(&mut actual, &state, origin, &black, None, viewport, 2.625)
+            .unwrap();
+        if reuse {
+            assert_eq!(before, engine.glyph_cache_stats());
+        }
+        let mut expected = Vec::new();
+        engine
+            .append_text_layout_window(
+                &mut expected,
+                &state,
+                origin,
+                &black,
+                0..black.lines().len(),
+                None,
+                viewport,
+                2.625,
+            )
+            .unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(actual, expected, "at {y} under {rect:?}");
+    }
 }
 
 #[test]
