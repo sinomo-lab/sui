@@ -49,7 +49,7 @@ const WIDGET_IMAGE_HANDLE_NAMESPACE: u64 = 1 << 63;
 const TRANSFORM_EQ_ULPS: f32 = 16.0;
 
 fn relative_transform(child: Transform, parent: Transform) -> Transform {
-    if transforms_nearly_equal(child, parent) {
+    if (child.is_identity() && parent.is_identity()) || transforms_nearly_equal(child, parent) {
         return Transform::IDENTITY;
     }
     parent
@@ -1863,37 +1863,53 @@ impl WidgetPod {
         let cached = output_cache
             .as_ref()
             .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system));
-        if let Some((fragment, delta)) = &cached
-            && relative_transform.is_identity()
-            && !(emit_layer
-                && presentation_transform.is_identity()
-                && self.current_layer_options().emits_layer())
-        {
-            crate::layout_work::record(|work| work.paint_cache_hits += 1);
-            parent_ctx.record_widget_paint_bounds(
-                self.id,
-                fragment
-                    .scene
-                    .paint_bounds()
-                    .map(|b| b.translate(*delta))
-                    .unwrap_or(self.layout_state.arranged_bounds),
-            );
-            parent_ctx.scene.append_translated(&fragment.scene, *delta);
-            if *delta == Vector::ZERO {
-                parent_ctx
-                    .widget_paint_bounds
-                    .extend_from_slice(&fragment.bounds);
-            } else {
-                parent_ctx.widget_paint_bounds.extend(
-                    fragment
-                        .bounds
-                        .iter()
-                        .map(|(id, bounds)| (*id, bounds.translate(*delta))),
-                );
+        let cached = match cached {
+            Some((hit, delta))
+                if relative_transform.is_identity()
+                    && !(emit_layer
+                        && presentation_transform.is_identity()
+                        && self.current_layer_options().emits_layer()) =>
+            {
+                crate::layout_work::record(|work| work.paint_cache_hits += 1);
+                match hit {
+                    crate::output_cache::CachedPaint::Scene(fragment) => {
+                        parent_ctx.record_widget_paint_bounds(
+                            self.id,
+                            fragment
+                                .scene
+                                .paint_bounds()
+                                .map(|b| b.translate(delta))
+                                .unwrap_or(self.layout_state.arranged_bounds),
+                        );
+                        parent_ctx.scene.append_translated(&fragment.scene, delta);
+                        parent_ctx.append_moved_bounds(&fragment.bounds, delta);
+                        parent_ctx
+                            .extend_ime_composition_rect(fragment.ime.map(|b| b.translate(delta)));
+                    }
+                    crate::output_cache::CachedPaint::Text {
+                        paint_bounds,
+                        blocks,
+                    } => {
+                        parent_ctx
+                            .record_widget_paint_bounds(self.id, paint_bounds.translate(delta));
+                        for block in blocks {
+                            parent_ctx.scene.extend(block.labels.iter().cloned().map(
+                                |mut label| {
+                                    label.origin += delta;
+                                    SceneCommand::DrawShapedText(label)
+                                },
+                            ));
+                            parent_ctx.append_moved_bounds(&block.bounds, delta);
+                        }
+                    }
+                }
+                return;
             }
-            parent_ctx.extend_ime_composition_rect(fragment.ime.map(|b| b.translate(*delta)));
-            return;
-        }
+            Some((crate::output_cache::CachedPaint::Scene(fragment), delta)) => {
+                Some((fragment, delta))
+            }
+            _ => None,
+        };
         let (mut scene, images, mut widget_paint_bounds, mut ime_composition_rect) =
             if let Some((fragment, delta)) = cached {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
@@ -4843,6 +4859,15 @@ impl PaintCtx {
         self.widget_paint_bounds.push((widget_id, paint_bounds));
     }
 
+    fn append_moved_bounds(&mut self, bounds: &[(WidgetId, Rect)], delta: Vector) {
+        if delta == Vector::ZERO {
+            self.widget_paint_bounds.extend_from_slice(bounds);
+        } else {
+            self.widget_paint_bounds
+                .extend(bounds.iter().map(|(id, b)| (*id, b.translate(delta))));
+        }
+    }
+
     pub(crate) fn extend_widget_paint_bounds(
         &mut self,
         mut widget_paint_bounds: Vec<(WidgetId, Rect)>,
@@ -5054,7 +5079,11 @@ impl SemanticsCtx {
             node.actions = std::mem::take(&mut slot.actions);
         }
         name.clone_into(node.name.get_or_insert_default());
-        actions.clone_into(&mut node.actions);
+        if actions.is_empty() {
+            node.actions.clear();
+        } else {
+            actions.clone_into(&mut node.actions);
+        }
         self.nodes.push(node);
         &mut self.nodes.slots[index]
     }

@@ -7,7 +7,7 @@ use sui_core::{
     DpiInfo, Rect, SemanticsAction, SemanticsNode, SemanticsValue, Transform, Vector, WidgetId,
 };
 use sui_scene::{Brush, ImageRegistry, Scene, SceneCommand};
-use sui_text::{FontRegistry, TextSystem};
+use sui_text::{FontRegistry, ShapedText, TextSystem};
 
 const MAX_FRAGMENT_BYTES: usize = 32 * 1024;
 
@@ -32,7 +32,7 @@ impl OutputScope {
         id: WidgetId,
         key: GeometryKey,
         text: &TextSystem,
-    ) -> Option<(Rc<PaintFragment>, Vector)> {
+    ) -> Option<(CachedPaint, Vector)> {
         self.current(|cache| cache.paint(id, key, text)).flatten()
     }
     pub fn put_paint(
@@ -190,12 +190,12 @@ pub(crate) fn semantics_charge(nodes: &[SemanticsNode]) -> usize {
 }
 
 #[derive(Debug)]
-struct Entries<T> {
-    lru: LruCache<WidgetId, (GeometryKey, T, usize), FxBuildHasher>,
+struct Entries<T, K: Eq + std::hash::Hash = WidgetId> {
+    lru: LruCache<K, (GeometryKey, T, usize), FxBuildHasher>,
     bytes: usize,
     budget: usize,
 }
-impl<T: Clone> Entries<T> {
+impl<T: Clone, K: Copy + Eq + std::hash::Hash> Entries<T, K> {
     fn new(budget: usize) -> Self {
         Self {
             lru: LruCache::unbounded_with_hasher(FxBuildHasher),
@@ -203,15 +203,15 @@ impl<T: Clone> Entries<T> {
             budget,
         }
     }
-    fn remove(&mut self, id: WidgetId) {
+    fn remove(&mut self, id: K) {
         if let Some((_, _, bytes)) = self.lru.pop(&id) {
             self.bytes -= bytes;
         }
     }
-    fn lookup(&mut self, id: WidgetId) -> Option<(GeometryKey, &T)> {
+    fn lookup(&mut self, id: K) -> Option<(GeometryKey, &T)> {
         self.lru.get(&id).map(|(key, value, _)| (*key, value))
     }
-    fn get(&mut self, id: WidgetId, key: GeometryKey) -> Option<T> {
+    fn get(&mut self, id: K, key: GeometryKey) -> Option<T> {
         let (stored, value) = self.lookup(id)?;
         if stored != key {
             self.remove(id);
@@ -219,7 +219,7 @@ impl<T: Clone> Entries<T> {
         }
         Some(value.clone())
     }
-    fn put(&mut self, id: WidgetId, key: GeometryKey, value: T, bytes: usize) {
+    fn put(&mut self, id: K, key: GeometryKey, value: T, bytes: usize) {
         self.remove(id);
         if bytes > self.budget.min(MAX_FRAGMENT_BYTES) {
             return;
@@ -233,7 +233,7 @@ impl<T: Clone> Entries<T> {
         self.bytes += bytes;
         self.lru.put(id, (key, value, bytes));
     }
-    fn retain(&mut self, keep: &impl Fn(WidgetId) -> bool) {
+    fn retain(&mut self, keep: &impl Fn(K) -> bool) {
         let removed: Vec<_> = self
             .lru
             .iter()
@@ -247,6 +247,36 @@ impl<T: Clone> Entries<T> {
         self.lru.clear();
         self.bytes = 0;
     }
+}
+
+// A long run of shaped labels can cross the per-fragment limit. Keep
+// independently evictable, byte-charged blocks, all invalidated with their
+// owner. Each block contains only fixed-size commands and paint bounds.
+const TEXT_BLOCK: usize = 128;
+const TEXT_ROW_BYTES: usize = 2 * (size_of::<ShapedText>() + size_of::<(WidgetId, Rect)>());
+const BLOCK_OVERHEAD: usize = 512;
+const _: () = assert!(BLOCK_OVERHEAD + TEXT_ROW_BYTES * TEXT_BLOCK <= MAX_FRAGMENT_BYTES);
+
+#[derive(Debug, Clone)]
+enum PaintEntry {
+    Scene(Rc<PaintFragment>),
+    Text(Rc<TextBlock>),
+}
+
+pub(crate) enum CachedPaint {
+    Scene(Rc<PaintFragment>),
+    Text {
+        paint_bounds: Rect,
+        blocks: Vec<Rc<TextBlock>>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct TextBlock {
+    count: usize,
+    paint_bounds: Rect,
+    pub labels: Box<[ShapedText]>,
+    pub bounds: Box<[(WidgetId, Rect)]>,
 }
 
 #[derive(Debug)]
@@ -263,7 +293,7 @@ pub(crate) struct OutputCache {
     paint_active: bool,
     semantics_active: bool,
     generation: u64,
-    paints: Entries<Rc<PaintFragment>>,
+    paints: Entries<PaintEntry, (WidgetId, usize)>,
     semantics: Entries<Rc<[SemanticsNode]>>,
     context: Option<Context>,
 }
@@ -359,7 +389,7 @@ impl OutputCache {
         paint: impl Fn(WidgetId) -> bool,
         semantics: impl Fn(WidgetId) -> bool,
     ) {
-        self.paints.retain(&paint);
+        self.paints.retain(&|(id, _)| paint(id));
         self.semantics.retain(&semantics);
     }
     pub fn paint(
@@ -367,17 +397,21 @@ impl OutputCache {
         id: WidgetId,
         key: GeometryKey,
         text: &TextSystem,
-    ) -> Option<(Rc<PaintFragment>, Vector)> {
+    ) -> Option<(CachedPaint, Vector)> {
         if !self.paint_active {
             return None;
         }
-        let (stored, fragment) = self.paints.lookup(id)?;
+        let (stored, entry) = self.paints.lookup((id, 0))?;
+        let movable = match entry {
+            PaintEntry::Scene(fragment) => fragment.movable,
+            PaintEntry::Text(_) => true,
+        };
         // A widget that only moved, as when what holds it scrolls, would
         // paint what it painted before at its new place. The entry keeps the
         // output as painted, so moves never add up their rounding.
         let delta = if stored == key {
             Some(Vector::ZERO)
-        } else if fragment.movable {
+        } else if movable {
             self.context
                 .as_ref()
                 .and_then(|context| whole_pixel_move(&stored, &key, context.dpi.scale_factor))
@@ -385,14 +419,108 @@ impl OutputCache {
             None
         };
         let Some(delta) = delta else {
-            self.paints.remove(id);
+            self.paints.remove((id, 0));
             return None;
         };
-        if fragment.text_is_current(text) {
-            Some((Rc::clone(fragment), delta))
-        } else {
-            self.paints.remove(id);
-            None
+        match entry {
+            PaintEntry::Scene(fragment) if fragment.text_is_current(text) => {
+                Some((CachedPaint::Scene(Rc::clone(fragment)), delta))
+            }
+            PaintEntry::Text(first) => {
+                let count = first.count;
+                let result = self.text_run(id, stored, count, text);
+                if result.is_none() {
+                    self.paints.remove((id, 0));
+                }
+                result.map(|fragment| (fragment, delta))
+            }
+            _ => {
+                self.paints.remove((id, 0));
+                None
+            }
+        }
+    }
+
+    // Validate the entire run before emitting anything. An evicted block
+    // or a replaced text handle falls back to normal child painting.
+    fn text_run(
+        &mut self,
+        id: WidgetId,
+        key: GeometryKey,
+        count: usize,
+        text: &TextSystem,
+    ) -> Option<CachedPaint> {
+        let layouts = text.text_layout_registry();
+        let mut blocks = Vec::with_capacity(count.div_ceil(TEXT_BLOCK));
+        for i in 0..count.div_ceil(TEXT_BLOCK) {
+            let (stored, PaintEntry::Text(block)) = self.paints.lookup((id, i))? else {
+                return None;
+            };
+            if stored != key
+                || block.count != count
+                || !block
+                    .labels
+                    .iter()
+                    .all(|label| label.resolve(&layouts).is_some())
+            {
+                return None;
+            }
+            blocks.push(Rc::clone(block));
+        }
+        Some(CachedPaint::Text {
+            paint_bounds: blocks.first()?.paint_bounds,
+            blocks,
+        })
+    }
+
+    fn put_text_run(
+        &mut self,
+        id: WidgetId,
+        key: GeometryKey,
+        scene: &Scene,
+        bounds: &[(WidgetId, Rect)],
+    ) {
+        let commands = scene.commands();
+        let count = commands.len();
+        // Only compact long, flat runs. Include block overhead and leave
+        // most of the window budget available for independently dirty rows.
+        let bytes = count
+            .saturating_mul(TEXT_ROW_BYTES)
+            .saturating_add(count.div_ceil(TEXT_BLOCK).saturating_mul(BLOCK_OVERHEAD));
+        if count < TEXT_BLOCK
+            || !key.transform.is_identity()
+            || count != bounds.len()
+            || bytes > self.paints.budget / 4
+            || !commands
+                .iter()
+                .all(|c| matches!(c, SceneCommand::DrawShapedText(_)))
+        {
+            return;
+        }
+        let Some(paint_bounds) = scene.paint_bounds() else {
+            return;
+        };
+        for (i, (chunk, rects)) in commands
+            .chunks(TEXT_BLOCK)
+            .zip(bounds.chunks(TEXT_BLOCK))
+            .enumerate()
+        {
+            let labels = chunk
+                .iter()
+                .map(|command| match command {
+                    SceneCommand::DrawShapedText(label) => label.clone(),
+                    _ => unreachable!(),
+                })
+                .collect();
+            let bytes = BLOCK_OVERHEAD + TEXT_ROW_BYTES * chunk.len();
+            let block = TextBlock {
+                count,
+                paint_bounds,
+                labels,
+                bounds: rects.into(),
+            };
+            self.paints
+                .put((id, i), key, PaintEntry::Text(Rc::new(block)), bytes);
         }
     }
     pub fn put_paint(
@@ -416,7 +544,10 @@ impl OutputCache {
                     .iter()
                     .any(|command| matches!(command, SceneCommand::PushTransform { .. })),
             };
-            self.paints.put(id, key, Rc::new(fragment), bytes);
+            self.paints
+                .put((id, 0), key, PaintEntry::Scene(Rc::new(fragment)), bytes);
+        } else if self.paint_active && ime.is_none() {
+            self.put_text_run(id, key, scene, bounds);
         }
     }
     pub fn semantics(&mut self, id: WidgetId, key: GeometryKey) -> Option<Rc<[SemanticsNode]>> {
@@ -472,6 +603,71 @@ mod tests {
         shared.borrow_mut().close();
         current.put_semantics(id, key, &[]);
         assert_eq!(shared.borrow().semantics.bytes, 0);
+    }
+
+    #[test]
+    fn text_runs_require_all_blocks_and_current_layouts_before_replay() {
+        use sui_core::Point;
+        let text = TextSystem::new();
+        let fonts = Arc::new(FontRegistry::new());
+        let layout = text
+            .layout_label_persistent("first", &Default::default(), &fonts)
+            .unwrap();
+        let last = text
+            .layout_label_persistent("last", &Default::default(), &fonts)
+            .unwrap();
+        let mut cache = OutputCache::default();
+        cache.context(DpiInfo::default(), None, fonts, Arc::default(), None);
+        let id = WidgetId::new(77);
+        let key = GeometryKey {
+            bounds: Rect::new(0.0, 0.0, 200.0, 6000.0),
+            transform: Transform::IDENTITY,
+        };
+        let mut scene = Scene::new();
+        let mut bounds = Vec::new();
+        for i in 0..=2 * TEXT_BLOCK {
+            let row = if i == 2 * TEXT_BLOCK { &last } else { &layout };
+            let label = ShapedText::new(Point::new(0.0, i as f32 * 20.0), row);
+            bounds.push((WidgetId::new(100 + i as u64), label.translated_bounds()));
+            scene.push(SceneCommand::DrawShapedText(label));
+        }
+        let moved = |y| GeometryKey {
+            bounds: key.bounds.translate(Vector::new(0.0, y)),
+            ..key
+        };
+        cache.put_paint(id, key, &scene, &bounds, None);
+        assert_eq!(cache.paints.lru.len(), 3);
+        assert!(cache.paints.bytes <= cache.paints.budget);
+        for y in [-48.0, -96.0, 0.0] {
+            let (
+                CachedPaint::Text {
+                    blocks,
+                    paint_bounds,
+                },
+                delta,
+            ) = cache.paint(id, moved(y), &text).unwrap()
+            else {
+                panic!("expected text blocks");
+            };
+            assert_eq!(delta, Vector::new(0.0, y));
+            assert_eq!(Some(paint_bounds), scene.paint_bounds());
+            assert!(blocks.iter().flat_map(|b| b.bounds.iter()).eq(&bounds));
+        }
+        cache.paints.remove((id, 1));
+        assert!(cache.paint(id, key, &text).is_none());
+        cache.put_paint(id, key, &scene, &bounds, None);
+        assert!(cache.paint(id, moved(-0.5), &text).is_none());
+        cache.put_paint(id, key, &scene, &bounds, None);
+        text.retain_persistent_layouts(&[layout.handle()].into_iter().collect());
+        assert!(cache.paint(id, key, &text).is_none());
+        cache.retain(|_| false, |_| false);
+        assert_eq!(cache.paints.bytes, 0);
+        cache.put_paint(id, key, &scene, &bounds, Some(Rect::ZERO));
+        assert_eq!(cache.paints.bytes, 0);
+        scene.push(SceneCommand::PopClip);
+        bounds.push((id, Rect::ZERO));
+        cache.put_paint(id, key, &scene, &bounds, None);
+        assert_eq!(cache.paints.bytes, 0);
     }
 
     #[test]

@@ -4623,10 +4623,14 @@ impl ScrollView {
             // under the view painted again, where the ones that only moved
             // keep what they painted.
             ctx.request_arrange();
-            ctx.request(InvalidationRequest::new(
-                InvalidationTarget::Widget(self.child.child().id()),
-                InvalidationKind::Transform,
-            ));
+            // A separate transform request invalidates the child's own paint
+            // fragment. Flat content already moves with the arrange pass.
+            if self.retain_content {
+                ctx.request(InvalidationRequest::new(
+                    InvalidationTarget::Widget(self.child.child().id()),
+                    InvalidationKind::Transform,
+                ));
+            }
             ctx.request_semantics();
             ctx.refresh_drag_targets();
             self.offset_change.notify(ctx, self.offset);
@@ -8789,6 +8793,58 @@ mod tests {
         }
 
         assert_eq!(*counts.borrow(), initial);
+    }
+
+    #[test]
+    fn flat_scrolling_keeps_text_and_semantics_current_across_direction_changes() {
+        let first = Signal::new(String::from("before"));
+        let mut stack = Stack::vertical();
+        stack.push(crate::Label::new("").text_from(first.clone()));
+        for i in 1..260 {
+            stack.push(crate::Label::new(format!("Row {i}")));
+        }
+        let (mut runtime, window) = build_runtime(
+            SizedBox::new()
+                .size(Size::new(200.0, 100.0))
+                .child(ScrollView::vertical(stack)),
+        );
+        let initial = runtime.render(window).unwrap();
+        let rows = |out: &RenderOutput| {
+            let mut result = Vec::new();
+            out.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::DrawShapedText(text) = command {
+                    result.push(text.clone());
+                }
+            });
+            result
+        };
+        let original = rows(&initial);
+        assert_eq!(original.len(), 260);
+        let mut scroll = |dy| {
+            let mut event = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
+            event.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, dy)));
+            runtime.handle_event(window, Event::Pointer(event)).unwrap();
+            runtime.render(window).unwrap()
+        };
+        let moved = scroll(-48.0);
+        let shifted = rows(&moved);
+        for (before, after) in original.iter().zip(&shifted) {
+            assert_eq!(after.origin, before.origin + Vector::new(0.0, -48.0));
+            assert_eq!(after.layout_handle, before.layout_handle);
+        }
+        assert_eq!(rows(&scroll(48.0)), original);
+        first.set("changed".into());
+        let changed = scroll(-48.0);
+        let painted = rows(&changed);
+        assert_ne!(painted[0].layout_handle, original[0].layout_handle);
+        assert_eq!(painted[1..], shifted[1..]);
+        let changed_name = changed
+            .semantics
+            .iter()
+            .find(|node| node.name.as_deref() == Some("changed"))
+            .unwrap();
+        assert_eq!(changed_name.bounds.y(), -48.0);
+        assert_eq!(rows(&initial), original);
     }
 
     #[test]

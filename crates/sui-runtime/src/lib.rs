@@ -4239,8 +4239,8 @@ impl WindowState {
                 *counts.entry((id, request.kind)).or_default() += 1;
             }
         }
-        let mut paint_dirty = HashSet::new();
-        let mut semantics_dirty = HashSet::new();
+        let mut paint_dirty = FxHashSet::default();
+        let mut semantics_dirty = FxHashSet::default();
         let mut full_paint = broad_paint || (invalidations.is_empty() && self.schedule.paint);
         let mut full_semantics =
             broad_semantics || (invalidations.is_empty() && self.schedule.semantics);

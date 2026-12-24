@@ -906,6 +906,15 @@ impl PartialEq for Scene {
     }
 }
 
+impl Extend<SceneCommand> for Scene {
+    fn extend<I: IntoIterator<Item = SceneCommand>>(&mut self, commands: I) {
+        let commands = commands
+            .into_iter()
+            .inspect(|command| self.bounds.push(command));
+        Arc::make_mut(&mut self.commands).extend(commands);
+    }
+}
+
 impl FromIterator<SceneCommand> for Scene {
     fn from_iter<I: IntoIterator<Item = SceneCommand>>(iter: I) -> Self {
         let commands = Vec::from_iter(iter);
