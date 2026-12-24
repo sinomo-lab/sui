@@ -1,13 +1,20 @@
 use super::*;
 use crate::frame::stroke_border;
 
+// A signal already shares its value and observers. A fresh label can
+// keep its handle directly, with a boxed fallback for custom observables.
+enum LabelSource {
+    Fixed,
+    Signal(Signal<String>),
+    Observable(Box<dyn Observable<String>>),
+    Reader(Box<dyn Fn() -> String>),
+    Theme(Box<dyn Fn(&DefaultTheme) -> String>),
+}
+
 pub struct Label {
     text: String,
     single_line: bool,
-    text_reader: Option<Box<dyn Fn() -> String>>,
-    text_source: Option<Arc<dyn Observable<String>>>,
-    /// Text made from the label's theme.
-    themed_text: Option<Box<dyn Fn(&DefaultTheme) -> String>>,
+    source: LabelSource,
     semantic_name: Option<String>,
     /// The theme whose body style the label falls back on, and which makes
     /// the text, style and color set with a `_with_theme` setter.
@@ -29,9 +36,7 @@ impl Label {
         Self {
             text: text.into(),
             single_line: false,
-            text_reader: None,
-            text_source: None,
-            themed_text: None,
+            source: LabelSource::Fixed,
             semantic_name: None,
             theme: WidgetTheme::default(),
             text_style: None,
@@ -56,9 +61,7 @@ impl Label {
     where
         F: Fn() -> String + 'static,
     {
-        self.text_reader = Some(Box::new(reader));
-        self.text_source = None;
-        self.themed_text = None;
+        self.source = LabelSource::Reader(Box::new(reader));
         self
     }
 
@@ -76,9 +79,7 @@ impl Label {
     where
         F: Fn(&DefaultTheme) -> String + 'static,
     {
-        self.themed_text = Some(Box::new(text));
-        self.text_reader = None;
-        self.text_source = None;
+        self.source = LabelSource::Theme(Box::new(text));
         self
     }
 
@@ -91,9 +92,10 @@ impl Label {
         O: Observable<String> + 'static,
     {
         self.text = source.get();
-        self.text_reader = None;
-        self.themed_text = None;
-        self.text_source = Some(Arc::new(source));
+        self.source = match (&source as &dyn std::any::Any).downcast_ref::<Signal<String>>() {
+            Some(signal) => LabelSource::Signal(signal.clone()),
+            None => LabelSource::Observable(Box::new(source)),
+        };
         self
     }
 
@@ -147,9 +149,7 @@ impl Label {
 
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
-        self.text_reader = None;
-        self.text_source = None;
-        self.themed_text = None;
+        self.source = LabelSource::Fixed;
     }
 
     pub fn color(mut self, color: Color) -> Self {
@@ -242,23 +242,27 @@ impl Label {
     }
 
     fn current_text(&self) -> String {
-        self.text_source
-            .as_ref()
-            .map(|source| source.get())
-            .or_else(|| self.text_reader.as_ref().map(|reader| reader()))
-            .or_else(|| self.themed_text.as_ref().map(|text| self.theme.with(text)))
-            .unwrap_or_else(|| self.text.clone())
+        match &self.source {
+            LabelSource::Fixed => self.text.clone(),
+            LabelSource::Signal(signal) => signal.get(),
+            LabelSource::Observable(source) => source.get(),
+            LabelSource::Reader(read) => read(),
+            LabelSource::Theme(read) => self.theme.with(read),
+        }
     }
 
     // Resolve user style callbacks before borrowing an observable. The
     // reader only measures text and never calls back into the widget.
     fn read_for_measure(&self, ctx: &MeasureCtx, mut read: impl FnMut(&str)) {
-        if let Some(source) = &self.text_source {
-            ctx.observe_ref(source.as_ref(), InvalidationKind::Text, |text| read(text));
-        } else if self.text_reader.is_none() && self.themed_text.is_none() {
-            read(&self.text);
-        } else {
-            read(&self.current_text());
+        match &self.source {
+            LabelSource::Signal(signal) => {
+                ctx.observe_ref(signal, InvalidationKind::Text, |text| read(text))
+            }
+            LabelSource::Observable(source) => {
+                ctx.observe_ref(source.as_ref(), InvalidationKind::Text, |text| read(text))
+            }
+            LabelSource::Fixed => read(&self.text),
+            LabelSource::Reader(_) | LabelSource::Theme(_) => read(&self.current_text()),
         }
     }
 
@@ -437,7 +441,7 @@ impl Widget for Label {
         // What a reader returns can change with nothing telling the runtime.
         // A style, a color or text made from the theme changes with the
         // theme alone, which the label follows.
-        self.text_reader.is_none()
+        !matches!(self.source, LabelSource::Reader(_))
             && !self.theme.has_reader()
             && !self.text_style.as_ref().is_some_and(ThemedValue::is_reader)
             && !self.color.as_ref().is_some_and(ThemedValue::is_reader)
@@ -671,16 +675,15 @@ impl Widget for Label {
         // its read lock.
         if !self.single_line
             && self.layout.is_none()
-            && self.text_reader.is_none()
-            && self.themed_text.is_none()
+            && !matches!(self.source, LabelSource::Reader(_) | LabelSource::Theme(_))
         {
             let style = self.resolved_style();
             let mut draw =
                 |text: &str| paint_text(ctx, ctx.bounds(), text, &style, TextAlign::Start);
-            if let Some(source) = &self.text_source {
-                source.read(&mut |text| draw(text));
-            } else {
-                draw(&self.text);
+            match &self.source {
+                LabelSource::Signal(signal) => signal.with(|text| draw(text)),
+                LabelSource::Observable(source) => source.read(&mut |text| draw(text)),
+                _ => draw(&self.text),
             }
             return;
         }

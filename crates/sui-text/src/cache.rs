@@ -34,10 +34,31 @@ impl From<Size> for SizeCacheKey {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FamilyKey(FontFamilyStack);
+
+impl PartialEq for FamilyKey {
+    fn eq(&self, other: &Self) -> bool {
+        // Themed labels normally share both static slices. Other callers
+        // can store the same names separately, so still compare by value.
+        (std::ptr::eq(self.0.primary, other.0.primary)
+            && std::ptr::eq(self.0.fallbacks, other.0.fallbacks))
+            || self.0 == other.0
+    }
+}
+
+impl Eq for FamilyKey {}
+
+impl Hash for FamilyKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TextStyleCacheKey {
     font_handle: Option<u64>,
-    font_families: Option<FontFamilyStack>,
+    font_families: Option<FamilyKey>,
     font_size_bits: u32,
     line_height_bits: u32,
     weight: u16,
@@ -52,7 +73,7 @@ impl TextStyleCacheKey {
     fn new(style: &TextStyle) -> Self {
         Self {
             font_handle: style.font.map(FontHandle::get),
-            font_families: style.font_families,
+            font_families: style.font_families.map(FamilyKey),
             font_size_bits: style.font_size.to_bits(),
             line_height_bits: style.line_height.to_bits(),
             weight: style.weight.value(),
@@ -80,8 +101,8 @@ fn hash_value(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// A borrowed single-span request. Both size and shape lookups must
-/// agree with hash_document_into, including the explicit box dimensions.
+/// A borrowed single-span request. Size and shape lookups share the
+/// same bucket index as the equivalent owned document.
 struct PlainKey<'a> {
     text: &'a str,
     style: TextStyleCacheKey,
@@ -100,12 +121,21 @@ fn same_color(a: sui_core::Color, b: sui_core::Color) -> bool {
 
 impl PlainKey<'_> {
     fn hash(&self) -> u64 {
+        // Repeated theme labels share a long fallback list. Its primary
+        // name suffices to pick a bucket. matches() still checks the full
+        // family stack and style. Stable layout IDs hash every field.
+        let style = &self.style;
         FxBuildHasher.hash_one((
-            1usize,
-            self.paragraph,
-            1usize,
             self.text,
-            self.style,
+            style.font_handle,
+            style.font_families.map(|stack| stack.0.primary),
+            style.font_size_bits,
+            style.line_height_bits,
+            style.weight,
+            style.style,
+            style.stretch,
+            style.features_hash,
+            self.paragraph,
             self.face,
             self.size,
         ))
@@ -235,13 +265,25 @@ impl TextLayoutCacheKey {
         }
     }
 
-    fn hash_document<S: BuildHasher>(
-        hasher: &S,
+    fn bucket_hash(
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
     ) -> u64 {
-        let mut state = hasher.build_hasher();
+        if let [paragraph] = document.paragraphs.as_slice()
+            && let [span] = paragraph.spans.as_slice()
+            && let [face] = span_face_keys
+        {
+            return PlainKey {
+                text: &span.text,
+                style: TextStyleCacheKey::new(&span.style),
+                paragraph: &paragraph.style,
+                face: *face,
+                size: box_size.map(SizeCacheKey::from),
+            }
+            .hash();
+        }
+        let mut state = FxBuildHasher.build_hasher();
         Self::hash_document_into(&mut state, document, span_face_keys, box_size);
         state.finish()
     }
@@ -618,8 +660,7 @@ impl TextLayoutCache {
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
     ) -> Option<Arc<TextLayoutData>> {
-        let hash =
-            TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
+        let hash = TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size);
         let frame = self.frame;
         let cached = self
             .entries
@@ -660,8 +701,7 @@ impl TextLayoutCache {
         box_size: Option<Size>,
         layout: &TextLayout,
     ) {
-        let hash =
-            TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
+        let hash = TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size);
         let key = TextLayoutCacheKey::new(document, span_face_keys, box_size);
         let retained_bytes = layout_entry_bytes(&key, layout);
         if retained_bytes > self.max_bytes || self.max_entries == 0 {
@@ -770,8 +810,7 @@ impl TextSizeCache {
         width: Option<f32>,
     ) -> Option<Size> {
         let box_size = width_box(width);
-        let hash =
-            TextLayoutCacheKey::hash_document(&FxBuildHasher, document, span_face_keys, box_size);
+        let hash = TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size);
         self.entries.get(&hash).and_then(|bucket| {
             bucket
                 .iter()
@@ -815,12 +854,7 @@ impl TextSizeCache {
     ) -> TextSizeCacheSlot {
         let box_size = width_box(width);
         TextSizeCacheSlot {
-            hash: TextLayoutCacheKey::hash_document(
-                &FxBuildHasher,
-                document,
-                span_face_keys,
-                box_size,
-            ),
+            hash: TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size),
             key: TextLayoutCacheKey::new(document, span_face_keys, box_size),
         }
     }
@@ -856,5 +890,42 @@ impl TextSizeCache {
                 .map(|entry| entry.retained_bytes)
                 .sum::<usize>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RegisteredFont;
+
+    #[test]
+    fn identical_primary_families_in_one_bucket_still_resolve_distinct_fallbacks() {
+        let face = FaceCacheKey::from_registered_font(&RegisteredFont::from_bytes(
+            crate::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec(),
+        ));
+        let style = |fallbacks| TextStyle {
+            font_families: Some(FontFamilyStack::new("sans-serif", fallbacks)),
+            ..TextStyle::default()
+        };
+        let a = style(&["monospace"]);
+        let b = style(&["serif"]);
+        let first = TextDocument::from_plain_text("test", a.clone());
+        let second = TextDocument::from_plain_text("test", b.clone());
+        let mut cache = TextSizeCache::default();
+        let first_slot = cache.slot(&first, &[face], None);
+        let second_slot = cache.slot(&second, &[face], None);
+        assert_eq!(first_slot.hash, second_slot.hash);
+        assert_ne!(
+            TextLayoutCacheKey::stable_layout_id(&first, &[face], None),
+            TextLayoutCacheKey::stable_layout_id(&second, &[face], None)
+        );
+        let small = Size::new(1.0, 2.0);
+        let large = Size::new(3.0, 4.0);
+        cache.insert(first_slot, small);
+        assert_eq!(cache.get_plain("test", &b, face, None), None);
+        cache.insert(second_slot, large);
+        assert_eq!(cache.get_plain("test", &a, face, None), Some(small));
+        assert_eq!(cache.get_plain("test", &b, face, None), Some(large));
+        assert_eq!(cache.get(&first, &[face], None), Some(small));
     }
 }

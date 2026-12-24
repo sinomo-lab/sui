@@ -1214,6 +1214,24 @@ fn label_probes_and_committed_measurements_borrow_observable_text() {
 }
 
 #[test]
+fn signal_label_keeps_the_initial_text_and_releases_replaced_sources() {
+    let source = Signal::new(String::from("initial"));
+    let mut label = Label::new("").text_from(source.clone());
+    source.set(String::from("later"));
+    assert_eq!(label.text(), "initial");
+    assert_eq!(render(label).semantics[0].name.as_deref(), Some("later"));
+
+    label = Label::new("")
+        .text_from(source.clone())
+        .text_when(|| "reader".into());
+    assert_eq!(render(label).semantics[0].name.as_deref(), Some("reader"));
+    let mut fixed = Label::new("").text_from(source.clone());
+    fixed.set_text("fixed");
+    source.set(String::from("unrelated"));
+    assert_eq!(render(fixed).semantics[0].name.as_deref(), Some("fixed"));
+}
+
+#[test]
 fn label_observable_text_invalidates_without_window_refresh() -> Result<()> {
     let text = Signal::named("zoom_label", "Zoom 25%".to_string());
     let (mut runtime, window_id) = build_runtime(
@@ -2223,6 +2241,38 @@ fn button_cached_label_uses_visual_color_without_changing_layout_metrics() {
     assert_eq!(layout.style().line_height, 29.0);
     assert_eq!(layout.style().color, text_color);
     assert_eq!(shaped.color_override, Some(text_color));
+}
+
+#[test]
+fn button_reads_fresh_theme_metrics_once_per_measure() {
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let mut button = Button::new("OK").theme_when(move || {
+        count.set(count.get() + 1);
+        let mut theme = DefaultTheme::default();
+        theme.metrics.button_min_width = 200.0 + count.get() as f32;
+        theme
+    });
+    let mut ctx = MeasureCtx::with_layout(
+        sui_core::WindowId::new(1),
+        WidgetId::new(1),
+        Rect::ZERO,
+        sui_layout::LayoutContext::new(
+            sui_core::DpiInfo::default(),
+            std::sync::Arc::new(TextSystem::new()),
+            std::sync::Arc::new(FontRegistry::new()),
+            std::sync::Arc::new(sui_scene::ImageRegistry::new()),
+        ),
+    );
+    assert_eq!(
+        button.measure_size(&mut ctx, Constraints::UNBOUNDED).width,
+        201.0
+    );
+    assert_eq!(
+        button.measure(&mut ctx, Constraints::UNBOUNDED).width,
+        202.0
+    );
+    assert_eq!(calls.get(), 2);
 }
 
 #[test]

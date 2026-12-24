@@ -1804,14 +1804,22 @@ impl Button {
         constraints.clamp(Size::new(width, height))
     }
 
-    fn resolved_min_size(&self) -> Size {
+    // Both provisional and final measures need the same metrics. Read
+    // them from one theme snapshot and borrow a caller-supplied style.
+    fn measurement_inputs(&self) -> (std::borrow::Cow<'_, TextStyle>, Insets, Size) {
         self.theme.with(|theme| {
-            Size::new(
+            let style = match &self.text_style {
+                Some(style) => std::borrow::Cow::Borrowed(style),
+                None => std::borrow::Cow::Owned(theme.button_text_style()),
+            };
+            let padding = self.padding.unwrap_or(theme.metrics.button_padding);
+            let minimum = Size::new(
                 self.min_width
                     .or_else(|| self.min_width_metric.map(|metric| metric(theme).max(0.0)))
                     .unwrap_or(theme.metrics.button_min_width),
                 self.min_height.unwrap_or(theme.metrics.min_height),
-            )
+            );
+            (style, padding, minimum)
         })
     }
 
@@ -2083,9 +2091,7 @@ impl Widget for Button {
         // layout once, when the parent commits the final measurement.
         self.theme.follow(ctx);
         self.sync_label_reader();
-        let style = self.resolved_text_style();
-        let padding = self.resolved_padding();
-        let min_size = self.resolved_min_size();
+        let (style, padding, min_size) = self.measurement_inputs();
         let size = measure_text_size(ctx, &self.label, &style);
         self.measured_size(constraints, size, style.line_height, padding, min_size)
     }
@@ -2093,9 +2099,7 @@ impl Widget for Button {
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         self.sync_label_reader();
-        let text_style = self.resolved_text_style();
-        let padding = self.resolved_padding();
-        let min_size = self.resolved_min_size();
+        let (text_style, padding, min_size) = self.measurement_inputs();
         let label_layout = ctx
             .layout()
             .layout_label_persistent(&self.label, &text_style)
@@ -2111,16 +2115,16 @@ impl Widget for Button {
                 descent: 0.0,
                 cap_height: Some(text_style.font_size),
             });
-        self.label_measurement = Some(measurement);
-        self.label_layout = label_layout;
-
-        self.measured_size(
+        let size = self.measured_size(
             constraints,
             Size::new(measurement.width, measurement.height),
             text_style.line_height,
             padding,
             min_size,
-        )
+        );
+        self.label_measurement = Some(measurement);
+        self.label_layout = label_layout;
+        size
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
