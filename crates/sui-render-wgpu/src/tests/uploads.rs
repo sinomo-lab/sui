@@ -363,6 +363,55 @@ fn vertex_allocations_are_reused_across_changes_empty_frames_and_growth() {
 }
 
 #[test]
+fn separate_draws_select_nonzero_instances_from_the_bound_stream() {
+    use crate::draw::PreparedDrawKind;
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let window = WindowId::new(8974);
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let target = renderer
+        .ensure_offscreen_target(window, (48, 16), format)
+        .unwrap();
+    let mut content = SceneFrame::new(window, Size::new(48.0, 16.0));
+    for (index, color) in [
+        Color::srgba(1.0, 0.0, 0.0, 1.0),
+        Color::srgba(0.0, 1.0, 0.0, 1.0),
+        Color::srgba(0.0, 0.0, 1.0, 1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        content.scene.push(SceneCommand::FillRoundedRect {
+            rect: Rect::new(index as f32 * 16.0, 0.0, 16.0, 16.0),
+            radii: [2.0; 4],
+            brush: color.into(),
+            border: None,
+            shadow: None,
+        });
+    }
+    let mut prepared = renderer.prepare_scene_submission(&content).unwrap();
+    // Split one batch without moving the underlying instances. Every
+    // draw after the first must use its own start in the same buffer.
+    let draws = &mut prepared.encodable_passes[0].pass.draws;
+    let draw = draws.pop().unwrap();
+    assert!(matches!(draw.kind, PreparedDrawKind::RoundedRect));
+    assert_eq!(draw.vertices.len, 3);
+    for i in 0..3 {
+        let mut single = draw;
+        single.vertices.start += i;
+        single.vertices.len = 1;
+        draws.push(single);
+    }
+    renderer
+        .submit_prepared_scene(prepared, format, &target)
+        .unwrap();
+    let pixels = renderer.capture_rgba(window).unwrap();
+    assert_rgba_pixel_near(&pixels, 8, 8, [255, 0, 0, 255], 1);
+    assert_rgba_pixel_near(&pixels, 24, 8, [0, 255, 0, 255], 1);
+    assert_rgba_pixel_near(&pixels, 40, 8, [0, 0, 255, 255], 1);
+}
+
+#[test]
 fn queued_window_uploads_remain_independent_and_are_released_on_close() {
     let mut renderer = WgpuRenderer::new();
     let first = WindowId::new(8902);

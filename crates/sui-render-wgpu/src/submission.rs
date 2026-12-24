@@ -22,6 +22,7 @@ use crate::draw::PreparedFragmentSubmission;
 use crate::draw::PreparedFrameBatches;
 use crate::draw::PreparedPassBatch;
 use crate::draw::PreparedSceneSubmission;
+#[cfg(test)]
 use crate::draw::PreparedVertices;
 use crate::draw::ScissorRect;
 use crate::draw::resolve_submission_clip_rect;
@@ -1611,13 +1612,10 @@ pub(crate) fn encode_clipped_pass(
         .clip_buffer
         .as_ref()
         .expect("clip buffer available for path-clipped pass");
+    render_pass.set_vertex_buffer(0, clip_buffer.slice(..));
     for (clip_index, clip_path) in batch.pass.clip_paths.iter().enumerate() {
         render_pass.set_stencil_reference(clip_index as u32);
-        render_pass.set_vertex_buffer(
-            0,
-            solid_vertex_buffer_slice(clip_buffer, clip_path.vertices),
-        );
-        render_pass.draw(0..clip_path.vertices.len, 0..1);
+        render_pass.draw(clip_path.vertices.range(), 0..1);
     }
 
     let mut state = RenderPassState::default();
@@ -1722,25 +1720,27 @@ pub(crate) fn next_pass_load_op(cleared: &mut bool) -> wgpu::LoadOp<wgpu::Color>
 /// State shared by consecutive fragments in one GPU render pass. Start fresh
 /// after a pass boundary or stencil setup, which changes bindings externally.
 #[derive(Default)]
-pub(crate) struct RenderPassState {
+pub(crate) struct RenderPassState<'a> {
     kind: Option<PreparedDrawPipelineKind>,
     translation_offset: Option<u32>,
     scissor: Option<Option<ScissorRect>>,
+    vertices: Option<&'a wgpu::Buffer>,
+    instances: Option<&'a wgpu::Buffer>,
     shared_quad_bound: bool,
     image: Option<ImageBindGroupKey>,
 }
 
-pub(crate) fn encode_draws_for_pass(
+pub(crate) fn encode_draws_for_pass<'a>(
     render_pass: &mut wgpu::RenderPass<'_>,
     shared: &mut SharedRenderer,
     target_format: wgpu::TextureFormat,
     framebuffer_size: (u32, u32),
     pass: &PreparedPassBatch,
-    solid_buffer: Option<&wgpu::Buffer>,
-    scene_buffer: Option<&wgpu::Buffer>,
-    analytic_buffer: Option<&wgpu::Buffer>,
-    extended_buffer: Option<&wgpu::Buffer>,
-    text_instance_buffer: Option<&wgpu::Buffer>,
+    solid_buffer: Option<&'a wgpu::Buffer>,
+    scene_buffer: Option<&'a wgpu::Buffer>,
+    analytic_buffer: Option<&'a wgpu::Buffer>,
+    extended_buffer: Option<&'a wgpu::Buffer>,
+    text_instance_buffer: Option<&'a wgpu::Buffer>,
     translation_bind_group: &wgpu::BindGroup,
     translation_offset: u32,
     clipped: bool,
@@ -1748,7 +1748,7 @@ pub(crate) fn encode_draws_for_pass(
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
-    state: &mut RenderPassState,
+    state: &mut RenderPassState<'a>,
 ) -> Result<()> {
     // Every scene pipeline reads its translation from group 0, and bind
     // groups stay bound across pipeline changes within a pass.
@@ -1864,123 +1864,75 @@ pub(crate) fn encode_draws_for_pass(
             }
         }
 
-        let uses_shared_quad = matches!(
-            draw.kind,
-            PreparedDrawKind::TextAtlas
-                | PreparedDrawKind::AnalyticPath { .. }
-                | PreparedDrawKind::RoundedRect
-                | PreparedDrawKind::GradientRect
-        );
-        if uses_shared_quad && !state.shared_quad_bound {
-            render_pass.set_vertex_buffer(0, shared.text_quad_buffer.slice(..));
-        }
-        state.shared_quad_bound = uses_shared_quad;
-        let (vertex_range, instances) = match draw.kind {
-            PreparedDrawKind::TextAtlas => {
-                let text_instance_buffer = text_instance_buffer.ok_or_else(|| {
+        // Keep the whole stream bound across draws. Draw ranges select
+        // the rows within it, even when a new scissor or texture intervenes.
+        let (buffer, instanced) = match draw.kind {
+            PreparedDrawKind::TextAtlas => (
+                text_instance_buffer.ok_or_else(|| {
                     Error::new("prepared render batch is missing a text instance buffer")
-                })?;
-                render_pass.set_vertex_buffer(
-                    1,
-                    text_instance_buffer_slice(text_instance_buffer, draw.vertices),
-                );
-                (0..6, 0..draw.vertices.len)
-            }
-            PreparedDrawKind::AnalyticPath { .. } => {
-                let analytic_buffer = analytic_buffer.ok_or_else(|| {
+                })?,
+                true,
+            ),
+            PreparedDrawKind::AnalyticPath { .. } => (
+                analytic_buffer.ok_or_else(|| {
                     Error::new("prepared render batch is missing an analytic instance buffer")
-                })?;
-                render_pass.set_vertex_buffer(
-                    1,
-                    analytic_vertex_buffer_slice(analytic_buffer, draw.vertices),
-                );
-                (0..6, 0..draw.vertices.len)
-            }
-            PreparedDrawKind::Solid => {
-                let solid_buffer = solid_buffer.ok_or_else(|| {
-                    Error::new("prepared render batch is missing a solid vertex buffer")
-                })?;
-                render_pass
-                    .set_vertex_buffer(0, solid_vertex_buffer_slice(solid_buffer, draw.vertices));
-                (0..draw.vertices.len, 0..1)
-            }
-            PreparedDrawKind::RoundedRect | PreparedDrawKind::GradientRect => {
-                let extended_buffer = extended_buffer.ok_or_else(|| {
+                })?,
+                true,
+            ),
+            PreparedDrawKind::RoundedRect | PreparedDrawKind::GradientRect => (
+                extended_buffer.ok_or_else(|| {
                     Error::new("prepared render batch is missing an extended vertex buffer")
-                })?;
-                render_pass.set_vertex_buffer(
-                    1,
-                    extended_vertex_buffer_slice(extended_buffer, draw.vertices),
-                );
-                (0..6, 0..draw.vertices.len)
-            }
-            _ => {
-                let scene_buffer = scene_buffer.ok_or_else(|| {
+                })?,
+                true,
+            ),
+            PreparedDrawKind::Solid => (
+                solid_buffer.ok_or_else(|| {
+                    Error::new("prepared render batch is missing a solid vertex buffer")
+                })?,
+                false,
+            ),
+            _ => (
+                scene_buffer.ok_or_else(|| {
                     Error::new("prepared render batch is missing a scene vertex buffer")
-                })?;
-                render_pass
-                    .set_vertex_buffer(0, compact_vertex_buffer_slice(scene_buffer, draw.vertices));
-                (0..draw.vertices.len, 0..1)
-            }
+                })?,
+                false,
+            ),
         };
-        render_pass.draw(vertex_range, instances);
+        if instanced {
+            if !state.shared_quad_bound {
+                render_pass.set_vertex_buffer(0, shared.text_quad_buffer.slice(..));
+                state.shared_quad_bound = true;
+                state.vertices = None;
+            }
+            if state.instances != Some(buffer) {
+                render_pass.set_vertex_buffer(1, buffer.slice(..));
+                state.instances = Some(buffer);
+            }
+            render_pass.draw(0..6, draw.vertices.range());
+        } else {
+            if state.vertices != Some(buffer) {
+                render_pass.set_vertex_buffer(0, buffer.slice(..));
+                state.shared_quad_bound = false;
+                state.vertices = Some(buffer);
+            }
+            render_pass.draw(draw.vertices.range(), 0..1);
+        }
     }
 
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) const COMPACT_VERTEX_SIZE: u64 = std::mem::size_of::<CompactVertex>() as u64;
+#[cfg(test)]
 pub(crate) const SOLID_VERTEX_SIZE: u64 = std::mem::size_of::<SolidVertex>() as u64;
+#[cfg(test)]
 pub(crate) const ANALYTIC_QUAD_INSTANCE_SIZE: u64 =
     std::mem::size_of::<AnalyticQuadInstance>() as u64;
+#[cfg(test)]
 pub(crate) const EXTENDED_QUAD_INSTANCE_SIZE: u64 =
     std::mem::size_of::<ExtendedQuadInstance>() as u64;
 pub(crate) const TEXT_ATLAS_INSTANCE_SIZE: u64 = std::mem::size_of::<TextAtlasInstance>() as u64;
-
-pub(crate) fn extended_vertex_buffer_slice(
-    buffer: &wgpu::Buffer,
-    vertices: PreparedVertices,
-) -> wgpu::BufferSlice<'_> {
-    let start = vertices.start as u64 * EXTENDED_QUAD_INSTANCE_SIZE;
-    let end = start + vertices.len as u64 * EXTENDED_QUAD_INSTANCE_SIZE;
-    buffer.slice(start..end)
-}
-
-pub(crate) fn analytic_vertex_buffer_slice(
-    buffer: &wgpu::Buffer,
-    vertices: PreparedVertices,
-) -> wgpu::BufferSlice<'_> {
-    let start = vertices.start as u64 * ANALYTIC_QUAD_INSTANCE_SIZE;
-    let end = start + vertices.len as u64 * ANALYTIC_QUAD_INSTANCE_SIZE;
-    buffer.slice(start..end)
-}
-
-pub(crate) fn compact_vertex_buffer_slice(
-    buffer: &wgpu::Buffer,
-    vertices: PreparedVertices,
-) -> wgpu::BufferSlice<'_> {
-    let start = vertices.start as u64 * COMPACT_VERTEX_SIZE;
-    let end = start + vertices.len as u64 * COMPACT_VERTEX_SIZE;
-    buffer.slice(start..end)
-}
-
-pub(crate) fn solid_vertex_buffer_slice(
-    buffer: &wgpu::Buffer,
-    vertices: PreparedVertices,
-) -> wgpu::BufferSlice<'_> {
-    let start = vertices.start as u64 * SOLID_VERTEX_SIZE;
-    let end = start + vertices.len as u64 * SOLID_VERTEX_SIZE;
-    buffer.slice(start..end)
-}
-
-pub(crate) fn text_instance_buffer_slice(
-    buffer: &wgpu::Buffer,
-    instances: PreparedVertices,
-) -> wgpu::BufferSlice<'_> {
-    let start = instances.start as u64 * TEXT_ATLAS_INSTANCE_SIZE;
-    let end = start + instances.len as u64 * TEXT_ATLAS_INSTANCE_SIZE;
-    buffer.slice(start..end)
-}
 
 pub(crate) fn rect_to_scissor(
     rect: Rect,

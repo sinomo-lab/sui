@@ -236,6 +236,10 @@ pub(crate) struct PreparedVertices {
 }
 
 impl PreparedVertices {
+    pub(crate) fn range(self) -> std::ops::Range<u32> {
+        self.start..self.start + self.len
+    }
+
     pub(crate) fn offset(self, delta: u32) -> Self {
         Self {
             start: self.start + delta,
