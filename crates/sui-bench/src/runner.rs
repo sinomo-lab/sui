@@ -496,6 +496,57 @@ fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuilt_grid_matches_retained_accessibility_with_fresh_control_ids() {
+        fn snapshots(mutation: &str) -> Vec<Vec<sui_core::SemanticsNode>> {
+            let config = Config {
+                fixture: "controls-grid".into(),
+                mutation: mutation.into(),
+                size: 12,
+                ..Config::default()
+            };
+            let (app, mut fixture) = fixtures::build(&config, fixtures::input(&config)).unwrap();
+            let mut runtime = app.build().unwrap();
+            let window = runtime.window_ids()[0];
+            let mut frames = vec![runtime.render(window).unwrap().semantics];
+            for step in 0..6 {
+                fixture.mutate(&config, step, &mut runtime, window).unwrap();
+                let output = runtime.render(window).unwrap();
+                validate(&runtime, window, &fixture, &output, &config).unwrap();
+                assert_eq!(runtime.semantics(window).unwrap(), output.semantics);
+                frames.push(output.semantics);
+            }
+            frames
+        }
+
+        let retained = snapshots("local");
+        let rebuilt = snapshots("rebuild");
+        for (step, (expected, actual)) in retained.iter().zip(&rebuilt).enumerate() {
+            assert_eq!(actual.len(), expected.len());
+            let ids: std::collections::HashMap<_, _> = actual
+                .iter()
+                .zip(expected)
+                .map(|(a, b)| (a.id, b.id))
+                .collect();
+            assert_eq!(ids.len(), actual.len());
+            for (a, b) in actual.iter().zip(expected) {
+                if step > 0
+                    && matches!(
+                        a.role,
+                        sui_core::SemanticsRole::Text | sui_core::SemanticsRole::Button
+                    )
+                {
+                    assert!(rebuilt[step - 1].iter().all(|old| old.id != a.id));
+                }
+                let mut normalized = a.clone();
+                normalized.id = ids[&a.id];
+                normalized.parent = a.parent.map(|parent| ids[&parent]);
+                assert_eq!(&normalized, b);
+            }
+        }
+    }
+
     #[test]
     #[cfg(feature = "diagnostics")]
     fn local_grid_updates_reuse_clean_paint_and_semantics_in_both_redraw_modes() {

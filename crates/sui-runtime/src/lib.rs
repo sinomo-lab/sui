@@ -3990,6 +3990,7 @@ impl WindowState {
                 self.root.bounds(),
                 self.focus.focused_widget,
             );
+            semantics_ctx.reserve_nodes(self.last_semantics.len().min(self.graph.nodes.len()));
             semantics_ctx.output_cache = output_cache::OutputCache::scope(&self.output_cache);
             self.root.semantics(&mut semantics_ctx);
             let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
@@ -5451,7 +5452,7 @@ fn scale_viewport_to_surface_size(viewport: Size, scale_factor: f32) -> Size {
 }
 
 impl WindowState {
-    fn assemble_semantics_tree(&mut self, nodes: Vec<SemanticsNode>) -> Vec<SemanticsNode> {
+    fn assemble_semantics_tree(&mut self, mut nodes: Vec<SemanticsNode>) -> Vec<SemanticsNode> {
         let semantic_ids: FxHashSet<_> = nodes.iter().map(|node| node.id).collect();
         if self
             .focused_semantics
@@ -5460,14 +5461,11 @@ impl WindowState {
             self.focused_semantics = self.focus.focused_widget;
         }
 
+        for node in &mut nodes {
+            node.parent = self.resolve_semantics_parent(&semantic_ids, node.id, node.parent);
+            node.state.focused |= Some(node.id) == self.focused_semantics;
+        }
         nodes
-            .into_iter()
-            .map(|mut node| {
-                node.parent = self.resolve_semantics_parent(&semantic_ids, node.id, node.parent);
-                node.state.focused |= Some(node.id) == self.focused_semantics;
-                node
-            })
-            .collect()
     }
 
     fn resolve_semantics_parent(

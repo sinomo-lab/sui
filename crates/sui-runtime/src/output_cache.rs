@@ -938,9 +938,14 @@ mod scope_tests {
         }
         fn semantics(&self, c: &mut SemanticsCtx) {
             self.calls.semantics.set(self.calls.semantics.get() + 1);
+            assert!(
+                c.nodes().is_empty(),
+                "a sibling's nodes leaked into this callback"
+            );
             let mut node = SemanticsNode::new(c.widget_id(), SemanticsRole::Text, c.bounds());
             node.name = Some(c.observe(&self.value).to_string());
             c.push(node);
+            assert_eq!(c.nodes().len(), 1);
         }
     }
     struct Parent {
@@ -1039,6 +1044,10 @@ mod scope_tests {
         );
         caption.set(1);
         let partial = runtime.render(window).unwrap();
+        assert_eq!(partial.semantics.len(), 1 + child_calls.len());
+        assert!(partial.semantics[1..].iter().all(|child| {
+            child.parent == Some(partial.semantics[0].id) && child.name.as_deref() == Some("0")
+        }));
         assert!(
             partial
                 .semantics

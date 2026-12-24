@@ -1924,13 +1924,11 @@ impl WidgetPod {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
             relative_transform(presentation_transform, parent_ctx.presentation_transform());
-        let reusable = self.widget.supports_output_reuse();
-        parent_ctx.output_reusable &= reusable;
-        let output_cache = parent_ctx
-            .output_cache
-            .as_ref()
-            .filter(|_| reusable)
-            .cloned();
+        let output_cache = parent_ctx.output_cache.as_ref().and_then(|cache| {
+            let reusable = self.widget.supports_output_reuse();
+            parent_ctx.output_reusable &= reusable;
+            reusable.then(|| cache.clone())
+        });
         let key = crate::output_cache::GeometryKey {
             bounds: self.bounds(),
             transform: presentation_transform,
@@ -1948,57 +1946,50 @@ impl WidgetPod {
             }));
             return;
         }
-        let mut child_ctx = SemanticsCtx::new_with_transform(
+        // Append directly to the frame buffer. Only the suffix belongs to
+        // this widget, including for caching and relative transforms.
+        let start = parent_ctx.nodes.len();
+        let mut child_ctx = SemanticsCtx {
+            output_cache,
+            output_reusable: true,
+            window_id: parent_ctx.window_id,
+            widget_id: self.id,
+            root_widget_id: parent_ctx.root_widget_id,
+            focused_widget_id: parent_ctx.focused_widget_id,
+            bounds: self.layout_state.arranged_bounds,
+            presentation_transform,
+            nodes: std::mem::take(&mut parent_ctx.nodes),
+            start,
+            inherited: self.inherited.clone(),
+        };
+        crate::layout_work::record(|work| work.semantics_executions += 1);
+        let started = start_widget_timing();
+        let observations = ObservationScope::new(
             parent_ctx.window_id(),
             self.id,
-            parent_ctx.root_widget_id(),
-            self.layout_state.arranged_bounds,
-            parent_ctx.focused_widget_id(),
-            presentation_transform,
+            ObservationPhase::Semantics,
+            &self.observed_phases,
         );
-        child_ctx.inherited = self.inherited.clone();
-        child_ctx.output_cache = output_cache.clone();
-        child_ctx.nodes = parent_ctx.spare_nodes.pop().unwrap_or_default();
-        child_ctx.spare_nodes = std::mem::take(&mut parent_ctx.spare_nodes);
-        let mut nodes = {
-            crate::layout_work::record(|work| work.semantics_executions += 1);
-            let started = start_widget_timing();
-            let observations = ObservationScope::new(
-                parent_ctx.window_id(),
-                self.id,
-                ObservationPhase::Semantics,
-                &self.observed_phases,
-            );
-            self.widget.semantics(&mut child_ctx);
-            drop(observations);
-            record_widget_timing(
-                self.id,
-                self.widget.debug_name(),
-                WidgetTimingPhase::Semantics,
-                started,
-            );
-            parent_ctx.output_reusable &= child_ctx.output_reusable;
-            let can_reuse = child_ctx.output_reusable;
-            parent_ctx.spare_nodes = child_ctx.spare_nodes;
-            let nodes = child_ctx.nodes;
-            if can_reuse && let Some(cache) = &output_cache {
-                cache.put_semantics(self.id, key, &nodes);
-            }
-            nodes
-        };
+        self.widget.semantics(&mut child_ctx);
+        drop(observations);
+        record_widget_timing(
+            self.id,
+            self.widget.debug_name(),
+            WidgetTimingPhase::Semantics,
+            started,
+        );
+        parent_ctx.output_reusable &= child_ctx.output_reusable;
+        if child_ctx.output_reusable
+            && let Some(cache) = &child_ctx.output_cache
+        {
+            cache.put_semantics(self.id, key, child_ctx.nodes());
+        }
         if !relative_transform.is_identity() {
-            for node in &mut nodes {
+            for node in &mut child_ctx.nodes[start..] {
                 node.bounds = relative_transform.transform_rect_bbox(node.bounds);
             }
         }
-        if parent_ctx.nodes.is_empty() && nodes.len() > parent_ctx.nodes.capacity() {
-            std::mem::swap(&mut parent_ctx.nodes, &mut nodes);
-        } else {
-            parent_ctx.nodes.append(&mut nodes);
-        }
-        if nodes.capacity() != 0 {
-            parent_ctx.spare_nodes.push(nodes);
-        }
+        parent_ctx.nodes = child_ctx.nodes;
     }
 
     /// Return whether this retained widget is a focus target.
@@ -4810,9 +4801,8 @@ pub struct SemanticsCtx {
     bounds: Rect,
     presentation_transform: Transform,
     nodes: Vec<SemanticsNode>,
-    // Empty buffers from completed children. Reuse one per depth across
-    // siblings, without exposing one widget's nodes to the next.
-    spare_nodes: Vec<Vec<SemanticsNode>>,
+    // Nodes before this offset belong to ancestors and earlier siblings.
+    start: usize,
     inherited: Option<Rc<InheritedScope>>,
 }
 
@@ -4824,24 +4814,6 @@ impl SemanticsCtx {
         bounds: Rect,
         focused_widget_id: Option<WidgetId>,
     ) -> Self {
-        Self::new_with_transform(
-            window_id,
-            widget_id,
-            root_widget_id,
-            bounds,
-            focused_widget_id,
-            Transform::IDENTITY,
-        )
-    }
-
-    pub(crate) fn new_with_transform(
-        window_id: WindowId,
-        widget_id: WidgetId,
-        root_widget_id: WidgetId,
-        bounds: Rect,
-        focused_widget_id: Option<WidgetId>,
-        presentation_transform: Transform,
-    ) -> Self {
         Self {
             output_cache: None,
             output_reusable: true,
@@ -4850,9 +4822,9 @@ impl SemanticsCtx {
             root_widget_id,
             focused_widget_id,
             bounds,
-            presentation_transform,
+            presentation_transform: Transform::IDENTITY,
             nodes: Vec::new(),
-            spare_nodes: Vec::new(),
+            start: 0,
             inherited: None,
         }
     }
@@ -4924,8 +4896,13 @@ impl SemanticsCtx {
         self.nodes.push(node);
     }
 
+    /// Nodes emitted by this widget and its descendants so far.
     pub fn nodes(&self) -> &[SemanticsNode] {
-        &self.nodes
+        &self.nodes[self.start..]
+    }
+
+    pub(crate) fn reserve_nodes(&mut self, count: usize) {
+        self.nodes.reserve(count);
     }
 
     pub(crate) fn extend_nodes(&mut self, nodes: impl IntoIterator<Item = SemanticsNode>) {
@@ -4933,6 +4910,7 @@ impl SemanticsCtx {
     }
 
     pub(crate) fn into_nodes(self) -> Vec<SemanticsNode> {
+        debug_assert_eq!(self.start, 0, "only the root owns the complete tree");
         self.nodes
     }
 }
