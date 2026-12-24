@@ -9546,7 +9546,7 @@ impl Widget for DateTimeInput {
     }
 }
 
-fn measure_text_size(ctx: &mut MeasureCtx, text: &str, style: &TextStyle) -> Size {
+fn measure_text_size(ctx: &MeasureCtx, text: &str, style: &TextStyle) -> Size {
     ctx.layout()
         .measure_text_size_ref(text, style)
         .unwrap_or(Size::new(0.0, style.line_height))

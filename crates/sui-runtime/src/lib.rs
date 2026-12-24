@@ -3734,7 +3734,7 @@ impl WindowState {
             }) && !self
                 .graph
                 .nodes
-                .values()
+                .iter()
                 .any(|node| node.paint_boundary == PaintBoundaryMode::Explicit);
             graph_changes = if root_repaint_covers_graph_changes || full_flat_layout {
                 GraphChangeSet::default()
@@ -4497,13 +4497,9 @@ impl WindowState {
         let previous_nodes = &previous.nodes;
         let current_nodes = &self.graph.nodes;
         let current_root = self.graph.root;
-        let widget_ids = self.graph.order.iter().copied().chain(
-            previous
-                .order
-                .iter()
-                .copied()
-                .filter(|widget_id| !current_nodes.contains_key(widget_id)),
-        );
+        // Match by position only when IDs agree. Fresh and reordered trees
+        // still match by ID, and removed widgets retain their old boundary.
+        let mut same_order = current_nodes.len() == previous_nodes.len();
         let mut output_widgets = Vec::new();
         let mut paint_output_widgets = Vec::new();
         // A scroll moves most of the graph at once: room for all of it
@@ -4519,134 +4515,107 @@ impl WindowState {
         struct Above {
             id: WidgetId,
             boundary: WidgetId,
+            boundary_moved: Option<Vector>,
             moved: Option<Vector>,
         }
         let mut above = Vec::<Above>::new();
 
-        for widget_id in widget_ids {
-            let previous_node = previous_nodes.get(&widget_id);
-            let current_node = current_nodes.get(&widget_id);
-            let (boundary, parent_moved) = match current_node {
-                Some(node) => {
-                    while above
-                        .last()
-                        .is_some_and(|parent| Some(parent.id) != node.parent)
-                    {
-                        above.pop();
-                    }
-                    let moved = |current: &WidgetNodeSnapshot, previous: &WidgetNodeSnapshot| {
-                        current.geometry.layout_bounds.origin
-                            - previous.geometry.layout_bounds.origin
-                    };
-                    let (boundary, parent_moved) = match (above.last(), node.parent) {
-                        _ if node.paint_boundary == PaintBoundaryMode::Explicit => {
-                            (node.id, above.last().and_then(|parent| parent.moved))
-                        }
-                        (Some(parent), _) => (parent.boundary, parent.moved),
-                        (None, None) => (current_root, None),
-                        // The parent was not listed first: look it up.
-                        (None, Some(parent)) => (
-                            resolve_snapshot_paint_boundary_or_root(
-                                current_nodes,
-                                current_root,
-                                node.id,
-                            ),
-                            current_nodes
-                                .get(&parent)
-                                .zip(previous_nodes.get(&parent))
-                                .map(|(current, previous)| moved(current, previous)),
-                        ),
-                    };
-                    above.push(Above {
-                        id: node.id,
-                        boundary,
-                        moved: previous_node.map(|previous| moved(node, previous)),
-                    });
-                    (boundary, parent_moved)
+        for (index, node) in current_nodes.iter().enumerate() {
+            let previous_node = match previous_nodes.get(index) {
+                Some(old) if old.id == node.id => Some(old),
+                _ => {
+                    same_order = false;
+                    previous.node(node.id)
                 }
-                None => (current_root, None),
             };
-            match (previous_node, current_node) {
-                (Some(previous_node), Some(current_node)) => {
-                    if previous_node.measured_size != current_node.measured_size
+            while above
+                .last()
+                .is_some_and(|parent| Some(parent.id) != node.parent)
+            {
+                above.pop();
+            }
+            debug_assert_eq!(above.last().map(|parent| parent.id), node.parent);
+            let parent_moved = above.last().and_then(|parent| parent.moved);
+            let moved = previous_node
+                .map(|old| node.geometry.layout_bounds.origin - old.geometry.layout_bounds.origin);
+            let (boundary, boundary_moved) = if node.paint_boundary == PaintBoundaryMode::Explicit {
+                (node.id, moved)
+            } else {
+                above.last().map_or((current_root, None), |parent| {
+                    (parent.boundary, parent.boundary_moved)
+                })
+            };
+            above.push(Above {
+                id: node.id,
+                boundary,
+                boundary_moved,
+                moved,
+            });
+            match previous_node {
+                Some(previous_node) => {
+                    if previous_node.measured_size != node.measured_size
                         || previous_node.geometry.layout_bounds.size
-                            != current_node.geometry.layout_bounds.size
-                        || previous_node.parent != current_node.parent
-                        || previous_node.children != current_node.children
+                            != node.geometry.layout_bounds.size
+                        || previous_node.parent != node.parent
+                        || previous_node.children != node.children
                     {
-                        output_widgets.push(current_node.id);
-                        paint_output_widgets.push(current_node.id);
+                        output_widgets.push(node.id);
+                        paint_output_widgets.push(node.id);
                         repaint_candidates.insert(boundary);
                         continue;
                     }
 
-                    let delta = current_node.geometry.layout_bounds.origin
+                    let delta = node.geometry.layout_bounds.origin
                         - previous_node.geometry.layout_bounds.origin;
                     if delta != Vector::ZERO
-                        || previous_node.geometry.input_bounds != current_node.geometry.input_bounds
+                        || previous_node.geometry.input_bounds != node.geometry.input_bounds
                     {
-                        output_widgets.push(current_node.id);
+                        output_widgets.push(node.id);
                         let only_moved = delta != Vector::ZERO
-                            && previous_node.presentation_transform
-                                == current_node.presentation_transform
-                            && previous_node.local_bounds.size == current_node.local_bounds.size;
+                            && previous_node.presentation_transform == node.presentation_transform
+                            && previous_node.local_bounds.size == node.local_bounds.size;
                         if only_moved {
-                            moved_widgets.insert(current_node.id);
+                            moved_widgets.insert(node.id);
                             let parent_moved_alike = parent_moved
                                 .is_some_and(|parent| same_layer_translation(parent, delta));
                             if !parent_moved_alike
-                                && let Some(parent) = current_node.parent
+                                && let Some(parent) = node.parent
                                 && paint_output_widgets.last() != Some(&parent)
                             {
                                 paint_output_widgets.push(parent);
                             }
                         } else {
-                            paint_output_widgets.push(current_node.id);
+                            paint_output_widgets.push(node.id);
                         }
                     }
                     if delta != Vector::ZERO {
-                        let resolved_boundary = boundary;
-                        if resolved_boundary == current_node.id
-                            && current_node.paint_boundary == PaintBoundaryMode::Explicit
-                        {
+                        if node.paint_boundary == PaintBoundaryMode::Explicit {
                             transform_candidates.push(LayerTranslation {
-                                widget_id: current_node.id,
+                                widget_id: node.id,
                                 delta,
                             });
-                        } else if current_nodes
-                            .get(&resolved_boundary)
-                            .zip(previous_nodes.get(&resolved_boundary))
-                            .is_some_and(|(current_boundary, previous_boundary)| {
-                                current_boundary.paint_boundary == PaintBoundaryMode::Explicit
-                                    && same_layer_translation(
-                                        current_boundary.geometry.layout_bounds.origin
-                                            - previous_boundary.geometry.layout_bounds.origin,
-                                        delta,
-                                    )
-                            })
+                        } else if !boundary_moved
+                            .is_some_and(|offset| same_layer_translation(offset, delta))
                         {
-                            // A descendant that moved by exactly the same delta as its
-                            // explicit paint boundary is covered by that boundary's
-                            // composition-only transform. Treating each flat descendant
-                            // as an independent move would unnecessarily repaint the layer.
-                        } else {
-                            repaint_candidates.insert(resolved_boundary);
+                            // A matching boundary translation already moves the descendant.
+                            repaint_candidates.insert(boundary);
                         }
                     }
                 }
-                (None, Some(current_node)) => {
-                    output_widgets.push(current_node.id);
-                    paint_output_widgets.push(current_node.id);
+                None => {
+                    output_widgets.push(node.id);
+                    paint_output_widgets.push(node.id);
                     repaint_candidates.insert(boundary);
                 }
-                (Some(previous_node), None) => {
-                    repaint_candidates.insert(resolve_snapshot_paint_boundary_or_root(
-                        previous_nodes,
-                        previous.root,
-                        previous_node.id,
-                    ));
+            }
+        }
+
+        if !same_order {
+            for old in previous_nodes {
+                if !self.graph.contains(old.id) {
+                    repaint_candidates
+                        .insert(previous.nearest_paint_boundary_ancestor_or_root(old.id));
                 }
-                (None, None) => {}
             }
         }
 
@@ -5494,8 +5463,10 @@ impl WindowState {
 #[derive(Default)]
 struct WidgetGraph {
     root: WidgetId,
-    nodes: FxHashMap<WidgetId, WidgetNodeSnapshot>,
-    order: Vec<WidgetId>,
+    // Store snapshots in traversal order. Full layout and graph diffs walk
+    // these sequentially, while events still look up individual widget IDs.
+    nodes: Vec<WidgetNodeSnapshot>,
+    index: FxHashMap<WidgetId, usize>,
     host_surface_order: FxHashMap<WidgetId, Vec<WidgetId>>,
     host_order_policy: FxHashMap<WidgetId, StackOrderPolicy>,
     overlay_options: FxHashMap<WidgetId, OverlayOptions>,
@@ -5520,8 +5491,8 @@ impl WidgetGraph {
     fn empty(root: WidgetId) -> Self {
         Self {
             root,
-            nodes: FxHashMap::default(),
-            order: Vec::new(),
+            nodes: Vec::new(),
+            index: FxHashMap::default(),
             host_surface_order: FxHashMap::default(),
             host_order_policy: FxHashMap::default(),
             overlay_options: FxHashMap::default(),
@@ -5543,15 +5514,13 @@ impl WidgetGraph {
         // arbitrary order can give a wide container's buffer to a different
         // leaf on every rebuild, forcing another large allocation each time.
         self.child_buffers.clear();
-        for id in self.order.drain(..).rev() {
-            if let Some(node) = self.nodes.get_mut(&id)
-                && !node.children.is_empty()
-            {
+        for mut node in self.nodes.drain(..).rev() {
+            if !node.children.is_empty() {
                 node.children.clear();
-                self.child_buffers.push(std::mem::take(&mut node.children));
+                self.child_buffers.push(node.children);
             }
         }
-        self.nodes.clear();
+        self.index.clear();
         self.host_surface_order.clear();
         self.host_order_policy.clear();
         self.overlay_options.clear();
@@ -5580,7 +5549,7 @@ impl WidgetGraph {
         &mut self,
         paint_bounds_by_widget: &FxHashMap<WidgetId, Rect>,
     ) {
-        for node in self.nodes.values_mut() {
+        for node in &mut self.nodes {
             node.geometry.paint_bounds = paint_bounds_by_widget
                 .get(&node.id)
                 .copied()
@@ -5589,7 +5558,7 @@ impl WidgetGraph {
     }
 
     fn set_focused_widget(&mut self, focused_widget: Option<WidgetId>) {
-        for node in self.nodes.values_mut() {
+        for node in &mut self.nodes {
             node.focused = Some(node.id) == focused_widget;
         }
     }
@@ -5599,17 +5568,17 @@ impl WidgetGraph {
     }
 
     fn contains(&self, widget_id: WidgetId) -> bool {
-        self.nodes.contains_key(&widget_id)
+        self.index.contains_key(&widget_id)
     }
 
     /// Whether `widget_id` is in the graph and not inert: able to hold focus,
     /// pointer capture, and other interaction state.
     fn is_live(&self, widget_id: WidgetId) -> bool {
-        self.nodes.get(&widget_id).is_some_and(|node| !node.inert)
+        self.node(widget_id).is_some_and(|node| !node.inert)
     }
 
     fn node(&self, widget_id: WidgetId) -> Option<&WidgetNodeSnapshot> {
-        self.nodes.get(&widget_id)
+        self.index.get(&widget_id).map(|&index| &self.nodes[index])
     }
 
     fn snapshot(&self) -> WidgetGraphSnapshot {
@@ -5630,11 +5599,7 @@ impl WidgetGraph {
 
         WidgetGraphSnapshot {
             root: self.root,
-            nodes: self
-                .order
-                .iter()
-                .filter_map(|widget_id| self.nodes.get(widget_id).cloned())
-                .collect(),
+            nodes: self.nodes.clone(),
             stack_hosts,
         }
     }
@@ -5724,10 +5689,10 @@ impl WidgetGraph {
 
     fn next_focusable(&self, current: Option<WidgetId>, backwards: bool) -> Option<WidgetId> {
         let focusable: Vec<_> = self
-            .order
+            .nodes
             .iter()
-            .copied()
-            .filter(|widget_id| self.node(*widget_id).is_some_and(|node| node.accepts_focus))
+            .filter(|node| node.accepts_focus)
+            .map(|node| node.id)
             .collect();
 
         if focusable.is_empty() {
@@ -5760,11 +5725,14 @@ impl WidgetGraph {
         overlay_owner: WidgetId,
         include_owner: bool,
     ) -> Option<WidgetId> {
-        self.order.iter().copied().find(|candidate| {
-            self.node(*candidate).is_some_and(|node| node.accepts_focus)
-                && (include_owner && *candidate == overlay_owner
-                    || self.is_ancestor_of(overlay_owner, *candidate))
-        })
+        self.nodes
+            .iter()
+            .find(|node| {
+                node.accepts_focus
+                    && (include_owner && node.id == overlay_owner
+                        || self.is_ancestor_of(overlay_owner, node.id))
+            })
+            .map(|node| node.id)
     }
 
     fn next_focusable_within(
@@ -5774,13 +5742,12 @@ impl WidgetGraph {
         backwards: bool,
     ) -> Option<WidgetId> {
         let focusable = self
-            .order
+            .nodes
             .iter()
-            .copied()
-            .filter(|candidate| {
-                self.node(*candidate).is_some_and(|node| node.accepts_focus)
-                    && (*candidate == scope || self.is_ancestor_of(scope, *candidate))
+            .filter(|node| {
+                node.accepts_focus && (node.id == scope || self.is_ancestor_of(scope, node.id))
             })
+            .map(|node| node.id)
             .collect::<Vec<_>>();
         if focusable.is_empty() {
             return None;
@@ -5804,10 +5771,13 @@ impl WidgetGraph {
     }
 
     fn overlay_snapshots(&self) -> Vec<OverlaySnapshot> {
-        self.order
+        if self.overlay_options.is_empty() {
+            return Vec::new();
+        }
+        self.nodes
             .iter()
-            .copied()
-            .filter_map(|owner| {
+            .filter_map(|node| {
+                let owner = node.id;
                 let options = self.overlay_options.get(&owner).copied()?;
                 Some(OverlaySnapshot {
                     owner,
@@ -5839,7 +5809,6 @@ impl WidgetGraph {
         inverse_cache: &mut FxHashMap<[u32; 6], Option<Transform>>,
     ) {
         let id = pod.id();
-        self.order.push(id);
         let inert = context.inert || pod.is_inert();
 
         let overlay_options = pod.current_overlay_options();
@@ -5909,6 +5878,51 @@ impl WidgetGraph {
             context.stack_surface_order
         };
 
+        let local_bounds = pod.bounds();
+        let presentation_transform = pod.presentation_transform();
+        let inverse_presentation_transform = if presentation_transform.is_identity() {
+            Some(Transform::IDENTITY)
+        } else {
+            *inverse_cache
+                .entry(transform_bits(presentation_transform))
+                .or_insert_with(|| presentation_transform.inverse())
+        };
+        let layout_bounds = presentation_transform.transform_rect_bbox(local_bounds);
+        let input_bounds = layout_bounds;
+        let paint_bounds = paint_bounds_by_widget
+            .get(&id)
+            .copied()
+            .unwrap_or(layout_bounds);
+
+        let index = self.nodes.len();
+        self.index.insert(id, index);
+        self.nodes.push(WidgetNodeSnapshot {
+            id,
+            widget_name: pod.debug_name(),
+            parent,
+            children: Vec::new(),
+            measured_size: pod.measured_size(),
+            geometry: WidgetGeometrySnapshot::new(layout_bounds, input_bounds, paint_bounds),
+            local_bounds,
+            presentation_transform,
+            inverse_presentation_transform,
+            bounds: layout_bounds,
+            paint_boundary: layer_options.paint_boundary,
+            stack_host: resolved_host,
+            stack_surface: resolved_surface,
+            stack_surface_order,
+            transient_owner_surface,
+            overlay_owner,
+            is_overlay_owner,
+            is_stack_host,
+            is_stack_surface,
+            hit_test,
+            hit_test_self: pod.current_hit_test_self(),
+            stack_order_policy: resolved_policy,
+            accepts_focus: !inert && pod.accepts_focus(),
+            focused: Some(id) == focused_widget,
+            inert,
+        });
         let children = {
             let mut visitor = CollectChildrenVisitor {
                 graph: self,
@@ -5930,56 +5944,16 @@ impl WidgetGraph {
             visitor.children
         };
 
-        let local_bounds = pod.bounds();
-        let presentation_transform = pod.presentation_transform();
-        let inverse_presentation_transform = if presentation_transform.is_identity() {
-            Some(Transform::IDENTITY)
-        } else {
-            *inverse_cache
-                .entry(transform_bits(presentation_transform))
-                .or_insert_with(|| presentation_transform.inverse())
-        };
-        let layout_bounds = presentation_transform.transform_rect_bbox(local_bounds);
-        let input_bounds = layout_bounds;
-        let paint_bounds = paint_bounds_by_widget
-            .get(&id)
-            .copied()
-            .unwrap_or(layout_bounds);
-
-        self.nodes.insert(
-            id,
-            WidgetNodeSnapshot {
-                id,
-                widget_name: pod.debug_name(),
-                parent,
-                children,
-                measured_size: pod.measured_size(),
-                geometry: WidgetGeometrySnapshot::new(layout_bounds, input_bounds, paint_bounds),
-                local_bounds,
-                presentation_transform,
-                inverse_presentation_transform,
-                bounds: layout_bounds,
-                paint_boundary: layer_options.paint_boundary,
-                stack_host: resolved_host,
-                stack_surface: resolved_surface,
-                stack_surface_order,
-                transient_owner_surface,
-                overlay_owner,
-                is_overlay_owner,
-                is_stack_host,
-                is_stack_surface,
-                hit_test,
-                hit_test_self: pod.current_hit_test_self(),
-                stack_order_policy: resolved_policy,
-                accepts_focus: !inert && pod.accepts_focus(),
-                focused: Some(id) == focused_widget,
-                inert,
-            },
-        );
+        self.nodes[index].children = children;
     }
 
     fn hit_test_node(&self, widget_id: WidgetId, point: Point) -> Option<WidgetId> {
-        let node = self.node(widget_id)?;
+        self.hit_test_index(*self.index.get(&widget_id)?, point)
+    }
+
+    fn hit_test_index(&self, index: usize, point: Point) -> Option<WidgetId> {
+        let node = &self.nodes[index];
+        let widget_id = node.id;
         if !node.hit_test || !node.geometry.input_bounds.contains(point) {
             return None;
         }
@@ -6016,9 +5990,23 @@ impl WidgetGraph {
             return node.hit_test_self.then_some(widget_id);
         }
 
-        for child_id in node.children.iter().rev() {
-            if let Some(hit) = self.hit_test_node(*child_id, point) {
-                return Some(hit);
+        // In preorder, the last child is exactly N slots ahead iff the
+        // preceding N-1 children are leaves. A long list can then check
+        // input bounds in reverse paint order without N hash lookups.
+        let last = index + node.children.len();
+        if node.children.last() == Some(&self.nodes[last].id) {
+            for child in (index + 1..=last).rev() {
+                if self.nodes[child].geometry.input_bounds.contains(point)
+                    && let Some(hit) = self.hit_test_index(child, point)
+                {
+                    return Some(hit);
+                }
+            }
+        } else {
+            for child_id in node.children.iter().rev() {
+                if let Some(hit) = self.hit_test_node(*child_id, point) {
+                    return Some(hit);
+                }
             }
         }
 
@@ -6320,24 +6308,6 @@ fn same_layer_translation(boundary_delta: Vector, delta: Vector) -> bool {
 
 /// The nearest explicit paint boundary at or above `widget_id`, looked up in
 /// `nodes`, an index of the snapshot whose root is `root`.
-fn resolve_snapshot_paint_boundary_or_root(
-    nodes: &FxHashMap<WidgetId, WidgetNodeSnapshot>,
-    root: WidgetId,
-    widget_id: WidgetId,
-) -> WidgetId {
-    let mut current = Some(widget_id);
-    while let Some(candidate) = current {
-        let Some(node) = nodes.get(&candidate) else {
-            break;
-        };
-        if node.paint_boundary == PaintBoundaryMode::Explicit {
-            return candidate;
-        }
-        current = node.parent;
-    }
-    root
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HitTestCompositionPhase {
     Normal,

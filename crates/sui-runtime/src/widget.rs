@@ -891,12 +891,42 @@ pub struct WidgetChildren {
     children: Vec<WidgetPod>,
 }
 
+// Two-child rows explicitly reserve two slots. Recycle just these
+// empty backing arrays, bounded by half a MiB per UI thread. Larger lists
+// have unrelated sizes and go back to the allocator.
+const SMALL_CHILD_CAPACITY: usize = 2;
+const MAX_CHILD_BUFFERS: usize = (512 * 1024) / (SMALL_CHILD_CAPACITY * size_of::<WidgetPod>());
+
+thread_local! {
+    static SPARE_CHILDREN: std::cell::RefCell<Vec<Vec<WidgetPod>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for WidgetChildren {
+    fn drop(&mut self) {
+        if self.children.capacity() == SMALL_CHILD_CAPACITY {
+            // Dropping a child can itself recycle buffers or run user code.
+            self.children.clear();
+            let _ = SPARE_CHILDREN.try_with(|spares| {
+                let mut spares = spares.borrow_mut();
+                if spares.len() < MAX_CHILD_BUFFERS {
+                    spares.push(std::mem::take(&mut self.children));
+                }
+            });
+        }
+    }
+}
+
 impl WidgetChildren {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
+        if capacity == SMALL_CHILD_CAPACITY
+            && let Ok(Some(children)) = SPARE_CHILDREN.try_with(|spares| spares.borrow_mut().pop())
+        {
+            return Self { children };
+        }
         Self {
             children: Vec::with_capacity(capacity),
         }
@@ -3601,6 +3631,21 @@ impl MeasureCtx {
         crate::reactive::observe(self.window_id, self.widget_id, observable, kind)
     }
 
+    /// Observe a value by reference and request `kind` when it changes.
+    /// The source may hold a read lock during `read`. Do not write to it
+    /// or invoke callbacks that could write to it from the reader.
+    pub fn observe_ref<T, O>(
+        &self,
+        observable: &O,
+        kind: InvalidationKind,
+        mut read: impl FnMut(&T),
+    ) where
+        O: Observable<T> + ?Sized,
+    {
+        crate::reactive::track(self.window_id, self.widget_id, observable, kind);
+        observable.read(&mut read);
+    }
+
     /// Record a development diagnostic explaining a structural widget rebuild.
     pub fn record_rebuild(&self, widget_name: &'static str, reason: impl Into<String>) {
         crate::diagnostics::record_widget_rebuild(
@@ -4926,6 +4971,71 @@ mod tests {
         Color, DpiInfo, ImageHandle, InvalidationKind, Point, Rect, SemanticsNode, SemanticsRole,
         Size, Transform, Vector, WidgetId, WindowId,
     };
+
+    #[test]
+    fn recycled_child_storage_drops_widgets_and_assigns_fresh_ids() {
+        struct Child(Rc<Cell<usize>>);
+        impl Widget for Child {}
+        impl Drop for Child {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let drops = Rc::new(Cell::new(0));
+        let mut row = WidgetChildren::with_capacity(2);
+        row.push(Child(drops.clone()));
+        row.push(Child(drops.clone()));
+        let ids = row.as_slice().iter().map(WidgetPod::id).collect::<Vec<_>>();
+        let storage = row.as_slice().as_ptr();
+        drop(row);
+        assert_eq!(drops.get(), 2);
+        let mut next = WidgetChildren::with_capacity(2);
+        assert!(next.is_empty());
+        assert_eq!(next.as_slice().as_ptr(), storage);
+        next.push(Child(drops.clone()));
+        assert!(!ids.contains(&next.as_slice()[0].id()));
+    }
+
+    #[test]
+    fn hit_testing_in_preorder_respects_overlaps_and_nested_siblings() {
+        struct Group(WidgetChildren);
+        impl Widget for Group {
+            fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+                self.0.visit_children(visitor);
+            }
+        }
+        let pod = |children, bounds| {
+            let mut pod = WidgetPod::new(Group(children));
+            pod.layout_state.arranged_bounds = bounds;
+            pod
+        };
+        let bounds = Rect::new(0.0, 0.0, 64.0, 64.0);
+        for nested_first in [false, true] {
+            let mut leaves = WidgetChildren::new();
+            leaves.push_pod(pod(WidgetChildren::new(), bounds));
+            let inner = leaves.as_slice()[0].id();
+            let branch = pod(leaves, bounds);
+            let front = pod(WidgetChildren::new(), Rect::new(0.0, 0.0, 16.0, 16.0));
+            let outer = front.id();
+            let mut row = WidgetChildren::new();
+            row.push_pod(branch);
+            row.push_pod(front);
+            if !nested_first {
+                row.as_mut_slice().reverse();
+            }
+            let mut root = WidgetChildren::new();
+            root.push_pod(pod(row, bounds));
+            let root = pod(root, bounds);
+            let mut graph = crate::WidgetGraph::empty(root.id());
+            graph.rebuild_in_place(&root, None, &Default::default());
+            assert_eq!(graph.hit_test(Point::new(30.0, 30.0)), Some(inner));
+            assert_eq!(
+                graph.hit_test(Point::new(8.0, 8.0)),
+                Some(if nested_first { outer } else { inner })
+            );
+        }
+    }
 
     #[test]
     fn relative_transform_canonicalizes_shared_transform_roundoff() {

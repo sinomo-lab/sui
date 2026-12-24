@@ -1140,6 +1140,80 @@ fn control_labels_follow_label_when_readers() -> Result<()> {
 }
 
 #[test]
+fn label_probes_and_committed_measurements_borrow_observable_text() {
+    use std::sync::Arc;
+    use sui_reactive::{Observable, Observer, SourceId, Subscription};
+
+    struct Source {
+        value: Signal<String>,
+        clones: Rc<Cell<usize>>,
+    }
+    impl Observable<String> for Source {
+        fn source_id(&self) -> SourceId {
+            self.value.source_id()
+        }
+        fn source_name(&self) -> Arc<str> {
+            self.value.source_name()
+        }
+        fn get(&self) -> String {
+            self.clones.set(self.clones.get() + 1);
+            self.value.get()
+        }
+        fn read(&self, reader: &mut dyn FnMut(&String)) {
+            self.value.with(reader)
+        }
+        fn subscribe(&self, observer: Observer) -> Subscription {
+            self.value.subscribe(observer)
+        }
+    }
+
+    let mut ctx = MeasureCtx::with_layout(
+        sui_core::WindowId::new(u64::MAX - 30),
+        WidgetId::new(u64::MAX - 30),
+        Rect::ZERO,
+        sui_layout::LayoutContext::new(
+            sui_core::DpiInfo::default(),
+            Arc::new(TextSystem::new()),
+            Arc::new(FontRegistry::new()),
+            Arc::new(sui_scene::ImageRegistry::new()),
+        ),
+    );
+    let value = Signal::new("Borrowed text".to_string());
+    let clones = Rc::new(Cell::new(0));
+    let mut label = Label::new("").text_from(Source {
+        value: value.clone(),
+        clones: clones.clone(),
+    });
+    let initial = clones.get();
+    for text in [
+        "Borrowed text",
+        "Line one\nLine two",
+        "A sentence that wraps in a small space",
+    ] {
+        value.set(text.to_string());
+        let mut plain = Label::new(text);
+        assert_eq!(
+            label.intrinsic_size(&mut ctx, sui_layout::Axis::Horizontal, 20.0),
+            plain.intrinsic_size(&mut ctx, sui_layout::Axis::Horizontal, 20.0),
+        );
+        for constraints in [
+            Constraints::UNBOUNDED,
+            Constraints::new(Size::ZERO, Size::new(68.0, f32::INFINITY)),
+        ] {
+            assert_eq!(
+                label.measure_size(&mut ctx, constraints),
+                plain.measure_size(&mut ctx, constraints)
+            );
+            assert_eq!(
+                label.measure(&mut ctx, constraints),
+                plain.measure(&mut ctx, constraints)
+            );
+        }
+    }
+    assert_eq!(clones.get(), initial);
+}
+
+#[test]
 fn label_observable_text_invalidates_without_window_refresh() -> Result<()> {
     let text = Signal::named("zoom_label", "Zoom 25%".to_string());
     let (mut runtime, window_id) = build_runtime(

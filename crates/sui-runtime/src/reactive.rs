@@ -160,7 +160,58 @@ const EXPLICIT_OBSERVATION: u8 = 1 << 7;
 
 struct WidgetSubscription {
     _subscription: Subscription,
-    phases: Arc<AtomicU8>,
+    phases: SubscriptionPhases,
+}
+
+// Only paint and semantics callbacks need to decide at notification time
+// whether an invalidation is local. All other phase masks stay under the
+// registry lock and need neither shared ownership nor atomic updates.
+enum SubscriptionPhases {
+    Inline(u8),
+    Shared(Arc<AtomicU8>),
+}
+
+impl SubscriptionPhases {
+    fn add(&mut self, phase: u8) {
+        match self {
+            Self::Inline(mask) => *mask |= phase,
+            Self::Shared(mask) => {
+                mask.fetch_or(phase, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn clear_and_is_empty(&mut self, phases: u8) -> bool {
+        match self {
+            Self::Inline(mask) => {
+                *mask &= !phases;
+                *mask == 0
+            }
+            Self::Shared(mask) => mask.fetch_and(!phases, Ordering::Relaxed) & !phases == 0,
+        }
+    }
+}
+
+// Most phases read one source. Avoid a fresh allocation every time a
+// retained widget repeats that read.
+#[derive(Default)]
+struct PhaseReads {
+    first: Option<WidgetSubscriptionKey>,
+    rest: Vec<WidgetSubscriptionKey>,
+}
+
+impl PhaseReads {
+    fn contains(&self, key: &WidgetSubscriptionKey) -> bool {
+        self.first.as_ref() == Some(key) || self.rest.contains(key)
+    }
+
+    fn record(&mut self, key: WidgetSubscriptionKey) {
+        if self.first.is_none() {
+            self.first = Some(key);
+        } else if !self.contains(&key) {
+            self.rest.push(key);
+        }
+    }
 }
 
 struct ObservationFrame {
@@ -169,7 +220,7 @@ struct ObservationFrame {
     phase: u8,
     observed: bool,
     // Only a rerun of a committed phase needs a list of reads to reconcile.
-    reads: Option<Vec<WidgetSubscriptionKey>>,
+    reads: Option<PhaseReads>,
 }
 
 thread_local! {
@@ -197,7 +248,7 @@ impl<'a> ObservationScope<'a> {
                 observed: false,
                 reads: (observed_phases.get() & phase.bit() != 0
                     && phase.bit() & PROBE_PHASES == 0)
-                    .then(Vec::new),
+                    .then(PhaseReads::default),
             })
         });
         Self { observed_phases }
@@ -224,36 +275,11 @@ impl Drop for ObservationScope<'_> {
         if !frame.observed {
             self.observed_phases.set(previous & !frame.phase);
         }
-        let removed = {
-            let mut all = widget_subscriptions()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(subscriptions) = all.get_mut(&frame.widget_id) else {
-                return;
-            };
-            let mut stale = Vec::new();
-            for (key, subscription) in subscriptions.iter_mut() {
-                if key.window_id == frame.window_id && !reads.contains(key) {
-                    subscription
-                        .phases
-                        .fetch_and(!frame.phase, Ordering::Relaxed);
-                }
-                if subscription.phases.load(Ordering::Relaxed) == 0 {
-                    stale.push(*key);
-                }
-            }
-            let removed = stale
-                .into_iter()
-                .filter_map(|key| subscriptions.remove(&key))
-                .collect::<Vec<_>>();
-            if subscriptions.is_empty() {
-                all.remove(&frame.widget_id);
-            }
-            removed
-        };
-        // Observer closures can own user values with destructors. Drop them
-        // outside the registry lock, just like invoking callbacks.
-        drop(removed);
+        remove_subscriptions(frame.widget_id, |key, subscription| {
+            key.window_id == frame.window_id
+                && !reads.contains(key)
+                && subscription.phases.clear_and_is_empty(frame.phase)
+        });
     }
 }
 
@@ -268,19 +294,86 @@ fn record_observation(key: WidgetSubscriptionKey, widget_id: WidgetId) -> u8 {
             return EXPLICIT_OBSERVATION;
         };
         frame.observed = true;
-        if let Some(reads) = &mut frame.reads
-            && !reads.contains(&key)
-        {
-            reads.push(key);
+        if let Some(reads) = &mut frame.reads {
+            reads.record(key);
         }
         frame.phase
     })
 }
 
-/// Each widget's subscriptions. Paint reads this once for every value a
-/// widget follows, so its keys, which are plain ids, take the cheap hash.
-type WidgetSubscriptions =
-    FxHashMap<WidgetId, FxHashMap<WidgetSubscriptionKey, WidgetSubscription>>;
+// Keep the first subscription in the widget's registry entry. A label
+// observing a single signal never allocates a second hash table.
+#[derive(Default)]
+struct Subscriptions {
+    first: Option<(WidgetSubscriptionKey, WidgetSubscription)>,
+    rest: FxHashMap<WidgetSubscriptionKey, WidgetSubscription>,
+}
+
+impl Subscriptions {
+    fn get_mut(&mut self, key: &WidgetSubscriptionKey) -> Option<&mut WidgetSubscription> {
+        if let Some((first, subscription)) = &mut self.first
+            && first == key
+        {
+            return Some(subscription);
+        }
+        self.rest.get_mut(key)
+    }
+
+    fn insert(&mut self, key: WidgetSubscriptionKey, subscription: WidgetSubscription) {
+        if self.first.is_none() {
+            self.first = Some((key, subscription));
+        } else {
+            self.rest.insert(key, subscription);
+        }
+    }
+
+    fn extract(
+        &mut self,
+        mut remove: impl FnMut(&WidgetSubscriptionKey, &mut WidgetSubscription) -> bool,
+    ) -> Vec<WidgetSubscription> {
+        let mut removed = Vec::new();
+        if self
+            .first
+            .as_mut()
+            .is_some_and(|(key, value)| remove(key, value))
+        {
+            removed.push(self.first.take().unwrap().1);
+        }
+        removed.extend(
+            self.rest
+                .extract_if(|key, value| remove(key, value))
+                .map(|(_, value)| value),
+        );
+        removed
+    }
+
+    fn len(&self) -> usize {
+        usize::from(self.first.is_some()) + self.rest.len()
+    }
+}
+
+type WidgetSubscriptions = FxHashMap<WidgetId, Subscriptions>;
+
+fn remove_subscriptions(
+    widget: WidgetId,
+    remove: impl FnMut(&WidgetSubscriptionKey, &mut WidgetSubscription) -> bool,
+) {
+    let removed = {
+        let mut all = widget_subscriptions()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(subscriptions) = all.get_mut(&widget) else {
+            return;
+        };
+        let removed = subscriptions.extract(remove);
+        if subscriptions.len() == 0 {
+            all.remove(&widget);
+        }
+        removed
+    };
+    // A custom observable's release hook may call back into the registry.
+    drop(removed);
+}
 
 fn widget_subscriptions() -> &'static Mutex<WidgetSubscriptions> {
     static WIDGET_SUBSCRIPTIONS: OnceLock<Mutex<WidgetSubscriptions>> = OnceLock::new();
@@ -329,30 +422,9 @@ pub(crate) fn clear_probe_observations(widget_id: WidgetId, observed: &Cell<u8>)
         return;
     }
     observed.set(observed.get() & !phases);
-    let removed = {
-        let mut all = widget_subscriptions()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(subscriptions) = all.get_mut(&widget_id) else {
-            return;
-        };
-        let mut stale = Vec::new();
-        for (key, subscription) in subscriptions.iter_mut() {
-            subscription.phases.fetch_and(!phases, Ordering::Relaxed);
-            if subscription.phases.load(Ordering::Relaxed) == 0 {
-                stale.push(*key);
-            }
-        }
-        let removed = stale
-            .into_iter()
-            .filter_map(|key| subscriptions.remove(&key))
-            .collect::<Vec<_>>();
-        if subscriptions.is_empty() {
-            all.remove(&widget_id);
-        }
-        removed
-    };
-    drop(removed);
+    remove_subscriptions(widget_id, |_, subscription| {
+        subscription.phases.clear_and_is_empty(phases)
+    });
 }
 
 #[cfg(test)]
@@ -361,7 +433,7 @@ pub(crate) fn subscription_count(widget_id: WidgetId) -> usize {
         .lock()
         .unwrap()
         .get(&widget_id)
-        .map_or(0, FxHashMap::len)
+        .map_or(0, Subscriptions::len)
 }
 
 pub(crate) fn observe<T, O>(
@@ -391,68 +463,73 @@ pub(crate) fn track<T, O>(
         kind,
     };
     let phase = record_observation(key, widget_id);
-    let subscribed = {
-        let mut all_subscriptions = widget_subscriptions()
+    let displaced = {
+        let mut all = widget_subscriptions()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A widget holds a source's subscription for one window at a time:
-        // subscribing below first drops the one another window left. So a
-        // subscription found for this window has none to drop beside it,
-        // and a read that repeats, as on every paint, stops here.
-        if let Some(subscription) = all_subscriptions
-            .get_mut(&widget_id)
-            .and_then(|subscriptions| subscriptions.get_mut(&key))
-        {
-            subscription.phases.fetch_or(phase, Ordering::Relaxed);
-            true
+        if let Some(entries) = all.get_mut(&widget_id) {
+            if let Some(subscription) = entries.get_mut(&key) {
+                subscription.phases.add(phase);
+                return;
+            }
+            // A source and invalidation kind follow a widget between windows.
+            let removed = entries.extract(|candidate, _| {
+                candidate.window_id != window_id
+                    && candidate.source_id == key.source_id
+                    && candidate.kind == kind
+            });
+            if entries.len() == 0 {
+                all.remove(&widget_id);
+            }
+            removed
         } else {
-            all_subscriptions
-                .entry(widget_id)
-                .or_default()
-                .retain(|candidate, _| {
-                    candidate.window_id == window_id
-                        || candidate.source_id != key.source_id
-                        || candidate.kind != kind
-                });
-            false
+            Vec::new()
         }
     };
-
-    if !subscribed {
-        let hub = window_hubs()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&window_id)
-            .and_then(Weak::upgrade);
-        if let Some(hub) = hub {
-            let weak_hub = Arc::downgrade(&hub);
-            // Notifications can run on producer threads or inside application
-            // callbacks. Scope membership must not acquire the registry lock.
-            let phases = Arc::new(AtomicU8::new(phase));
-            let observer_phases = Arc::clone(&phases);
-            let subscription = observable.subscribe(Observer::new(move |change| {
-                if let Some(hub) = weak_hub.upgrade() {
-                    hub.enqueue(
-                        widget_id,
-                        kind,
-                        change,
-                        is_local_output_observation(kind, observer_phases.load(Ordering::Relaxed)),
-                    );
-                }
-            }));
-            widget_subscriptions()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(widget_id)
-                .or_default()
-                .entry(key)
-                .and_modify(|existing| {
-                    existing.phases.fetch_or(phase, Ordering::Relaxed);
-                })
-                .or_insert(WidgetSubscription {
+    drop(displaced);
+    let hub = window_hubs()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&window_id)
+        .and_then(Weak::upgrade);
+    if let Some(hub) = hub {
+        let weak_hub = Arc::downgrade(&hub);
+        // Notifications can run on producer threads or inside application
+        // callbacks. Scope membership must not acquire the registry lock.
+        let observer_phases = matches!(kind, InvalidationKind::Paint | InvalidationKind::Semantics)
+            .then(|| Arc::new(AtomicU8::new(phase)));
+        let phases = match &observer_phases {
+            Some(mask) => SubscriptionPhases::Shared(Arc::clone(mask)),
+            None => SubscriptionPhases::Inline(phase),
+        };
+        let subscription = observable.subscribe(Observer::new(move |change| {
+            if let Some(hub) = weak_hub.upgrade() {
+                hub.enqueue(
+                    widget_id,
+                    kind,
+                    change,
+                    observer_phases.as_ref().is_some_and(|mask| {
+                        is_local_output_observation(kind, mask.load(Ordering::Relaxed))
+                    }),
+                );
+            }
+        }));
+        // Subscribe outside the lock. A reentrant subscribe may have
+        // installed this key in the meantime.
+        let mut all = widget_subscriptions()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = all.entry(widget_id).or_default();
+        if let Some(existing) = entries.get_mut(&key) {
+            existing.phases.add(phase);
+        } else {
+            entries.insert(
+                key,
+                WidgetSubscription {
                     _subscription: subscription,
                     phases,
-                });
+                },
+            );
         }
     }
 }
@@ -460,6 +537,83 @@ pub(crate) fn track<T, O>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_reconciliation_handles_inline_and_additional_sources() {
+        use sui_reactive::Signal;
+        let window = WindowId::new(u64::MAX - 12);
+        let widget = WidgetId::new(u64::MAX - 12);
+        let hub = ReactiveInvalidationHub::new();
+        register_window(window, &hub);
+        let observed = Cell::new(0);
+        let sources = [Signal::new(0), Signal::new(0), Signal::new(0)];
+        let measure = |indices: &[usize]| {
+            let _scope =
+                ObservationScope::new(window, widget, ObservationPhase::Measure, &observed);
+            for &i in indices {
+                track(window, widget, &sources[i], InvalidationKind::Text);
+            }
+        };
+        measure(&[0, 0, 1]);
+        assert_eq!(subscription_count(widget), 2);
+        measure(&[1]);
+        measure(&[2, 1, 2]);
+        assert_eq!(subscription_count(widget), 2);
+        for signal in &sources {
+            signal.set(1);
+        }
+        let pending = hub.drain();
+        assert_eq!(pending.len(), 2);
+        assert!(
+            pending
+                .iter()
+                .all(|(_, sample, local)| !local && sample.source_id != sources[0].source_id())
+        );
+        measure(&[]);
+        assert_eq!(subscription_count(widget), 0);
+        unregister_window(window);
+    }
+
+    #[test]
+    fn moving_an_observer_between_windows_releases_the_old_subscription_outside_the_lock() {
+        struct OnRelease(WidgetId, Arc<AtomicBool>);
+        impl Drop for OnRelease {
+            fn drop(&mut self) {
+                // The release hook may reenter the registry.
+                assert_eq!(subscription_count(self.0), 0);
+                self.1.store(true, Ordering::Relaxed);
+            }
+        }
+        struct Source(WidgetId, SourceId, Arc<AtomicBool>);
+        impl Observable<()> for Source {
+            fn source_id(&self) -> SourceId {
+                self.1
+            }
+            fn source_name(&self) -> Arc<str> {
+                "test".into()
+            }
+            fn get(&self) {}
+            fn subscribe(&self, observer: Observer) -> Subscription {
+                Subscription::with_release(observer, OnRelease(self.0, self.2.clone()))
+            }
+        }
+        let widget = WidgetId::new(u64::MAX - 13);
+        let a = WindowId::new(u64::MAX - 13);
+        let b = WindowId::new(u64::MAX - 14);
+        let hub = ReactiveInvalidationHub::new();
+        register_window(a, &hub);
+        register_window(b, &hub);
+        let released = Arc::new(AtomicBool::new(false));
+        let source = Source(widget, SourceId::new(), released.clone());
+        track(a, widget, &source, InvalidationKind::Measure);
+        assert!(!released.load(Ordering::Relaxed));
+        track(b, widget, &source, InvalidationKind::Measure);
+        assert!(released.load(Ordering::Relaxed));
+        assert_eq!(subscription_count(widget), 1);
+        clear_widget(widget);
+        unregister_window(a);
+        unregister_window(b);
+    }
 
     #[test]
     fn pending_invalidation_keeps_the_newest_version() {

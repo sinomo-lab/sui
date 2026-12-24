@@ -250,11 +250,16 @@ impl Label {
             .unwrap_or_else(|| self.text.clone())
     }
 
-    fn observed_text(&self, ctx: &MeasureCtx) -> String {
-        self.text_source
-            .as_ref()
-            .map(|source| ctx.observe_with(source.as_ref(), InvalidationKind::Text))
-            .unwrap_or_else(|| self.current_text())
+    // Resolve user style callbacks before borrowing an observable. The
+    // reader only measures text and never calls back into the widget.
+    fn read_for_measure(&self, ctx: &MeasureCtx, mut read: impl FnMut(&str)) {
+        if let Some(source) = &self.text_source {
+            ctx.observe_ref(source.as_ref(), InvalidationKind::Text, |text| read(text));
+        } else if self.text_reader.is_none() && self.themed_text.is_none() {
+            read(&self.text);
+        } else {
+            read(&self.current_text());
+        }
     }
 
     pub(super) fn resolved_style(&self) -> TextStyle {
@@ -532,14 +537,17 @@ impl Widget for Label {
     ) -> IntrinsicSize {
         self.theme.follow(ctx);
         if axis == Axis::Horizontal {
-            let text = self.observed_text(ctx);
             let style = self.resolved_style();
-            let natural = measure_text_size(ctx, &text, &style).width;
-            let minimum = text
-                .split_whitespace()
-                .map(|segment| measure_text_size(ctx, segment, &style).width)
-                .fold(0.0_f32, f32::max);
-            return IntrinsicSize::new(minimum, natural);
+            let mut result = IntrinsicSize::fixed(0.0);
+            self.read_for_measure(ctx, |text| {
+                let natural = measure_text_size(ctx, text, &style).width;
+                let minimum = text
+                    .split_whitespace()
+                    .map(|segment| measure_text_size(ctx, segment, &style).width)
+                    .fold(0.0_f32, f32::max);
+                result = IntrinsicSize::new(minimum, natural);
+            });
+            return result;
         }
 
         let width = if available_cross.is_finite() {
@@ -556,18 +564,25 @@ impl Widget for Label {
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
-        let text = self.observed_text(ctx);
         let style = self.resolved_style();
-        let natural_measurement = measure_text_size(ctx, &text, &style);
+        let max_width = constraints.max.width;
+        let mut natural_measurement = Size::ZERO;
+        let mut layout_text = None;
+        self.read_for_measure(ctx, |text| {
+            natural_measurement = measure_text_size(ctx, text, &style);
+            if !self.single_line
+                && (self.selection_scope.is_some()
+                    || (max_width.is_finite() && natural_measurement.width > max_width)
+                    || Self::has_explicit_line_break(text))
+            {
+                layout_text = Some(text.to_owned());
+            }
+        });
         if self.single_line {
             self.layout = None;
             return constraints.clamp(Size::new(natural_measurement.width, style.line_height));
         }
-        let max_width = constraints.max.width;
         let wraps_to_constraint = max_width.is_finite() && natural_measurement.width > max_width;
-        let needs_layout = self.selection_scope.is_some()
-            || wraps_to_constraint
-            || Self::has_explicit_line_break(&text);
         let mut measured_width = if wraps_to_constraint {
             max_width.max(0.0)
         } else {
@@ -575,7 +590,7 @@ impl Widget for Label {
         };
         let mut measurement = natural_measurement;
 
-        if needs_layout {
+        if let Some(text) = layout_text {
             let layout_width = if max_width.is_finite() {
                 measured_width.min(max_width).max(1.0)
             } else {
