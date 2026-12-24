@@ -37,7 +37,7 @@ fn dispatch(entered: Instant) -> Result<(), String> {
             let result=runner::run_at(&c,trial,entered);
             write_json(Path::new(&args[3]),&result)
         }
-        _=>Err("usage: sui-bench list | run [--preset smoke|startup|updates|stress] [--fixture NAME|all] [--mode construct|runtime|offscreen|desktop] [--builder runtime|public] [--redraw natural|requested] [--size N] [--depth N] [--trials N] [--steps N] [--warmup N] [--cold-processes N] [--mutation default|local|distributed|all|resize|paint|reorder|scroll|rebuild|idle] [--change-fraction F] [--rate-hz HZ] [--width PX] [--height PX] [--dpr SCALE] [--seed N] [--diagnostics] [--allow-software] [--vsync on|off] [--timeout-secs N] [--output DIR] | compare BEFORE AFTER".into()),
+        _=>Err("usage: sui-bench list | run [--preset smoke|startup|updates|stress] [--fixture NAME|all] [--mode construct|runtime|offscreen|desktop] [--builder runtime|public] [--redraw natural|requested] [--size N] [--depth N] [--trials N] [--steps N] [--warmup N] [--cold-processes N] [--mutation default|local|distributed|all|resize|paint|reorder|scroll|rebuild|replace|idle] [--change-fraction F] [--rate-hz HZ] [--width PX] [--height PX] [--dpr SCALE] [--seed N] [--diagnostics] [--allow-software] [--vsync on|off] [--timeout-secs N] [--output DIR] | compare BEFORE AFTER".into()),
     }
 }
 

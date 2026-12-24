@@ -499,10 +499,11 @@ mod tests {
 
     #[test]
     fn rebuilt_grid_matches_retained_accessibility_with_fresh_control_ids() {
-        fn snapshots(mutation: &str) -> Vec<Vec<sui_core::SemanticsNode>> {
+        fn snapshots(mutation: &str, fraction: f64) -> Vec<Vec<sui_core::SemanticsNode>> {
             let config = Config {
                 fixture: "controls-grid".into(),
                 mutation: mutation.into(),
+                fraction,
                 size: 12,
                 ..Config::default()
             };
@@ -520,29 +521,47 @@ mod tests {
             frames
         }
 
-        let retained = snapshots("local");
-        let rebuilt = snapshots("rebuild");
-        for (step, (expected, actual)) in retained.iter().zip(&rebuilt).enumerate() {
-            assert_eq!(actual.len(), expected.len());
-            let ids: std::collections::HashMap<_, _> = actual
-                .iter()
-                .zip(expected)
-                .map(|(a, b)| (a.id, b.id))
-                .collect();
-            assert_eq!(ids.len(), actual.len());
-            for (a, b) in actual.iter().zip(expected) {
-                if step > 0
-                    && matches!(
-                        a.role,
-                        sui_core::SemanticsRole::Text | sui_core::SemanticsRole::Button
-                    )
-                {
-                    assert!(rebuilt[step - 1].iter().all(|old| old.id != a.id));
+        let retained = snapshots("local", 0.0);
+        for (mutation, fraction, pairs) in [
+            ("replace", 0.0, 0),
+            ("replace", 0.10, 2),
+            ("replace", 0.25, 3),
+            ("replace", 0.50, 6),
+            ("replace", 1.0, 12),
+            ("rebuild", 1.0, 12),
+        ] {
+            let rebuilt = snapshots(mutation, fraction);
+            for (step, (expected, actual)) in retained.iter().zip(&rebuilt).enumerate() {
+                assert_eq!(actual.len(), expected.len());
+                let ids: std::collections::HashMap<_, _> = actual
+                    .iter()
+                    .zip(expected)
+                    .map(|(a, b)| (a.id, b.id))
+                    .collect();
+                assert_eq!(ids.len(), actual.len());
+                let mut replaced = 0;
+                for (a, b) in actual.iter().zip(expected) {
+                    if step > 0
+                        && matches!(
+                            a.role,
+                            sui_core::SemanticsRole::Text | sui_core::SemanticsRole::Button
+                        )
+                        && rebuilt[step - 1].iter().all(|old| old.id != a.id)
+                    {
+                        replaced += 1;
+                    }
+                    let mut normalized = a.clone();
+                    normalized.id = ids[&a.id];
+                    normalized.parent = a.parent.map(|parent| ids[&parent]);
+                    assert_eq!(&normalized, b);
                 }
-                let mut normalized = a.clone();
-                normalized.id = ids[&a.id];
-                normalized.parent = a.parent.map(|parent| ids[&parent]);
-                assert_eq!(&normalized, b);
+                if step > 0 {
+                    assert_eq!(
+                        replaced,
+                        2 * pairs,
+                        "{mutation} fraction {fraction}, step {step}"
+                    );
+                }
             }
         }
     }
@@ -647,12 +666,13 @@ mod tests {
 
     #[test]
     #[cfg(feature = "diagnostics")]
-    fn full_rebuild_control_constructs_widgets_while_local_updates_retain_them() {
-        for mutation in ["local", "rebuild"] {
+    fn grid_churn_tracks_the_replacement_fraction_and_reuses_retained_groups() {
+        for mutation in ["local", "replace", "rebuild"] {
             let config = Config {
                 fixture: "controls-grid".into(),
                 mutation: mutation.into(),
-                size: 8,
+                size: 32,
+                fraction: 0.25,
                 steps: 3,
                 warmup: 0,
                 diagnostics: true,
@@ -662,7 +682,17 @@ mod tests {
             assert_eq!(result.status, "ok", "{:?}", result.error);
             for sample in result.samples.iter().skip(1) {
                 let constructed = sample.work["constructed"].as_u64().unwrap();
-                assert_eq!(constructed > 0, mutation == "rebuild");
+                assert_eq!(sample.work["dropped"], constructed);
+                match mutation {
+                    "local" => assert_eq!(constructed, 0),
+                    "replace" => {
+                        // Eight groups of a stack, a label and a button.
+                        assert_eq!(constructed, 24);
+                        assert!(sample.work["paint_cache_hits"].as_u64().unwrap() > 16);
+                        assert!(sample.work["semantics_cache_hits"].as_u64().unwrap() > 16);
+                    }
+                    _ => assert!(constructed > 96),
+                }
             }
             assert!(result.teardown_work["dropped"].as_u64().unwrap() > 0);
         }

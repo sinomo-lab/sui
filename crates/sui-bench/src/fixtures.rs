@@ -191,6 +191,85 @@ impl Widget for Child {
     }
 }
 
+fn control_pair(index: usize, text: &Signal<String>, style: &TextStyle) -> Stack {
+    Stack::horizontal()
+        .gap(4.0)
+        .with_child(
+            Label::new("")
+                .text_from(text.clone())
+                .text_style(style.clone()),
+        )
+        .with_child(Button::new(format!("Action {index}")))
+}
+
+// Replace a rotating fraction of the grid's children while preserving the
+// other pods and the same logical label edit as the local/rebuild cases.
+struct ReplacingGrid {
+    grid: Grid,
+    revision: Signal<usize>,
+    built_revision: usize,
+    start: usize,
+    labels: Vec<Signal<String>>,
+    style: TextStyle,
+    count: usize,
+}
+
+impl Widget for ReplacingGrid {
+    fn supports_output_reuse(&self) -> bool {
+        true
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let revision = ctx.observe_structure(&self.revision);
+        if revision != self.built_revision {
+            struct Replace<'a> {
+                labels: &'a [Signal<String>],
+                style: &'a TextStyle,
+                index: usize,
+                start: usize,
+                count: usize,
+            }
+            impl WidgetPodMutVisitor for Replace<'_> {
+                fn visit(&mut self, pod: &mut WidgetPod) {
+                    let i = self.index;
+                    self.index += 1;
+                    if (i + self.labels.len() - self.start) % self.labels.len() < self.count {
+                        *pod = WidgetPod::new(control_pair(i, &self.labels[i], self.style));
+                    }
+                }
+            }
+            self.grid.visit_children_mut(&mut Replace {
+                labels: &self.labels,
+                style: &self.style,
+                index: 0,
+                start: self.start,
+                count: self.count,
+            });
+            self.start = (self.start + self.count) % self.labels.len();
+            self.built_revision = revision;
+        }
+        // Retained rows observe their own label signals.
+        ctx.retain_child_measurements();
+        self.grid.measure(ctx, constraints)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.grid.arrange(ctx, bounds);
+    }
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.grid.paint(ctx);
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.grid.semantics(ctx);
+    }
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.grid.visit_children(visitor);
+    }
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.grid.visit_children_mut(visitor);
+    }
+}
+
 fn controls_grid(labels: &[Signal<String>], style: &TextStyle) -> Grid {
     let mut grid = Grid::new([
         GridTrack::Fraction(1.0),
@@ -199,16 +278,7 @@ fn controls_grid(labels: &[Signal<String>], style: &TextStyle) -> Grid {
     ])
     .gap(4.0);
     for (i, text) in labels.iter().enumerate() {
-        grid.push(
-            Stack::horizontal()
-                .gap(4.0)
-                .with_child(
-                    Label::new("")
-                        .text_from(text.clone())
-                        .text_style(style.clone()),
-                )
-                .with_child(Button::new(format!("Action {i}"))),
-        );
+        grid.push(control_pair(i, text, style));
     }
     grid
 }
@@ -254,6 +324,15 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
     };
     let grid = || controls_grid(&labels, &style);
     let child = match config.fixture.as_str() {
+        "controls-grid" if config.mutation == "replace" => boxed(ReplacingGrid {
+            grid: grid(),
+            revision: revision.clone(),
+            built_revision: 0,
+            start: 0,
+            labels: labels.clone(),
+            style: style.clone(),
+            count: (config.size as f64 * config.fraction).ceil() as usize,
+        }),
         "controls-grid" | "scene-properties" => boxed(grid()),
         "nested-flex" => {
             let mut leaf = Flex::vertical().align_items(Alignment::Start).gap(2.0);

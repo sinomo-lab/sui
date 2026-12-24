@@ -82,10 +82,19 @@ between revisions.
 | `application-shell` | Split workspace with search/actions and a scrollable controls grid. |
 
 `--mutation` overrides the fixture default with `local`, `distributed`, `all`,
-`resize`, `paint`, `reorder`, `scroll`, `rebuild`, or `idle`. The controls-grid
-`rebuild` control recreates its entire subtree for each local text change, making
-construction churn observable alongside the retained `local` case. Unsupported fixture/mutation
-combinations are rejected. `--change-fraction` controls distributed text changes.
+`resize`, `paint`, `reorder`, `scroll`, `rebuild`, `replace`, or `idle`.
+For `controls-grid`, compare three ways to apply the same local text edit.
+
+- `local` keeps every widget.
+- `replace --change-fraction 0.25` replaces a rotating quarter of the control
+  groups on each updated frame, rounded up to whole groups. The grid survives
+  even at a fraction of 1. Each replacement creates fresh widget IDs.
+- `rebuild` recreates the entire grid and all its children.
+
+The reported changed-item count tracks logical edits. Use diagnostics for
+widget construction and drop counts. For `distributed`, `--change-fraction`
+sets the fraction of labels edited. Unsupported fixture and mutation
+combinations are rejected.
 `--seed` controls deterministic labels and mutation positions. `--size` is the
 logical item/control count, not the actual pod count; samples record mounted
 widgets separately. Composite widgets add pods, while virtual lists mount only

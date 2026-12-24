@@ -163,6 +163,7 @@ impl Config {
         if ![
             "default",
             "rebuild",
+            "replace",
             "local",
             "distributed",
             "all",
@@ -203,8 +204,13 @@ impl Config {
         if self.mode == "desktop" && self.preset != "startup" {
             return Err("desktop currently measures startup; select --preset startup".into());
         }
-        if self.mutation == "rebuild" && self.fixture != "controls-grid" {
-            return Err("rebuild requires the controls-grid fixture".into());
+        if matches!(self.mutation.as_str(), "rebuild" | "replace")
+            && self.fixture != "controls-grid"
+        {
+            return Err(format!(
+                "{} requires the controls-grid fixture",
+                self.mutation
+            ));
         }
         let collection = matches!(
             self.fixture.as_str(),
