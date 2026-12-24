@@ -4,7 +4,7 @@ use sui_core::{
 };
 use sui_layout::{
     Alignment, Axis, Constraints, GridItem, GridLayout, GridPlacement, GridStyle, GridTrack,
-    Padding, grid_layout,
+    Padding, grid_cell_widths, grid_layout,
 };
 use sui_runtime::{
     ArrangeCtx, LayerOptions, MeasureCtx, Motion, PaintBoundaryMode, PaintCtx, SemanticsCtx,
@@ -130,59 +130,37 @@ impl Grid {
         &self.layout
     }
 
-    fn layout_items(&self, natural_sizes: &[Size], minimum_widths: &[f32]) -> Vec<GridItem> {
-        self.cells
-            .iter()
-            .zip(natural_sizes)
-            .zip(minimum_widths)
-            .map(|((cell, natural_size), minimum_width)| {
-                GridItem::new(cell.placement, *natural_size)
-                    .minimum_size(Size::new(*minimum_width, natural_size.height))
-                    .align(cell.horizontal_alignment, cell.vertical_alignment)
-            })
-            .collect()
-    }
-}
-
-impl Grid {
     fn measure_layout(
         &mut self,
         ctx: &mut MeasureCtx,
         constraints: Constraints,
         size_only: bool,
     ) -> GridLayout {
-        let mut natural_sizes = Vec::with_capacity(self.children.len());
-        let mut minimum_widths = Vec::with_capacity(self.children.len());
-        for child in self.children.as_mut_slice() {
+        let children = self.children.as_mut_slice();
+        let mut items = Vec::with_capacity(children.len());
+        for (cell, child) in self.cells.iter().zip(children.iter_mut()) {
             let natural = child.probe_measure(ctx, Constraints::UNBOUNDED);
             let intrinsic = child.intrinsic_size(ctx, Axis::Horizontal, natural.height);
-            natural_sizes.push(natural);
-            minimum_widths.push(intrinsic.minimum);
+            items.push(
+                GridItem::new(cell.placement, natural)
+                    .minimum_size(Size::new(intrinsic.minimum, natural.height))
+                    .align(cell.horizontal_alignment, cell.vertical_alignment),
+            );
         }
 
-        let provisional = grid_layout(
-            &self.style,
-            &self.layout_items(&natural_sizes, &minimum_widths),
-            constraints,
-        );
-        for (index, child) in self.children.as_mut_slice().iter_mut().enumerate() {
-            let cell = provisional
-                .items
-                .get(index)
-                .map(|item| item.cell)
-                .unwrap_or(Rect::ZERO);
-            let resolved = Constraints::new(Size::ZERO, Size::new(cell.width(), f32::INFINITY));
-            natural_sizes[index] = if size_only {
+        let widths = grid_cell_widths(&self.style, &items, constraints);
+        for ((child, item), width) in children.iter_mut().zip(&mut items).zip(widths) {
+            let resolved = Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY));
+            let size = if size_only {
                 child.probe_measure(ctx, resolved)
             } else {
                 child.measure(ctx, resolved)
             };
+            *item = GridItem::new(item.placement, size)
+                .minimum_size(Size::new(item.minimum_size.width, size.height))
+                .align(item.horizontal_alignment, item.vertical_alignment);
         }
-        grid_layout(
-            &self.style,
-            &self.layout_items(&natural_sizes, &minimum_widths),
-            constraints,
-        )
+        grid_layout(&self.style, &items, constraints)
     }
 }
 

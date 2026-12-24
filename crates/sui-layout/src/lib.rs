@@ -4,7 +4,7 @@ mod grid;
 
 pub use grid::{
     GridItem, GridItemLayout, GridLayout, GridPlacement, GridStyle, GridTrack, GridTrackMax,
-    MAX_GRID_TRACKS, grid_layout,
+    MAX_GRID_TRACKS, grid_cell_widths, grid_layout,
 };
 
 use std::sync::Arc;
@@ -751,6 +751,21 @@ impl LayoutContext {
         )
     }
 
+    /// Measure borrowed plain text, wrapping at a finite width.
+    pub fn measure_text_size_at_width(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: f32,
+    ) -> sui_core::Result<Size> {
+        self.resources.text_system.measure_text_size_at_width(
+            text,
+            style,
+            width,
+            &self.resources.font_registry,
+        )
+    }
+
     /// Size-only document layout using the same line breaker as layout_document.
     pub fn measure_document_size(&self, request: TextLayoutRequest) -> sui_core::Result<Size> {
         self.resources
@@ -785,6 +800,23 @@ impl LayoutContext {
             box_size,
             style,
             self.resources.font_registry.as_ref(),
+        )
+    }
+
+    /// Shape borrowed plain text and retain the result for drawing.
+    pub fn shape_text_persistent_ref(
+        &self,
+        handle: Option<TextLayoutHandle>,
+        text: &str,
+        box_size: Size,
+        style: &TextStyle,
+    ) -> sui_core::Result<PersistentTextLayout> {
+        self.resources.text_system.shape_text_persistent_ref(
+            handle,
+            text,
+            box_size,
+            style,
+            &self.resources.font_registry,
         )
     }
 

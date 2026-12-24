@@ -162,13 +162,32 @@ pub struct GridLayout {
     pub items: Vec<GridItemLayout>,
 }
 
-/// Lay out `items` on `style`'s tracks, adding auto tracks for items placed
-/// past them, up to [`MAX_GRID_TRACKS`] rows and columns.
-pub fn grid_layout(style: &GridStyle, items: &[GridItem], constraints: Constraints) -> GridLayout {
+/// Resolve just the widths needed to measure the children of a grid.
+/// Row heights, offsets and alignment can wait until the children have
+/// been measured at these widths. Spans and implicit columns follow
+/// the same rules as [`grid_layout`].
+pub fn grid_cell_widths(
+    style: &GridStyle,
+    items: &[GridItem],
+    constraints: Constraints,
+) -> impl ExactSizeIterator<Item = f32> + use<> {
     let placements = items
         .iter()
         .map(|item| within_track_limit(item.placement))
         .collect::<Vec<_>>();
+    let (widths, _) = resolve_columns(style, items, constraints, &placements);
+    let gap = style.column_gap;
+    placements
+        .into_iter()
+        .map(move |p| span_width(p, &widths, gap))
+}
+
+fn resolve_columns(
+    style: &GridStyle,
+    items: &[GridItem],
+    constraints: Constraints,
+    placements: &[GridPlacement],
+) -> (Vec<f32>, f32) {
     let column_count = placements
         .iter()
         .map(|placement| placement.column + placement.column_span)
@@ -176,6 +195,32 @@ pub fn grid_layout(style: &GridStyle, items: &[GridItem], constraints: Constrain
         .unwrap_or(0)
         .max(style.columns.len())
         .max(1);
+    let columns = padded_tracks(&style.columns, column_count);
+    resolve_tracks(
+        &columns,
+        style.column_gap,
+        constraints.min.width,
+        constraints.max.width,
+        items
+            .iter()
+            .zip(placements)
+            .map(|(item, placement)| AxisItem {
+                start: placement.column,
+                span: placement.column_span,
+                minimum: item.minimum_size.width,
+                natural: item.natural_size.width,
+            }),
+    )
+}
+
+/// Lay out `items` on `style`'s tracks, adding auto tracks for items placed
+/// past them, up to [`MAX_GRID_TRACKS`] rows and columns.
+pub fn grid_layout(style: &GridStyle, items: &[GridItem], constraints: Constraints) -> GridLayout {
+    let placements = items
+        .iter()
+        .map(|item| within_track_limit(item.placement))
+        .collect::<Vec<_>>();
+    let (column_widths, width) = resolve_columns(style, items, constraints, &placements);
     let row_count = placements
         .iter()
         .map(|placement| placement.row + placement.row_span)
@@ -184,23 +229,7 @@ pub fn grid_layout(style: &GridStyle, items: &[GridItem], constraints: Constrain
         .max(style.rows.len())
         .max(1);
 
-    let columns = padded_tracks(&style.columns, column_count);
     let rows = padded_tracks(&style.rows, row_count);
-    let (column_widths, width) = resolve_tracks(
-        &columns,
-        style.column_gap,
-        constraints.min.width,
-        constraints.max.width,
-        items
-            .iter()
-            .zip(&placements)
-            .map(|(item, placement)| AxisItem {
-                start: placement.column,
-                span: placement.column_span,
-                minimum: item.minimum_size.width,
-                natural: item.natural_size.width,
-            }),
-    );
     let (row_heights, height) = resolve_tracks(
         &rows,
         style.row_gap,
@@ -502,6 +531,12 @@ fn track_offsets(sizes: &[f32], gap: f32) -> Vec<f32> {
         .collect()
 }
 
+fn span_width(placement: GridPlacement, columns: &[f32], gap: f32) -> f32 {
+    let start = placement.column;
+    let end = start + placement.column_span;
+    columns[start..end].iter().sum::<f32>() + gap * (placement.column_span - 1) as f32
+}
+
 #[allow(clippy::too_many_arguments)]
 fn span_rect(
     placement: GridPlacement,
@@ -512,12 +547,10 @@ fn span_rect(
     column_gap: f32,
     row_gap: f32,
 ) -> Rect {
-    let column = placement.column.min(column_widths.len().saturating_sub(1));
+    let column = placement.column;
     let row = placement.row.min(row_heights.len().saturating_sub(1));
-    let column_end = (column + placement.column_span.max(1)).min(column_widths.len());
     let row_end = (row + placement.row_span.max(1)).min(row_heights.len());
-    let width = column_widths[column..column_end].iter().sum::<f32>()
-        + column_gap * column_end.saturating_sub(column + 1) as f32;
+    let width = span_width(placement, column_widths, column_gap);
     let height = row_heights[row..row_end].iter().sum::<f32>()
         + row_gap * row_end.saturating_sub(row + 1) as f32;
     Rect::new(column_offsets[column], row_offsets[row], width, height)
@@ -582,6 +615,31 @@ mod tests {
         assert!(layout.column_widths.len() <= MAX_GRID_TRACKS);
         assert!(layout.row_heights.len() <= MAX_GRID_TRACKS);
         assert_eq!(layout.items.len(), 2);
+    }
+
+    #[test]
+    fn provisional_widths_match_cells_for_spans_and_implicit_columns() {
+        let style = GridStyle::new([
+            GridTrack::Fixed(25.0),
+            GridTrack::Fraction(2.0),
+            GridTrack::Auto,
+        ])
+        .column_gap(3.25);
+        let items = [
+            GridItem::new(GridPlacement::new(0, 0), Size::new(55.0, 20.0)),
+            GridItem::new(GridPlacement::new(0, 1).span(1, 2), Size::new(90.0, 16.0))
+                .minimum_size(Size::new(20.0, 16.0)),
+            GridItem::new(GridPlacement::new(1, 2).span(2, 3), Size::new(120.0, 80.0))
+                .align(Alignment::Center, Alignment::End),
+        ];
+        for width in [0.0, 53.5, 420.0, f32::INFINITY] {
+            let constraints = Constraints::new(Size::ZERO, Size::new(width, 88.0));
+            let full = grid_layout(&style, &items, constraints);
+            assert!(
+                grid_cell_widths(&style, &items, constraints)
+                    .eq(full.items.iter().map(|item| item.cell.width()))
+            );
+        }
     }
 
     #[test]

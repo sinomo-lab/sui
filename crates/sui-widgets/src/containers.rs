@@ -938,6 +938,17 @@ impl Widget for Stack {
     fn supports_output_reuse(&self) -> bool {
         true
     }
+    fn intrinsic_width_is_natural(&self) -> bool {
+        // The default intrinsic query only changes the row's height constraint.
+        // Its width is the sum of the same child widths and gaps.
+        self.axis == Axis::Horizontal
+            && self
+                .children
+                .as_slice()
+                .iter()
+                .all(WidgetPod::clamps_probe_height)
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.measure_children(ctx, constraints, false)
     }
@@ -8561,6 +8572,32 @@ mod tests {
         assert_eq!(region.description.as_deref(), Some("4 active tasks"));
         assert_eq!(graph.nodes[0].bounds, Rect::new(0.0, 0.0, 96.0, 28.0));
         assert_eq!(graph.nodes[1].bounds, Rect::new(0.0, 0.0, 96.0, 28.0));
+    }
+
+    #[test]
+    fn only_rows_with_height_independent_children_reuse_natural_width() {
+        struct Responsive;
+        impl Widget for Responsive {
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                let width = if c.max.height.is_finite() {
+                    25.0
+                } else {
+                    100.0
+                };
+                c.clamp(Size::new(width, 20.0))
+            }
+        }
+        let row = Stack::horizontal()
+            .with_child(crate::Label::new("Text"))
+            .with_child(crate::Button::new("Go"));
+        assert!(row.intrinsic_width_is_natural());
+        assert!(!row.with_child(Responsive).intrinsic_width_is_natural());
+        assert!(
+            !Stack::vertical()
+                .with_child(crate::Label::new("Text"))
+                .intrinsic_width_is_natural()
+        );
+        assert!(!crate::Label::new("two words").intrinsic_width_is_natural());
     }
 
     #[test]

@@ -111,6 +111,7 @@ impl PlainKey<'_> {
         ))
     }
 
+    #[inline]
     fn matches(&self, key: &TextLayoutCacheKey) -> bool {
         let CachedText::Plain { paragraph, span } = &key.text else {
             return false;
@@ -345,11 +346,11 @@ pub(crate) const IDLE_LAYOUT_FRAMES: u64 = 16;
 
 #[derive(Debug)]
 pub(crate) struct TextLayoutCache {
-    entries: lru::LruCache<u64, TextLayoutCacheBucket>,
+    entries: lru::LruCache<u64, TextLayoutCacheBucket, FxBuildHasher>,
     // During a large rebuild the previous frame still pins the shapes we
     // are evicting. Index them weakly so a sequential scan just over budget
     // need not shape the entire window again. Keys count against max_bytes.
-    pinned: lru::LruCache<u64, PinnedShape>,
+    pinned: lru::LruCache<u64, PinnedShape, FxBuildHasher>,
     pinned_bytes: usize,
     entry_count: usize,
     retained_bytes: usize,
@@ -448,8 +449,8 @@ impl TextLayoutCacheSnapshot {
 impl TextLayoutCache {
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: lru::LruCache::unbounded(),
-            pinned: lru::LruCache::unbounded(),
+            entries: lru::LruCache::unbounded_with_hasher(FxBuildHasher),
+            pinned: lru::LruCache::unbounded_with_hasher(FxBuildHasher),
             pinned_bytes: 0,
             entry_count: 0,
             retained_bytes: 0,
@@ -716,7 +717,7 @@ const MAX_SIZE_BYTES: usize = 4 * 1024 * 1024;
 /// size-only measurement, so it is not part of the key.
 #[derive(Debug)]
 pub(crate) struct TextSizeCache {
-    entries: lru::LruCache<u64, Vec<TextSizeCacheEntry>>,
+    entries: lru::LruCache<u64, Vec<TextSizeCacheEntry>, FxBuildHasher>,
     entry_count: usize,
     retained_bytes: usize,
     max_entries: usize,
@@ -749,7 +750,7 @@ fn width_box(width: Option<f32>) -> Option<Size> {
 impl TextSizeCache {
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: lru::LruCache::unbounded(),
+            entries: lru::LruCache::unbounded_with_hasher(FxBuildHasher),
             entry_count: 0,
             retained_bytes: 0,
             max_entries,
@@ -783,20 +784,21 @@ impl TextSizeCache {
         })
     }
 
-    /// Look up an unconstrained, single-paragraph request before allocating
-    /// the document and its span. Use the same key as the document path.
+    /// Look up a plain paragraph before allocating the document and its span.
+    /// Use the same normalized width key as the document path.
     pub(crate) fn get_plain(
         &mut self,
         text: &str,
         style: &TextStyle,
         face: FaceCacheKey,
+        width: Option<f32>,
     ) -> Option<Size> {
         let key = PlainKey {
             text,
             style: TextStyleCacheKey::new(style),
             paragraph: &TextParagraphStyle::default(),
             face,
-            size: None,
+            size: width_box(width).map(SizeCacheKey::from),
         };
         self.entries
             .get(&key.hash())?

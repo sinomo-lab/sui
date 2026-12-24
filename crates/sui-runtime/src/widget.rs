@@ -201,6 +201,14 @@ pub trait Widget {
         }
     }
 
+    /// Whether the horizontal intrinsic size at the widget's natural
+    /// height is exactly `IntrinsicSize::fixed(natural.width)`. Opt in only
+    /// if the unbounded size probe observes all the same dependencies.
+    /// A shrinkable widget such as a wrapping label must keep its own minimum.
+    fn intrinsic_width_is_natural(&self) -> bool {
+        false
+    }
+
     /// Report the smallest and preferred extent along one axis.
     ///
     /// The conservative default treats the ordinary natural measurement as
@@ -1385,8 +1393,8 @@ impl WidgetPod {
         axis: Option<Axis>,
     ) -> Size {
         crate::layout_work::record(|work| work.probe_requests += 1);
-        self.invalidate_probes(parent_ctx);
-        self.adopt_inherited(parent_ctx.inherited.as_ref());
+        let must_remeasure = self.invalidate_probes(parent_ctx);
+        let scope_changed = self.adopt_inherited(parent_ctx.inherited.as_ref());
         if let Some(size) = self.probe_cache.as_ref().and_then(|cache| {
             cache
                 .measurements
@@ -1445,7 +1453,14 @@ impl WidgetPod {
             });
             size
         } else {
-            let size = self.measure_impl(parent_ctx, constraints, true, axis);
+            let size = self.measure_impl(
+                parent_ctx,
+                constraints,
+                true,
+                axis,
+                must_remeasure,
+                scope_changed,
+            );
             if let Some(cache) = parent_ctx
                 .query_cache
                 .as_ref()
@@ -1497,15 +1512,28 @@ impl WidgetPod {
     }
 
     pub fn measure(&mut self, parent_ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        self.measure_impl(parent_ctx, constraints, false, None)
+        let must_remeasure = self.invalidate_probes(parent_ctx);
+        let scope_changed = self.adopt_inherited(parent_ctx.inherited.as_ref());
+        self.measure_impl(
+            parent_ctx,
+            constraints,
+            false,
+            None,
+            must_remeasure,
+            scope_changed,
+        )
     }
 
+    // Both paths have already invalidated the cache and adopted the current
+    // inherited scope. In particular, don't do that twice on a probe miss.
     fn measure_impl(
         &mut self,
         parent_ctx: &mut MeasureCtx,
         constraints: Constraints,
         size_only: bool,
         axis: Option<Axis>,
+        must_remeasure: bool,
+        scope_changed: bool,
     ) -> Size {
         let probing = size_only || parent_ctx.probing;
         crate::layout_work::record(|work| work.measure_requests += 1);
@@ -1526,11 +1554,6 @@ impl WidgetPod {
         } else {
             parent_ctx.child_force()
         };
-        let must_remeasure = self.invalidate_probes(parent_ctx);
-        // A widget that now stands in another scope of inherited values is
-        // measured again, and so is everything under it as the measure
-        // reaches it.
-        let scope_changed = self.adopt_inherited(parent_ctx.inherited.as_ref());
         if !probing
             && !must_remeasure
             && self.layout_state.measure_valid
@@ -1630,6 +1653,20 @@ impl WidgetPod {
         {
             crate::layout_work::record(|work| work.intrinsic_cache_hits += 1);
             return size;
+        }
+        // A grid asks for the natural size immediately before the minimum
+        // width. An eligible row can answer both from the same full probe.
+        if axis == Axis::Horizontal
+            && let Some(cache) = &mut self.probe_cache
+            && let Some((constraints, None, natural)) = cache.measurements[0]
+            && constraints == Constraints::UNBOUNDED
+            && cross == natural.height
+            && self.widget.intrinsic_width_is_natural()
+        {
+            let width = IntrinsicSize::fixed(natural.width);
+            cache.intrinsics[axis_index] = Some((cross, width));
+            crate::layout_work::record(|work| work.intrinsic_cache_hits += 1);
+            return width;
         }
         crate::layout_work::record(|work| work.intrinsic_executions += 1);
         let force = parent_ctx.child_force();
@@ -5481,6 +5518,82 @@ mod tests {
         pod.measure(&mut ctx, c);
         assert_eq!(commits.get(), 2);
         assert_eq!(width.get(), 100.0);
+    }
+
+    #[test]
+    fn natural_width_reuse_requires_an_opt_in_and_a_current_full_probe() {
+        use sui_layout::{Axis, IntrinsicSize};
+
+        struct Row {
+            fixed: bool,
+            intrinsic_calls: Rc<Cell<usize>>,
+            commits: Rc<Cell<usize>>,
+        }
+        impl Widget for Row {
+            fn intrinsic_width_is_natural(&self) -> bool {
+                self.fixed
+            }
+            fn measure_size(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                c.clamp(Size::new(80.0, 24.0))
+            }
+            fn measure(&mut self, ctx: &mut MeasureCtx, c: Constraints) -> Size {
+                self.commits.set(self.commits.get() + 1);
+                self.measure_size(ctx, c)
+            }
+            fn intrinsic_size(
+                &mut self,
+                _: &mut MeasureCtx,
+                axis: Axis,
+                cross: f32,
+            ) -> IntrinsicSize {
+                self.intrinsic_calls.set(self.intrinsic_calls.get() + 1);
+                if axis == Axis::Horizontal {
+                    IntrinsicSize::new(
+                        if self.fixed && cross == 24.0 {
+                            80.0
+                        } else {
+                            12.0
+                        },
+                        80.0,
+                    )
+                } else {
+                    IntrinsicSize::fixed(24.0)
+                }
+            }
+        }
+        for fixed in [true, false] {
+            let intrinsic_calls = Rc::new(Cell::new(0));
+            let commits = Rc::new(Cell::new(0));
+            let mut row = WidgetPod::new(Row {
+                fixed,
+                intrinsic_calls: intrinsic_calls.clone(),
+                commits: commits.clone(),
+            });
+            let root = WidgetId::new(u64::MAX);
+            let mut ctx = scoped_measure_ctx(root, MeasureScope::default());
+            let c = Constraints::UNBOUNDED;
+            let natural = row.probe_measure(&mut ctx, c);
+            let width = row.intrinsic_size(&mut ctx, Axis::Horizontal, natural.height);
+            assert_eq!(width.minimum, if fixed { 80.0 } else { 12.0 });
+            let initial = usize::from(!fixed);
+            assert_eq!(intrinsic_calls.get(), initial);
+            assert_eq!(row.measure(&mut ctx, c), natural);
+            assert_eq!(commits.get(), 1);
+            assert_eq!(
+                row.intrinsic_size(&mut ctx, Axis::Horizontal, 10.0).minimum,
+                12.0
+            );
+            assert_eq!(
+                row.intrinsic_size(&mut ctx, Axis::Vertical, 24.0).natural,
+                24.0
+            );
+            assert_eq!(intrinsic_calls.get(), initial + 2);
+
+            let mut dirty = scoped_measure_ctx(root, MeasureScope::force_all());
+            row.probe_measure_axis(&mut dirty, c, Axis::Horizontal);
+            row.intrinsic_size(&mut dirty, Axis::Horizontal, natural.height);
+            assert_eq!(intrinsic_calls.get(), initial + 3);
+        }
     }
 
     #[test]

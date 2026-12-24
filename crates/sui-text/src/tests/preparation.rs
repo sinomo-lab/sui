@@ -446,9 +446,12 @@ fn borrowed_plain_measurements_share_document_keys_and_respect_styles_and_breaks
     system
         .with_font_context(&fonts, |context| {
             let cache = &mut context.preparation.sizes;
-            assert_eq!(cache.get_plain(text, &style, face), Some(expected));
-            assert_eq!(cache.get_plain(text, &TextStyle::default(), face), None);
-            assert_eq!(cache.get_plain("other", &style, face), None);
+            assert_eq!(cache.get_plain(text, &style, face, None), Some(expected));
+            assert_eq!(
+                cache.get_plain(text, &TextStyle::default(), face, None),
+                None
+            );
+            assert_eq!(cache.get_plain("other", &style, face, None), None);
             Ok(())
         })
         .unwrap();
@@ -473,6 +476,60 @@ fn borrowed_plain_measurements_share_document_keys_and_respect_styles_and_breaks
             .measure_text_size_ref(multiline, &larger, &fonts)
             .unwrap(),
         system.measure_text_size(multiline, larger, &fonts).unwrap()
+    );
+}
+
+#[test]
+fn borrowed_wrapping_uses_the_document_size_key_without_shaping() {
+    let system = TextSystem::with_bundled_fonts();
+    let fonts = FontRegistry::new();
+    let style = TextStyle::default();
+    for text in [
+        "",
+        "several words on a line",
+        "אבגדה office e\u{301}",
+        "first\n\nlast",
+    ] {
+        let doc = TextDocument::from_plain_text(text, style.clone());
+        for width in [12.25, 100.0, 0.0, f32::INFINITY] {
+            let borrowed = system
+                .measure_text_size_at_width(text, &style, width, &fonts)
+                .unwrap();
+            let before = system.preparation_cache_snapshot().paragraphs;
+            let owned = system
+                .measure_document_size(request(&doc, width), &fonts)
+                .unwrap();
+            assert_eq!(borrowed, owned);
+            assert_eq!(before, system.preparation_cache_snapshot().paragraphs);
+        }
+    }
+    assert_eq!(system.layout_cache_snapshot().entries, 0);
+    assert!(system.text_layout_registry().is_empty());
+}
+
+#[test]
+fn borrowed_persistent_text_shares_unchanged_snapshots_and_updates_color() {
+    let system = TextSystem::with_bundled_fonts();
+    let fonts = FontRegistry::new();
+    let text = "the quick brown fox";
+    let bounds = Size::new(60.0, f32::INFINITY);
+    let shape = |handle, color| {
+        system
+            .shape_text_persistent_ref(handle, text, bounds, &TextStyle::new(color), &fonts)
+            .unwrap()
+    };
+    let initial = shape(None, Color::BLACK);
+    let old = system.text_layout_registry();
+    let same = shape(Some(initial.handle()), Color::BLACK);
+    assert_eq!(same, initial);
+    assert!(Arc::ptr_eq(&old, &system.text_layout_registry()));
+    let changed = shape(Some(initial.handle()), Color::WHITE);
+    assert!(initial.shares_storage_with(&changed));
+    assert_ne!(changed.version(), initial.version());
+    assert_eq!(old.get(initial.handle()), Some(initial.layout()));
+    assert_eq!(
+        system.text_layout_registry().get(initial.handle()),
+        Some(changed.layout())
     );
 }
 

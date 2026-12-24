@@ -6,6 +6,7 @@ use std::{
 };
 
 use lru::LruCache;
+use rustc_hash::FxBuildHasher;
 use sui_core::{Size, WidgetId};
 use sui_layout::{Axis, Constraints};
 
@@ -66,7 +67,7 @@ pub(crate) type SharedQueryCache = Rc<RefCell<MeasureQueryCache>>;
 
 #[derive(Debug)]
 pub(crate) struct MeasureQueryCache {
-    entries: LruCache<QueryKey, Size>,
+    entries: LruCache<QueryKey, Size, FxBuildHasher>,
     limit: usize,
     context: QueryContext,
 }
@@ -80,7 +81,7 @@ impl Default for MeasureQueryCache {
 impl MeasureQueryCache {
     fn with_budget(bytes: usize) -> Self {
         Self {
-            entries: LruCache::unbounded(),
+            entries: LruCache::unbounded_with_hasher(FxBuildHasher),
             limit: bytes / ENTRY_BYTES,
             context: QueryContext(NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed)),
         }

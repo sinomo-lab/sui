@@ -258,8 +258,25 @@ impl TextSystem {
         style: &TextStyle,
         font_registry: &FontRegistry,
     ) -> Result<Size> {
+        self.measure_text_size_at_width(text, style, f32::INFINITY, font_registry)
+    }
+
+    /// Measure plain text with wrapping at a finite width, without producing
+    /// glyph geometry or registering a persistent layout. Nonfinite widths
+    /// use the same unconstrained cache entry as `measure_text_size_ref`.
+    pub fn measure_text_size_at_width(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        width: f32,
+        font_registry: &FontRegistry,
+    ) -> Result<Size> {
+        let width = width.is_finite().then(|| width.max(0.0));
+        let box_size = width.map(|width| Size::new(width, f32::INFINITY));
         if text.contains('\n') {
-            return self.measure_text_size(text, style.clone(), font_registry);
+            let document = TextDocument::from_plain_text(text, style.clone());
+            return self
+                .measure_document_size(TextLayoutRequest { document, box_size }, font_registry);
         }
         let started = text_timing_enabled().then(Instant::now);
         let face = match style.font {
@@ -267,11 +284,15 @@ impl TextSystem {
             None => self.text_system_state()?.default_face_key(),
         };
         let result = self.with_font_context(font_registry, |context| {
-            if let Some(size) = context.preparation.sizes.get_plain(text, style, face) {
+            if let Some(size) = context
+                .preparation
+                .sizes
+                .get_plain(text, style, face, width)
+            {
                 return Ok(size);
             }
             let document = TextDocument::from_plain_text(text, style.clone());
-            self.measure_uncached_size(context, document, &[face], None, None)
+            self.measure_uncached_size(context, document, &[face], box_size, width)
         });
         if let Some(started) = started {
             record_size_timing(started.elapsed().as_micros() as u64);
@@ -384,6 +405,26 @@ impl TextSystem {
         font_registry: &FontRegistry,
     ) -> Result<PersistentTextLayout> {
         let layout = self.shape_text(text, box_size, style, font_registry)?;
+        Ok(self.pin_layout(handle, layout))
+    }
+
+    /// Shape borrowed plain text into the caller's persistent layout slot.
+    /// The plain layout cache may reuse an immutable document from a previous frame.
+    pub fn shape_text_persistent_ref(
+        &self,
+        handle: Option<TextLayoutHandle>,
+        text: &str,
+        box_size: Size,
+        style: &TextStyle,
+        font_registry: &FontRegistry,
+    ) -> Result<PersistentTextLayout> {
+        let layout = self.layout_plain_text(
+            text,
+            style,
+            Default::default(),
+            Some(box_size),
+            font_registry,
+        )?;
         Ok(self.pin_layout(handle, layout))
     }
 
@@ -585,7 +626,8 @@ impl TextSystem {
         layout: TextLayout,
     ) -> PersistentTextLayout {
         let handle = handle.unwrap_or_else(|| self.alloc_layout_handle());
-        self.store_persistent_layout(handle, layout)
+        self.touch_layout(handle, &layout);
+        PersistentTextLayout::new(handle, layout)
     }
 
     fn alloc_layout_handle(&self) -> TextLayoutHandle {
@@ -594,21 +636,6 @@ impl TextSystem {
                 .fetch_add(1, Ordering::Relaxed)
                 .max(1),
         )
-    }
-
-    fn store_persistent_layout(
-        &self,
-        handle: TextLayoutHandle,
-        layout: TextLayout,
-    ) -> PersistentTextLayout {
-        match self.persistent_layouts.lock() {
-            Ok(mut registry) => Arc::make_mut(&mut registry).insert(handle, layout.clone()),
-            Err(poisoned) => {
-                let mut registry = poisoned.into_inner();
-                Arc::make_mut(&mut registry).insert(handle, layout.clone());
-            }
-        }
-        PersistentTextLayout::new(handle, layout)
     }
 
     fn resolve_span_inputs(

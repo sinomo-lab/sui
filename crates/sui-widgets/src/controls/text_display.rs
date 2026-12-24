@@ -262,6 +262,65 @@ impl Label {
         }
     }
 
+    fn measure_label(&mut self, ctx: &MeasureCtx, constraints: Constraints, commit: bool) -> Size {
+        self.theme.follow(ctx);
+        let style = self.resolved_style();
+        let mut size = Size::ZERO;
+        let mut layout = None;
+        self.read_for_measure(ctx, |text| {
+            let natural = measure_text_size(ctx, text, &style);
+            if self.single_line {
+                size = Size::new(natural.width, style.line_height);
+                return;
+            }
+
+            let max_width = constraints.max.width;
+            let wraps = max_width.is_finite() && natural.width > max_width;
+            size = natural;
+            if wraps {
+                size.width = max_width.max(0.0);
+            }
+            if !wraps && self.selection_scope.is_none() && !Self::has_explicit_line_break(text) {
+                return;
+            }
+
+            // Wrapping fixes the width, so a committed layout can supply
+            // the height directly. A selectable or multiline label that
+            // fits may still shrink before we commit its layout.
+            let width = size.width.max(1.0);
+            let measure_at_width = || {
+                ctx.layout()
+                    .measure_text_size_at_width(text, &style, width)
+                    .unwrap_or(natural)
+            };
+            if !wraps {
+                let measured = measure_at_width();
+                size = Size::new(measured.width.min(max_width).max(0.0), measured.height);
+            }
+            if commit {
+                layout = ctx
+                    .layout()
+                    .shape_text_persistent_ref(
+                        self.layout.as_ref().map(|layout| layout.handle()),
+                        text,
+                        Size::new(size.width.max(1.0), f32::INFINITY),
+                        &style,
+                    )
+                    .ok();
+            }
+            if wraps {
+                size.height = layout.as_ref().map_or_else(
+                    || measure_at_width().height,
+                    |shaped| shaped.measurement().height,
+                );
+            }
+        });
+        if commit {
+            self.layout = layout;
+        }
+        constraints.clamp(Size::new(size.width, size.height.max(style.line_height)))
+    }
+
     pub(super) fn resolved_style(&self) -> TextStyle {
         let mut style = match &self.text_style {
             Some(style) => style.get(&self.theme),
@@ -555,80 +614,19 @@ impl Widget for Label {
         } else {
             f32::INFINITY
         };
-        let size = self.measure(
+        let size = self.measure_size(
             ctx,
             Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY)),
         );
         IntrinsicSize::fixed(size.height)
     }
 
-    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        self.theme.follow(ctx);
-        let style = self.resolved_style();
-        let max_width = constraints.max.width;
-        let mut natural_measurement = Size::ZERO;
-        let mut layout_text = None;
-        self.read_for_measure(ctx, |text| {
-            natural_measurement = measure_text_size(ctx, text, &style);
-            if !self.single_line
-                && (self.selection_scope.is_some()
-                    || (max_width.is_finite() && natural_measurement.width > max_width)
-                    || Self::has_explicit_line_break(text))
-            {
-                layout_text = Some(text.to_owned());
-            }
-        });
-        if self.single_line {
-            self.layout = None;
-            return constraints.clamp(Size::new(natural_measurement.width, style.line_height));
-        }
-        let wraps_to_constraint = max_width.is_finite() && natural_measurement.width > max_width;
-        let mut measured_width = if wraps_to_constraint {
-            max_width.max(0.0)
-        } else {
-            natural_measurement.width
-        };
-        let mut measurement = natural_measurement;
+    fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.measure_label(ctx, constraints, false)
+    }
 
-        if let Some(text) = layout_text {
-            let layout_width = if max_width.is_finite() {
-                measured_width.min(max_width).max(1.0)
-            } else {
-                measured_width.max(1.0)
-            };
-            measurement = ctx
-                .layout()
-                .measure_document_size(
-                    sui_text::TextLayoutRequest::new(sui_text::TextDocument::from_plain_text(
-                        text.clone(),
-                        style.clone(),
-                    ))
-                    .with_box_size(Size::new(layout_width, f32::INFINITY)),
-                )
-                .unwrap_or(measurement);
-            if !wraps_to_constraint {
-                measured_width = if max_width.is_finite() {
-                    measurement.width.min(max_width).max(0.0)
-                } else {
-                    measurement.width.max(0.0)
-                };
-            }
-            self.layout = ctx
-                .layout()
-                .shape_text_persistent(
-                    self.layout.as_ref().map(|layout| layout.handle()),
-                    text,
-                    Size::new(measured_width.max(1.0), f32::INFINITY),
-                    style.clone(),
-                )
-                .ok();
-        } else {
-            self.layout = None;
-        }
-        constraints.clamp(Size::new(
-            measured_width,
-            measurement.height.max(style.line_height),
-        ))
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        self.measure_label(ctx, constraints, true)
     }
 
     fn first_baseline(&self, ctx: &MeasureCtx, size: Size) -> Option<f32> {
@@ -1140,5 +1138,56 @@ impl Widget for Link {
     fn focus_changed(&mut self, ctx: &mut EventCtx, _focused: bool) {
         ctx.request_paint();
         ctx.request_semantics();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sui_core::WidgetId;
+    use sui_text::{FontRegistry, TextSystem};
+    #[test]
+    fn wrapped_label_probes_preserve_the_committed_layout_and_match_final_size() {
+        use std::sync::Arc;
+        let system = Arc::new(TextSystem::new());
+        let mut ctx = MeasureCtx::with_layout(
+            sui_core::WindowId::new(1),
+            WidgetId::new(1),
+            Rect::ZERO,
+            sui_layout::LayoutContext::new(
+                sui_core::DpiInfo::default(),
+                system.clone(),
+                Arc::new(FontRegistry::new()),
+                Arc::new(sui_scene::ImageRegistry::new()),
+            ),
+        );
+        let text = Signal::new("several words on the first line".to_string());
+        let mut label = Label::new("")
+            .text_from(text.clone())
+            .selectable(SelectionScope::new());
+        let at = |width| Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY));
+        let first_size = label.measure_size(&mut ctx, at(56.0));
+        assert!(system.text_layout_registry().is_empty());
+        assert_eq!(first_size, label.measure(&mut ctx, at(56.0)));
+        let handle = label.layout.as_ref().unwrap().handle();
+        for value in [
+            "first\nsecond",
+            "a much longer line that wraps",
+            "אבגדה office",
+            "",
+        ] {
+            text.set(value.to_string());
+            for width in [0.0, 32.25, 400.0, f32::INFINITY] {
+                let snapshot = system.text_layout_registry();
+                let pinned = label.layout.clone();
+                let size = label.measure_size(&mut ctx, at(width));
+                let intrinsic = label.intrinsic_size(&mut ctx, sui_layout::Axis::Vertical, width);
+                assert_eq!(intrinsic.natural, size.height);
+                assert_eq!(label.layout, pinned);
+                assert!(Arc::ptr_eq(&snapshot, &system.text_layout_registry()));
+                assert_eq!(label.measure(&mut ctx, at(width)), size);
+                assert_eq!(label.layout.as_ref().unwrap().handle(), handle);
+            }
+        }
     }
 }
