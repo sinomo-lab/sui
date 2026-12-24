@@ -126,11 +126,11 @@ enum PressedInline {
     Image(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct DocumentSelection {
     anchor: Option<DocumentPoint>,
     focus: Option<DocumentPoint>,
-    order: Vec<RichBlockId>,
+    positions: HashMap<RichBlockId, usize>,
     selected_text: String,
 }
 
@@ -208,33 +208,28 @@ impl RichDocumentViewState {
         let _ = self.revision.set(next);
     }
 
-    fn set_order(&self, order: Vec<RichBlockId>) {
+    fn set_order(&self, order: &[RichBlockId]) {
         let mut inner = self.inner.borrow_mut();
-        inner.selection.order = order;
-        let live = inner
-            .selection
-            .order
-            .iter()
-            .copied()
-            .collect::<HashSet<_>>();
-        inner.expanded.retain(|id, _| live.contains(id));
-        if inner
-            .selection
-            .anchor
-            .is_some_and(|point| !live.contains(&point.block))
-            || inner
-                .selection
-                .focus
-                .is_some_and(|point| !live.contains(&point.block))
+        // Index the order once so painting a selection never has to scan
+        // every block for each of its endpoints.
+        let positions: HashMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        inner.expanded.retain(|id, _| positions.contains_key(id));
+        let selection = &mut inner.selection;
+        if [selection.anchor, selection.focus]
+            .into_iter()
+            .flatten()
+            .any(|point| !positions.contains_key(&point.block))
         {
-            inner.selection.anchor = None;
-            inner.selection.focus = None;
-            inner.selection.selected_text.clear();
+            selection.anchor = None;
+            selection.focus = None;
+            selection.selected_text.clear();
         }
+        selection.positions = positions;
     }
 
-    fn selection(&self) -> DocumentSelection {
-        self.inner.borrow().selection.clone()
+    fn endpoints(&self) -> (Option<DocumentPoint>, Option<DocumentPoint>) {
+        let inner = self.inner.borrow();
+        (inner.selection.anchor, inner.selection.focus)
     }
 
     fn set_selection(&self, anchor: DocumentPoint, focus: DocumentPoint, text: String) {
@@ -728,7 +723,7 @@ impl RichDocumentView {
             );
         }
         if order_changed {
-            self.state.set_order(self.order.clone());
+            self.state.set_order(&self.order);
         }
         self.synced_revision = Some(revision);
     }
@@ -1031,9 +1026,8 @@ impl Widget for RichDocumentView {
                         self.code_pan = self.code_pan_at(pointer);
                     }
                     if let Some(point) = self.point_at(pointer.position, true) {
-                        let selection = self.state.selection();
                         let anchor = if pointer.modifiers.shift {
-                            selection.anchor.unwrap_or(point)
+                            self.state.endpoints().0.unwrap_or(point)
                         } else {
                             point
                         };
@@ -1173,8 +1167,7 @@ impl Widget for RichDocumentView {
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         let size = self.measure_blocks(ctx, constraints, false);
-        let selection = self.state.selection();
-        if let (Some(anchor), Some(focus)) = (selection.anchor, selection.focus) {
+        if let (Some(anchor), Some(focus)) = self.state.endpoints() {
             self.update_selection(anchor, focus);
         }
         size
@@ -1210,7 +1203,7 @@ impl Widget for RichDocumentView {
         let mut document =
             SemanticsNode::new(ctx.widget_id(), SemanticsRole::Document, ctx.bounds());
         document.name = Some("Rich document".to_string());
-        if self.state.selected_text().is_some() {
+        if !self.state.inner.borrow().selection.selected_text.is_empty() {
             document.actions.push(SemanticsAction::Copy);
         }
         ctx.push(document);
@@ -1658,8 +1651,7 @@ impl DefaultBlockView {
     }
 
     fn selection_range(&self, block: RichBlockId, text_len: usize) -> Range<usize> {
-        let selection = self.state.selection();
-        selection_range_for(&selection, block, text_len)
+        selection_range_for(&self.state.inner.borrow().selection, block, text_len)
     }
 
     fn status_colors(&self, status: RichDocumentStatus) -> (sui_core::Color, sui_core::Color) {
@@ -1982,14 +1974,30 @@ impl Widget for DefaultBlockView {
     }
 
     fn arrange(&mut self, _ctx: &mut ArrangeCtx, bounds: Rect) {
-        let block = self.block.get();
-        let mut shared = self.text_handle.borrow_mut();
-        shared.bounds = self.text_bounds(bounds, &block.kind);
-        shared.origin = self.layout_origin(bounds, &block.kind);
+        self.block.with(|block| {
+            let mut shared = self.text_handle.borrow_mut();
+            shared.bounds = self.text_bounds(bounds, &block.kind);
+            shared.origin = self.layout_origin(bounds, &block.kind);
+        });
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        let block = self.block.get();
+        // Image resolution can run application code. Never hold the block's
+        // read lock while invoking it.
+        if self.image_resolver.is_some() {
+            self.paint_block(ctx, &self.block.get());
+        } else {
+            self.block.with(|block| self.paint_block(ctx, block));
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.block.with(|block| self.describe_block(ctx, block));
+    }
+}
+
+impl DefaultBlockView {
+    fn paint_block(&self, ctx: &mut PaintCtx, block: &RichDocumentBlock) {
         let _ = self.state.revision.get();
         let bounds = ctx.bounds();
         match &block.kind {
@@ -2100,20 +2108,28 @@ impl Widget for DefaultBlockView {
         let horizontal_offset = self.text_handle.borrow().horizontal_offset;
         let origin = self.layout_origin(bounds, &block.kind) + Vector::new(-horizontal_offset, 0.0);
         // The block's text is one layout, or a table's one for each cell.
-        let pieces: Vec<(Range<usize>, Point, &PersistentTextLayout)> =
+        let single;
+        let cells;
+        let pieces: &[(Range<usize>, Point, &PersistentTextLayout)] =
             match (&self.table, &self.layout) {
-                (Some(table), _) => table
-                    .cells
-                    .iter()
-                    .map(|cell| {
-                        (
-                            cell.piece.range.clone(),
-                            origin + cell.piece.origin.to_vector(),
-                            &cell.piece.layout,
-                        )
-                    })
-                    .collect(),
-                (None, Some(layout)) => vec![(0..layout.text().len(), origin, layout)],
+                (Some(table), _) => {
+                    cells = table
+                        .cells
+                        .iter()
+                        .map(|cell| {
+                            (
+                                cell.piece.range.clone(),
+                                origin + cell.piece.origin.to_vector(),
+                                &cell.piece.layout,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    &cells
+                }
+                (None, Some(layout)) => {
+                    single = [(0..layout.text().len(), origin, layout)];
+                    &single
+                }
                 (None, None) => return,
             };
         let text_len = pieces
@@ -2124,7 +2140,7 @@ impl Widget for DefaultBlockView {
         // Where a part of the block's text is drawn.
         let rects = |range: Range<usize>| {
             let mut rects = Vec::new();
-            for (piece, origin, layout) in &pieces {
+            for (piece, origin, layout) in pieces {
                 let start = range.start.max(piece.start);
                 let end = range.end.min(piece.end);
                 if start < end {
@@ -2179,7 +2195,7 @@ impl Widget for DefaultBlockView {
                 ctx.fill_rect(rect, self.theme.palette.selection);
             }
         }
-        for (_, origin, layout) in &pieces {
+        for (_, origin, layout) in pieces {
             ctx.draw_persistent_text_layout(*origin, layout);
         }
         for range in struck_ranges(&block.kind) {
@@ -2242,8 +2258,7 @@ impl Widget for DefaultBlockView {
         ctx.pop_clip();
     }
 
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        let block = self.block.get();
+    fn describe_block(&self, ctx: &mut SemanticsCtx, block: &RichDocumentBlock) {
         let _ = self.state.revision.get();
         let role = match block.kind {
             RichDocumentBlockKind::Paragraph { .. } => SemanticsRole::Paragraph,
@@ -2741,87 +2756,69 @@ fn syntax_color(theme: DefaultTheme, kind: RichSyntaxTokenKind) -> sui_core::Col
 
 /// The parts of a block's text that are struck through.
 fn struck_ranges(kind: &RichDocumentBlockKind) -> Vec<Range<usize>> {
-    span_ranges(kind)
-        .into_iter()
-        .filter(|(span, range)| span.style.strikethrough && !range.is_empty())
-        .map(|(_, range)| range)
-        .collect()
+    let mut ranges = Vec::new();
+    visit_spans(kind, |span, range| {
+        if span.style.strikethrough && !range.is_empty() {
+            ranges.push(range);
+        }
+    });
+    ranges
 }
 
 fn inline_targets(kind: &RichDocumentBlockKind) -> Vec<InlineTarget> {
     let mut targets = Vec::new();
-    for (span, range) in span_ranges(kind) {
-        match &span.kind {
-            RichInlineKind::Link(link) => targets.push(InlineTarget::Link {
-                range,
-                destination: link.destination.clone(),
-                label: span.text.clone(),
-            }),
-            RichInlineKind::Image(image) => targets.push(InlineTarget::Image {
-                range,
-                image: image.clone(),
-            }),
-            RichInlineKind::Text | RichInlineKind::Code => {}
-        }
-    }
+    visit_spans(kind, |span, range| match &span.kind {
+        RichInlineKind::Link(link) => targets.push(InlineTarget::Link {
+            range,
+            destination: link.destination.clone(),
+            label: span.text.clone(),
+        }),
+        RichInlineKind::Image(image) => targets.push(InlineTarget::Image {
+            range,
+            image: image.clone(),
+        }),
+        RichInlineKind::Text | RichInlineKind::Code => {}
+    });
     targets
 }
 
-/// Every inline span of a block with the part of the block's laid-out text
-/// that it is.
-fn span_ranges(kind: &RichDocumentBlockKind) -> Vec<(&RichDocumentSpan, Range<usize>)> {
-    let spans = match kind {
+/// Visit inline spans at their byte offsets in the laid-out text. Produce
+/// ranges on demand, even for fresh blocks with no links or decoration.
+fn visit_spans(
+    kind: &RichDocumentBlockKind,
+    mut visit: impl FnMut(&RichDocumentSpan, Range<usize>),
+) {
+    let mut offset = 0;
+    let mut group = |spans: &[RichDocumentSpan], separator: bool| {
+        offset += usize::from(separator);
+        for span in spans {
+            let start = offset;
+            offset += span.text.len();
+            visit(span, start..offset);
+        }
+    };
+    match kind {
         RichDocumentBlockKind::Paragraph { spans }
         | RichDocumentBlockKind::Heading { spans, .. }
-        | RichDocumentBlockKind::BlockQuote { spans, .. } => {
-            spans.iter().map(|span| (span, 0_usize)).collect::<Vec<_>>()
-        }
+        | RichDocumentBlockKind::BlockQuote { spans, .. } => group(spans, false),
         RichDocumentBlockKind::List { items, .. } => {
-            let mut offset = 0;
-            let mut flattened = Vec::new();
-            for (item_index, item) in items.iter().enumerate() {
-                if item_index > 0 {
-                    offset += 1;
-                }
-                for span in &item.spans {
-                    flattened.push((span, offset));
-                    offset += span.text.len();
-                }
+            for (index, item) in items.iter().enumerate() {
+                group(&item.spans, index > 0);
             }
-            flattened
         }
         RichDocumentBlockKind::Table(table) => {
-            // Cells are a tab apart and rows a line apart, as in `table_text`.
-            let mut offset = 0;
-            let mut flattened = Vec::new();
+            // Match table_text, including empty rows and cells.
             for (row, cells) in table.all_rows().enumerate() {
                 if row > 0 {
-                    offset += 1;
+                    group(&[], true);
                 }
                 for (column, cell) in cells.iter().enumerate() {
-                    if column > 0 {
-                        offset += 1;
-                    }
-                    for span in &cell.spans {
-                        flattened.push((span, offset));
-                        offset += span.text.len();
-                    }
+                    group(&cell.spans, column > 0);
                 }
             }
-            flattened
         }
-        _ => Vec::new(),
-    };
-    let mut offset = 0;
-    let mut ranges = Vec::with_capacity(spans.len());
-    for (span, explicit_offset) in spans {
-        if explicit_offset > 0 {
-            offset = explicit_offset;
-        }
-        ranges.push((span, offset..offset + span.text.len()));
-        offset += span.text.len();
+        _ => {}
     }
-    ranges
 }
 
 fn selection_range_for(
@@ -2832,13 +2829,13 @@ fn selection_range_for(
     let (Some(anchor), Some(focus)) = (selection.anchor, selection.focus) else {
         return 0..0;
     };
-    let Some(anchor_index) = selection.order.iter().position(|id| *id == anchor.block) else {
+    let Some(&anchor_index) = selection.positions.get(&anchor.block) else {
         return 0..0;
     };
-    let Some(focus_index) = selection.order.iter().position(|id| *id == focus.block) else {
+    let Some(&focus_index) = selection.positions.get(&focus.block) else {
         return 0..0;
     };
-    let Some(block_index) = selection.order.iter().position(|id| *id == block) else {
+    let Some(&block_index) = selection.positions.get(&block) else {
         return 0..0;
     };
     let ((start_index, start_offset), (end_index, end_offset)) =
