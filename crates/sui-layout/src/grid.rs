@@ -138,6 +138,21 @@ impl GridStyle {
         self.row_gap = finite_non_negative(gap);
         self
     }
+
+    /// The width available to an item that spans only fixed columns.
+    /// Implicit columns are auto-sized and require the ordinary track solver.
+    pub fn fixed_cell_width(&self, placement: GridPlacement) -> Option<f32> {
+        let p = within_track_limit(placement);
+        let tracks = self.columns.get(p.column..p.column + p.column_span)?;
+        let mut width = 0.0;
+        for column in tracks {
+            let GridTrack::Fixed(points) = column else {
+                return None;
+            };
+            width += finite_non_negative(*points);
+        }
+        Some(width + self.column_gap * (p.column_span - 1) as f32)
+    }
 }
 
 impl Default for GridStyle {
@@ -615,6 +630,33 @@ mod tests {
         assert!(layout.column_widths.len() <= MAX_GRID_TRACKS);
         assert!(layout.row_heights.len() <= MAX_GRID_TRACKS);
         assert_eq!(layout.items.len(), 2);
+    }
+
+    #[test]
+    fn fixed_spans_match_the_solver_and_reject_content_sized_columns() {
+        let style = GridStyle::new([
+            GridTrack::Fixed(12.25),
+            GridTrack::Fixed(f32::NAN),
+            GridTrack::Fixed(-3.0),
+            GridTrack::Auto,
+            GridTrack::Fraction(1.0),
+        ])
+        .column_gap(1.75);
+        let span = GridPlacement::new(0, 0).span(1, 3);
+        let width = style.fixed_cell_width(span).unwrap();
+        assert_eq!(width, 15.75);
+        for max_width in [0.0, 120.0, f32::INFINITY] {
+            let items = [GridItem::new(span, Size::new(87.0, 20.0))];
+            let limits = Constraints::new(Size::ZERO, Size::new(max_width, 120.0));
+            assert_eq!(
+                grid_layout(&style, &items, limits).items[0].cell.width(),
+                width
+            );
+        }
+        assert_eq!(style.fixed_cell_width(span.span(1, 4)), None);
+        for column in [3, 4, 5, usize::MAX] {
+            assert_eq!(style.fixed_cell_width(GridPlacement::new(0, column)), None);
+        }
     }
 
     #[test]

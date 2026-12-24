@@ -48,6 +48,7 @@ pub struct Grid {
     children: WidgetChildren,
     layout: GridLayout,
     name: Option<String>,
+    natural_cell_widths: bool,
 }
 
 impl Grid {
@@ -58,7 +59,18 @@ impl Grid {
             children: WidgetChildren::new(),
             layout: grid_layout(&GridStyle::default(), &[], Constraints::default()),
             name: None,
+            natural_cell_widths: false,
         }
+    }
+
+    /// Measure each cell once at its natural width, without reflowing
+    /// children to the resolved columns. Useful for unbreakable content
+    /// such as horizontal groups of controls. A fixed or capped column
+    /// narrower than its content may overflow. Leave this off for text
+    /// that should wrap to the available width.
+    pub fn natural_cell_widths(mut self, enabled: bool) -> Self {
+        self.natural_cell_widths = enabled;
+        self
     }
 
     pub fn name(mut self, name: impl Into<String>) -> Self {
@@ -138,7 +150,27 @@ impl Grid {
     ) -> GridLayout {
         let children = self.children.as_mut_slice();
         let mut items = Vec::with_capacity(children.len());
+        let mut resolve_widths = false;
         for (cell, child) in self.cells.iter().zip(children.iter_mut()) {
+            let known_width = if self.natural_cell_widths {
+                Some(f32::INFINITY)
+            } else {
+                self.style.fixed_cell_width(cell.placement)
+            };
+            if let Some(width) = known_width {
+                let available = Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY));
+                let size = if size_only {
+                    child.probe_measure(ctx, available)
+                } else {
+                    child.measure(ctx, available)
+                };
+                items.push(
+                    GridItem::new(cell.placement, size)
+                        .align(cell.horizontal_alignment, cell.vertical_alignment),
+                );
+                continue;
+            }
+            resolve_widths = true;
             let natural = child.probe_measure(ctx, Constraints::UNBOUNDED);
             let intrinsic = child.intrinsic_size(ctx, Axis::Horizontal, natural.height);
             items.push(
@@ -148,8 +180,14 @@ impl Grid {
             );
         }
 
+        if !resolve_widths {
+            return grid_layout(&self.style, &items, constraints);
+        }
         let widths = grid_cell_widths(&self.style, &items, constraints);
         for ((child, item), width) in children.iter_mut().zip(&mut items).zip(widths) {
+            if self.style.fixed_cell_width(item.placement).is_some() {
+                continue;
+            }
             let resolved = Constraints::new(Size::ZERO, Size::new(width, f32::INFINITY));
             let size = if size_only {
                 child.probe_measure(ctx, resolved)
@@ -595,6 +633,59 @@ mod tests {
                 Axis::Vertical => self.0.height,
             };
             sui_layout::IntrinsicSize::new(0.0, natural)
+        }
+    }
+
+    #[test]
+    fn grid_known_widths_do_not_probe_or_skip_the_committed_measure() {
+        use std::{cell::RefCell, rc::Rc};
+        struct Record(Rc<RefCell<Vec<(bool, f32)>>>);
+        impl Widget for Record {
+            fn measure_size(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.0.borrow_mut().push((false, c.max.width));
+                c.clamp(Size::new(80.0, 12.0))
+            }
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.0.borrow_mut().push((true, c.max.width));
+                c.clamp(Size::new(80.0, 12.0))
+            }
+            fn intrinsic_size(
+                &mut self,
+                _: &mut MeasureCtx,
+                _: Axis,
+                _: f32,
+            ) -> sui_layout::IntrinsicSize {
+                panic!("a known-width cell has no intrinsic width query")
+            }
+        }
+        for natural in [false, true] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let mut grid = Grid::new([
+                GridTrack::Fixed(32.0),
+                GridTrack::Fixed(40.0),
+                GridTrack::Fraction(1.0),
+            ])
+            .natural_cell_widths(natural)
+            .column_gap(2.0)
+            .with_cell(GridCell::new(0, 0).span(1, 2), Record(calls.clone()))
+            .with_cell(GridCell::new(0, 2), Fixed(Size::new(20.0, 10.0)));
+            let mut ctx = MeasureCtx::with_layout(
+                WindowId::new(12),
+                sui_core::WidgetId::new(1),
+                Rect::ZERO,
+                sui_layout::LayoutContext::new(
+                    DpiInfo::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                ),
+            );
+            let bounds = Constraints::tight(Size::new(120.0, 20.0));
+            let probe = grid.measure_size(&mut ctx, bounds);
+            assert_eq!(probe, grid.measure(&mut ctx, bounds));
+            let width = if natural { f32::INFINITY } else { 74.0 };
+            assert_eq!(*calls.borrow(), [(false, width), (true, width)]);
+            assert_eq!(grid.layout().items[0].cell.width(), 74.0);
         }
     }
 
