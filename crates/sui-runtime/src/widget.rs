@@ -1754,24 +1754,18 @@ impl WidgetPod {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
             relative_transform(presentation_transform, parent_ctx.presentation_transform());
-        let reusable = self.widget.supports_output_reuse();
-        parent_ctx.output_reusable &= reusable;
-        let output_cache = parent_ctx
-            .output_cache
-            .as_ref()
-            .filter(|_| reusable)
-            .cloned();
+        let output_cache = parent_ctx.output_cache.as_ref().and_then(|cache| {
+            let reusable = self.widget.supports_output_reuse();
+            parent_ctx.output_reusable &= reusable;
+            reusable.then(|| cache.clone())
+        });
         let key = crate::output_cache::GeometryKey {
             bounds: self.bounds(),
             transform: presentation_transform,
         };
-        let cached = output_cache.as_ref().and_then(|cache| {
-            cache.paint(
-                self.id,
-                key,
-                &parent_ctx.resources.text_system.text_layout_registry(),
-            )
-        });
+        let cached = output_cache
+            .as_ref()
+            .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system));
         if let Some((fragment, delta)) = &cached
             && relative_transform.is_identity()
             && !(emit_layer

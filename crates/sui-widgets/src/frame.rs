@@ -50,27 +50,44 @@ pub(crate) fn snap_width_to_pixels(ctx: &PaintCtx, width: f32) -> f32 {
     (width * scale).round().max(1.0) / scale
 }
 
-// Rebuilding a control does not change its snapped outline. Share the
-// immutable path across frames, keyed on exact coordinates. Only the fixed
-// ten-element control shape goes into this bounded UI-thread cache.
-fn rounded_path(rect: Rect, radius: f32) -> Path {
+// Rebuilding controls with fresh IDs still produces the same snapped
+// geometry. Look up both immutable outlines together. Only fixed-size
+// rounded rectangles enter this UI-thread cache (at most 4096 paths).
+fn rounded_paths(rect: Rect, radius: f32, width: f32) -> (Path, Option<Path>) {
+    type Outlines = lru::LruCache<[u32; 6], (Path, Option<Path>)>;
     thread_local! {
-        static OUTLINES: std::cell::RefCell<lru::LruCache<[u32; 5], Path>> =
+        static OUTLINES: std::cell::RefCell<Outlines> =
             std::cell::RefCell::new(lru::LruCache::unbounded());
     }
-    let key = [rect.x(), rect.y(), rect.width(), rect.height(), radius].map(f32::to_bits);
+    let key = [
+        rect.x(),
+        rect.y(),
+        rect.width(),
+        rect.height(),
+        radius,
+        width,
+    ]
+    .map(f32::to_bits);
     OUTLINES.with(|outlines| {
         let mut outlines = outlines.borrow_mut();
-        if let Some(path) = outlines.get(&key) {
-            return path.clone();
+        if let Some(paths) = outlines.get(&key) {
+            return paths.clone();
         }
-        if outlines.len() >= 4096 {
+        if outlines.len() >= 2048 {
             outlines.pop_lru();
         }
-        let path = Path::rounded_rect(rect, radius);
-        outlines.put(key, path.clone());
-        path
+        let stroke = (radius > 0.0 && width > 0.0).then(|| {
+            let half = width * 0.5;
+            Path::rounded_rect(rect.inflate(-half, -half), radius - half)
+        });
+        let paths = (Path::rounded_rect(rect, radius), stroke);
+        outlines.put(key, paths.clone());
+        paths
     })
+}
+
+fn rounded_path(rect: Rect, radius: f32) -> Path {
+    rounded_paths(rect, radius, 0.0).0
 }
 
 /// Draws a border along the inside of the rounded `rect`, both snapped to
@@ -107,8 +124,14 @@ pub(crate) fn draw_control_shape(
     border: Color,
 ) {
     let bounds = snap_to_pixels(ctx, bounds);
-    ctx.fill(rounded_path(bounds, radius), background);
-    stroke_border(ctx, bounds, radius, border_width, border);
+    let width = snap_width_to_pixels(ctx, border_width);
+    let (fill, stroke) = rounded_paths(bounds, radius, width);
+    ctx.fill(fill, background);
+    if let Some(path) = stroke {
+        ctx.stroke(path, border, StrokeStyle::new(width));
+    } else if width > 0.0 {
+        ctx.stroke_rect(bounds, border, StrokeStyle::new(width));
+    }
 }
 
 /// Draws the theme's focus ring around the rounded box `bounds`, outset and

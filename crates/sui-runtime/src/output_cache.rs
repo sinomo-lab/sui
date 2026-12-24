@@ -1,12 +1,13 @@
 //! Window-owned, byte-charged reuse of provisional paint and semantics output.
 //! Unaccounted scene payloads and callbacks with side effects use the full path.
 use lru::LruCache;
+use rustc_hash::FxBuildHasher;
 use std::{cell::RefCell, mem::size_of, rc::Rc, sync::Arc};
 use sui_core::{
     DpiInfo, Rect, SemanticsAction, SemanticsNode, SemanticsValue, Transform, Vector, WidgetId,
 };
 use sui_scene::{Brush, ImageRegistry, Scene, SceneCommand};
-use sui_text::{FontRegistry, TextLayoutRegistry};
+use sui_text::{FontRegistry, TextSystem};
 
 const MAX_FRAGMENT_BYTES: usize = 32 * 1024;
 
@@ -30,10 +31,9 @@ impl OutputScope {
         &self,
         id: WidgetId,
         key: GeometryKey,
-        registry: &TextLayoutRegistry,
+        text: &TextSystem,
     ) -> Option<(Rc<PaintFragment>, Vector)> {
-        self.current(|cache| cache.paint(id, key, registry))
-            .flatten()
+        self.current(|cache| cache.paint(id, key, text)).flatten()
     }
     pub fn put_paint(
         &self,
@@ -110,6 +110,9 @@ impl PaintFragment {
         let commands =
             (2 * std::mem::size_of_val(scene.commands())).max(scene.command_storage_bytes());
         let mut bytes = 512 + commands + bounds.len() * 64;
+        if bytes > MAX_FRAGMENT_BYTES {
+            return None;
+        }
         for command in scene.commands() {
             let brush = match command {
                 SceneCommand::FillRect { brush, .. }
@@ -145,10 +148,14 @@ impl PaintFragment {
         }
         Some(bytes)
     }
-    pub fn text_is_current(&self, registry: &TextLayoutRegistry) -> bool {
+    fn text_is_current(&self, text: &TextSystem) -> bool {
+        // Take a fresh snapshot only on a hit containing text. An earlier
+        // widget in this same paint may have updated a layout handle.
+        let registry = std::cell::OnceCell::new();
+        let layouts = || registry.get_or_init(|| text.text_layout_registry());
         self.scene.commands().iter().all(|c| match c {
-            SceneCommand::DrawShapedText(t) => t.resolve(registry).is_some(),
-            SceneCommand::DrawShapedTextWindow(t) => t.resolve(registry).is_some(),
+            SceneCommand::DrawShapedText(t) => t.resolve(layouts()).is_some(),
+            SceneCommand::DrawShapedTextWindow(t) => t.resolve(layouts()).is_some(),
             _ => true,
         })
     }
@@ -180,14 +187,14 @@ pub(crate) fn semantics_charge(nodes: &[SemanticsNode]) -> usize {
 
 #[derive(Debug)]
 struct Entries<T> {
-    lru: LruCache<WidgetId, (GeometryKey, T, usize)>,
+    lru: LruCache<WidgetId, (GeometryKey, T, usize), FxBuildHasher>,
     bytes: usize,
     budget: usize,
 }
 impl<T: Clone> Entries<T> {
     fn new(budget: usize) -> Self {
         Self {
-            lru: LruCache::unbounded(),
+            lru: LruCache::unbounded_with_hasher(FxBuildHasher),
             bytes: 0,
             budget,
         }
@@ -197,20 +204,16 @@ impl<T: Clone> Entries<T> {
             self.bytes -= bytes;
         }
     }
-    /// The entry and the geometry it was stored for, without counting as a
-    /// use of it.
-    fn peek(&self, id: WidgetId) -> Option<(GeometryKey, &T)> {
-        self.lru.peek(&id).map(|(key, value, _)| (*key, value))
-    }
-    /// The entry, whatever geometry it was stored for.
-    fn touch(&mut self, id: WidgetId) -> Option<T> {
-        self.lru.get(&id).map(|(_, value, _)| value.clone())
+    fn lookup(&mut self, id: WidgetId) -> Option<(GeometryKey, &T)> {
+        self.lru.get(&id).map(|(key, value, _)| (*key, value))
     }
     fn get(&mut self, id: WidgetId, key: GeometryKey) -> Option<T> {
-        if self.lru.peek(&id).is_some_and(|(old, _, _)| *old != key) {
+        let (stored, value) = self.lookup(id)?;
+        if stored != key {
             self.remove(id);
+            return None;
         }
-        self.lru.get(&id).map(|(_, value, _)| value.clone())
+        Some(value.clone())
     }
     fn put(&mut self, id: WidgetId, key: GeometryKey, value: T, bytes: usize) {
         self.remove(id);
@@ -348,12 +351,12 @@ impl OutputCache {
         &mut self,
         id: WidgetId,
         key: GeometryKey,
-        registry: &TextLayoutRegistry,
+        text: &TextSystem,
     ) -> Option<(Rc<PaintFragment>, Vector)> {
         if !self.paint_active {
             return None;
         }
-        let (stored, fragment) = self.paints.peek(id)?;
+        let (stored, fragment) = self.paints.lookup(id)?;
         // A widget that only moved, as when what holds it scrolls, would
         // paint what it painted before at its new place. The entry keeps the
         // output as painted, so moves never add up their rounding.
@@ -370,9 +373,8 @@ impl OutputCache {
             self.paints.remove(id);
             return None;
         };
-        let fragment = self.paints.touch(id)?;
-        if fragment.text_is_current(registry) {
-            Some((fragment, delta))
+        if fragment.text_is_current(text) {
+            Some((Rc::clone(fragment), delta))
         } else {
             self.paints.remove(id);
             None
@@ -862,11 +864,7 @@ mod tests {
             &layout,
         )));
         cache.put_paint(id, key, &scene, &[], None);
-        assert!(
-            cache
-                .paint(id, key, &TextLayoutRegistry::default())
-                .is_none()
-        );
+        assert!(cache.paint(id, key, &system).is_none());
         cache.put_semantics(
             id,
             key,
