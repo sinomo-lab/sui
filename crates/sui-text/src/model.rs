@@ -680,41 +680,68 @@ impl AsRef<TextLayout> for PersistentTextLayout {
     }
 }
 
+type LayoutMap = rustc_hash::FxHashMap<TextLayoutHandle, TextLayout>;
+
+// The previous frame and the renderer can both hold a registry snapshot.
+// Share small maps independently so one changed label only copies and later
+// drops a fraction of the layout and document references. Allocate on demand.
+const LAYOUT_SHARDS: usize = 32;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TextLayoutRegistry {
-    layouts: rustc_hash::FxHashMap<TextLayoutHandle, TextLayout>,
+    shards: [Option<Arc<LayoutMap>>; LAYOUT_SHARDS],
+    len: usize,
 }
 
 impl TextLayoutRegistry {
+    fn shard(handle: TextLayoutHandle) -> usize {
+        handle.get() as usize % LAYOUT_SHARDS
+    }
+
     pub fn get(&self, handle: TextLayoutHandle) -> Option<&TextLayout> {
-        self.layouts.get(&handle)
+        self.shards[Self::shard(handle)].as_ref()?.get(&handle)
     }
 
     pub fn contains(&self, handle: TextLayoutHandle) -> bool {
-        self.layouts.contains_key(&handle)
+        self.get(handle).is_some()
     }
 
     pub fn len(&self) -> usize {
-        self.layouts.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layouts.is_empty()
+        self.len == 0
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (TextLayoutHandle, &TextLayout)> {
-        self.layouts
+        self.shards
             .iter()
+            .flatten()
+            .flat_map(|map| map.iter())
             .map(|(handle, layout)| (*handle, layout))
     }
 
     pub(crate) fn insert(&mut self, handle: TextLayoutHandle, layout: TextLayout) {
-        self.layouts.insert(handle, layout);
+        let map = self.shards[Self::shard(handle)].get_or_insert_with(Arc::default);
+        if Arc::make_mut(map).insert(handle, layout).is_none() {
+            self.len += 1;
+        }
     }
 
     pub(crate) fn retain_handles(&mut self, handles: &HashSet<TextLayoutHandle>) {
-        self.layouts
-            .retain(|handle, _layout| handles.contains(handle));
+        for shard in &mut self.shards {
+            let Some(map) = shard else { continue };
+            if Arc::strong_count(map) > 1 && map.keys().all(|key| handles.contains(key)) {
+                continue;
+            }
+            let before = map.len();
+            Arc::make_mut(map).retain(|key, _| handles.contains(key));
+            self.len -= before - map.len();
+            if map.is_empty() {
+                *shard = None;
+            }
+        }
     }
 }
 

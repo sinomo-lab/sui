@@ -249,8 +249,9 @@ pub(crate) struct CachedGlyphAtlas {
     pub(crate) scale: f32,
     pub(crate) offset: Vector,
     pub(crate) size: Size,
-    pub(crate) uv_min: [f32; 2],
-    pub(crate) uv_max: [f32; 2],
+    // Quantized once at insertion, in the GPU instance format.
+    pub(crate) uv_min: [u16; 2],
+    pub(crate) uv_max: [u16; 2],
     pub(crate) color_mode: TextAtlasColorMode,
     pub(crate) is_color: bool,
     /// Which atlas page (texture-array layer) this glyph was rasterized into, or `None` for a

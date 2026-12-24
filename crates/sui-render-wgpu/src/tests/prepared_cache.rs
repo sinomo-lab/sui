@@ -334,3 +334,95 @@ fn snapshot_spans_resume_reuse_after_geometry_stops_changing() {
     assert!(stats.snapshot_commands_reused >= 80);
     assert_eq!(stats.prepared_fragment_build_count, 0);
 }
+
+#[test]
+fn grouped_layer_reuses_buffers_across_zero_translation_and_scissor_changes() {
+    let window = WindowId::new(9220);
+    let mut renderer = WgpuRenderer::new();
+    renderer.render(&layered_frame(window, 0)).unwrap();
+    let initial = renderer.last_frame_stats(window).unwrap();
+    assert!(initial.direct_packet_count > initial.prepared_fragment_build_count);
+    let (&group, buffers) = renderer.frame_resources.fragments[&window]
+        .iter()
+        .find(|(id, _)| {
+            matches!(
+                id.container,
+                crate::retained::CompositionContainerId::Layer(_)
+            )
+        })
+        .unwrap();
+    let source = buffers.prepared.as_ref().unwrap().source.clone();
+    let buffer = buffers.extended.buffer.clone().unwrap();
+    let mut reference = WgpuRenderer::new();
+    let mut previous = 0;
+    for revision in [2, 0, 4, 2, 0] {
+        let frame = layered_frame(window, revision);
+        renderer.render(&frame).unwrap();
+        let stats = renderer.last_frame_stats(window).unwrap();
+        assert_eq!(stats.uploaded_vertex_bytes, 0, "revision {revision}");
+        // The root packet includes the PushClip command and changes on
+        // entering and leaving revision 4. The layer itself stays prepared.
+        let clip_changed = (revision == 4) != (previous == 4);
+        assert_eq!(
+            stats.prepared_fragment_build_count,
+            usize::from(clip_changed),
+            "revision {revision}"
+        );
+        previous = revision;
+        let current = &renderer.frame_resources.fragments[&window][&group];
+        assert!(std::sync::Arc::ptr_eq(
+            &current.prepared.as_ref().unwrap().source,
+            &source
+        ));
+        assert_eq!(current.extended.buffer.as_ref(), Some(&buffer));
+        reference.compositors.remove(&window);
+        reference.render(&frame).unwrap();
+        assert_rgba_images_match(
+            &reference.capture_rgba(window).unwrap(),
+            &renderer.capture_rgba(window).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn offscreen_packets_skip_uploads_and_reenter_with_current_content() {
+    let window = WindowId::new(9221);
+    let owner = WidgetId::new(9222);
+    let mut frame = SceneFrame::new(window, Size::new(100.0, 100.0));
+    let mut renderer = WgpuRenderer::new();
+    for (offset, color, pixel) in [
+        (0.0, Color::WHITE, [255; 4]),
+        (200.0, Color::WHITE, [0, 0, 0, 255]),
+        (200.0, Color::BLACK, [0, 0, 0, 255]),
+        (0.0, Color::srgba(1.0, 0.0, 0.0, 1.0), [255, 0, 0, 255]),
+    ] {
+        let bounds = Rect::new(0.0, 0.0, 24.0, 24.0);
+        let mut content = Scene::new();
+        content.push(SceneCommand::FillRect {
+            rect: bounds,
+            brush: color.into(),
+        });
+        let descriptor = SceneLayerDescriptor::new(SceneLayerId::from_widget(owner), owner, bounds)
+            .with_translation(Vector::new(0.0, offset));
+        frame.scene.clear();
+        frame.scene.push(SceneCommand::Clear(Color::BLACK));
+        frame
+            .scene
+            .push(SceneCommand::Layer(SceneLayer::from_descriptor(
+                descriptor, content,
+            )));
+        renderer.render(&frame).unwrap();
+        if offset != 0.0 {
+            let stats = renderer.last_frame_stats(window).unwrap();
+            assert_eq!(stats.uploaded_vertex_bytes, 0);
+            assert_eq!(stats.draw_count, 1);
+        }
+        crate::tests::support::assert_rgba_pixel_near(
+            &renderer.capture_rgba(window).unwrap(),
+            10,
+            10,
+            pixel,
+            1,
+        );
+    }
+}

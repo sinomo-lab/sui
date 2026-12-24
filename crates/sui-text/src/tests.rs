@@ -1171,6 +1171,54 @@ fn a_layout_shaped_again_in_another_color_has_another_version() {
 }
 
 #[test]
+fn registry_snapshots_isolate_replacements_and_pruning_across_many_handles() {
+    use crate::{TextLayoutHandle, TextLayoutRegistry};
+    use std::collections::HashSet;
+
+    let system = TextSystem::new();
+    let layout = |text| {
+        system
+            .shape_text(
+                text,
+                Size::new(120.0, 24.0),
+                TextStyle::new(Color::WHITE),
+                &FontRegistry::new(),
+            )
+            .unwrap()
+    };
+    let first = layout("first");
+    let second = layout("second");
+    let mut registry = TextLayoutRegistry::default();
+    let handles = (1..=128).map(TextLayoutHandle::new).collect::<Vec<_>>();
+    for &handle in &handles {
+        registry.insert(handle, first.clone());
+    }
+    let original = registry.clone();
+    registry.insert(handles[32], second.clone());
+    assert_eq!(registry.len(), handles.len());
+    let keep = HashSet::from([handles[0], handles[1], handles[32]]);
+    registry.retain_handles(&keep);
+    assert_eq!(registry.len(), keep.len());
+    assert_eq!(
+        registry
+            .iter()
+            .map(|(handle, _)| handle)
+            .collect::<HashSet<_>>(),
+        keep
+    );
+    assert_eq!(registry.get(handles[0]), Some(&first));
+    assert_eq!(registry.get(handles[32]), Some(&second));
+    registry.retain_handles(&HashSet::new());
+    assert_eq!(registry, TextLayoutRegistry::default());
+    assert_eq!(original.len(), handles.len());
+    assert!(
+        handles
+            .iter()
+            .all(|&handle| original.get(handle) == Some(&first))
+    );
+}
+
+#[test]
 fn persistent_layout_registry_retains_only_active_handles() {
     let system = TextSystem::new();
     let first = system

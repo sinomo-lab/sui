@@ -906,6 +906,16 @@ impl PartialEq for Scene {
     }
 }
 
+impl FromIterator<SceneCommand> for Scene {
+    fn from_iter<I: IntoIterator<Item = SceneCommand>>(iter: I) -> Self {
+        let commands = Vec::from_iter(iter);
+        Self {
+            bounds: SceneBoundsSummary::from_commands(&commands),
+            commands: Arc::new(commands),
+        }
+    }
+}
+
 impl Scene {
     pub fn new() -> Self {
         Self::default()

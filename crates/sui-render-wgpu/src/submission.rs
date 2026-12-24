@@ -99,7 +99,7 @@ impl WgpuRenderer {
         // The multi-page atlas grows and evicts on demand, so a glyph that cannot be placed is
         // simply dropped for the frame -- there is no longer an "atlas full" error to recover
         // from, hence no retry loop.
-        let (submission, compositor_stats, text_frame_stats) = {
+        let (mut submission, compositor_stats, text_frame_stats) = {
             let text_engine = self
                 .text_engine
                 .as_mut()
@@ -216,33 +216,34 @@ impl WgpuRenderer {
             .map(|fragment| fragment.id)
             .collect();
         packet_bounds.retain(|id, _| live.contains(id));
-        let placements = submission
-            .fragments
-            .iter()
-            .map(|fragment| {
-                let ndc_bounds = match packet_bounds.get(&fragment.id) {
-                    Some((source, bounds)) if Arc::ptr_eq(source, &fragment.draw_ops) => *bounds,
-                    _ => {
-                        let bounds = draw_ops_ndc_bounds(&fragment.draw_ops);
-                        packet_bounds.insert(fragment.id, (Arc::clone(&fragment.draw_ops), bounds));
-                        bounds
-                    }
-                };
-                FragmentPlacement {
-                    id: fragment.id,
-                    source: Arc::clone(&fragment.draw_ops),
-                    translation: fragment.translation,
-                    clip: fragment.clip,
-                    bounds: fragment_pixel_bounds(
-                        ndc_bounds,
-                        fragment.translation,
-                        fragment.clip,
-                        frame.viewport,
-                        framebuffer_size,
-                    ),
+        // Keep the placement even when no pixels are visible. Damage tracking
+        // still needs the old footprint when a packet leaves the viewport.
+        let mut placements = Vec::with_capacity(submission.fragments.len());
+        submission.fragments.retain(|fragment| {
+            let ndc_bounds = match packet_bounds.get(&fragment.id) {
+                Some((source, bounds)) if Arc::ptr_eq(source, &fragment.draw_ops) => *bounds,
+                _ => {
+                    let bounds = draw_ops_ndc_bounds(&fragment.draw_ops);
+                    packet_bounds.insert(fragment.id, (Arc::clone(&fragment.draw_ops), bounds));
+                    bounds
                 }
-            })
-            .collect::<Vec<_>>();
+            };
+            let bounds = fragment_pixel_bounds(
+                ndc_bounds,
+                fragment.translation,
+                fragment.clip,
+                frame.viewport,
+                framebuffer_size,
+            );
+            placements.push(FragmentPlacement {
+                id: fragment.id,
+                source: Arc::clone(&fragment.draw_ops),
+                translation: fragment.translation,
+                clip: fragment.clip,
+                bounds,
+            });
+            bounds.is_some()
+        });
         let fragments = group_fragments(
             submission.fragments,
             self.frame_resources
@@ -433,7 +434,7 @@ impl WgpuRenderer {
             framebuffer_size,
         );
         let batch_prepare_started = diagnostics_enabled.then(Instant::now);
-        let encodable_passes = flatten_fragment_passes(&prepared_fragments, &fragment_translations);
+        let encodable_passes = flatten_fragment_passes(prepared_fragments, &fragment_translations);
         if let Some(started) = batch_prepare_started {
             batch_prepare_time_us += started.elapsed().as_micros() as u64;
         }
@@ -900,7 +901,14 @@ pub(crate) fn reorder_draw_ops_for_batching(
     if BATCH_REORDER_DISABLED.with(std::cell::Cell::get) {
         return;
     }
-    if draw_ops.draw_ops.len() < 3 {
+    // A homogeneous text run is already in batch order. Computing bounds
+    // here would scan all four corners of every glyph a second time.
+    if draw_ops.draw_ops.len() < 3
+        || draw_ops
+            .draw_ops
+            .iter()
+            .all(|op| op.kind == DrawOpKind::TextAtlas)
+    {
         return;
     }
     let op_bounds = draw_ops
@@ -1266,15 +1274,13 @@ const FRAGMENT_GROUP_SIZE: u32 = 16;
 /// Consecutive fragments merged into one GPU fragment, and the members it
 /// was built from.
 pub(crate) struct FragmentGroup {
-    members: Vec<(RetainedPacketId, Arc<DrawOpArena>, Option<Rect>)>,
+    members: Vec<(RetainedPacketId, Arc<DrawOpArena>)>,
     merged: Arc<DrawOpArena>,
 }
 
-/// Merge runs of consecutive fragments that are not being translated into
-/// cached groups, so each group draws from one set of buffers and its draws
-/// can batch. Packets stay small for cheap rebuilds; a group is rebuilt from
-/// its members' existing geometry only when one of them changes, and keeps
-/// its identity (and GPU buffers) otherwise.
+/// Groups share a placement. The translation and window scissor are applied
+/// after batching, so a whole group can move through the origin without
+/// changing its identity, geometry or GPU buffers.
 pub(crate) fn group_fragments(
     fragments: Vec<RetainedFrameFragment>,
     groups: &mut HashMap<RetainedPacketId, FragmentGroup>,
@@ -1303,45 +1309,20 @@ pub(crate) fn group_fragments(
                     .iter()
                     .zip(run.iter())
                     .all(|(member, fragment)| {
-                        member.0 == fragment.id
-                            && Arc::ptr_eq(&member.1, &fragment.draw_ops)
-                            && member.2 == fragment.clip
+                        member.0 == fragment.id && Arc::ptr_eq(&member.1, &fragment.draw_ops)
                     })
         });
         if !current {
             let mut merged = DrawOpArena::default();
             for fragment in run.iter() {
-                let first_op = merged.draw_ops.len();
                 merged.append_fragment(&fragment.draw_ops);
-                if let Some(clip) = fragment.clip {
-                    // The fragment's window clip becomes part of each draw's
-                    // own clip; a draw outside it draws nothing.
-                    let mut index = first_op;
-                    while index < merged.draw_ops.len() {
-                        let op = &mut merged.draw_ops[index];
-                        match op
-                            .clip_rect
-                            .map_or(Some(clip), |rect| rect.intersection(clip))
-                        {
-                            Some(rect) => {
-                                op.clip_rect = Some(rect);
-                                index += 1;
-                            }
-                            None => {
-                                merged.draw_ops.remove(index);
-                            }
-                        }
-                    }
-                }
             }
             groups.insert(
                 id,
                 FragmentGroup {
                     members: run
                         .iter()
-                        .map(|fragment| {
-                            (fragment.id, Arc::clone(&fragment.draw_ops), fragment.clip)
-                        })
+                        .map(|fragment| (fragment.id, Arc::clone(&fragment.draw_ops)))
                         .collect(),
                     merged: Arc::new(merged),
                 },
@@ -1350,8 +1331,8 @@ pub(crate) fn group_fragments(
         grouped.push(RetainedFrameFragment {
             id,
             draw_ops: Arc::clone(&groups[&id].merged),
-            translation: Vector::ZERO,
-            clip: None,
+            translation: run[0].translation,
+            clip: run[0].clip,
         });
         run.clear();
     };
@@ -1361,15 +1342,11 @@ pub(crate) fn group_fragments(
         return fragments;
     }
     for fragment in fragments {
-        if fragment.translation != Vector::ZERO {
-            flush(&mut run, &mut grouped, &mut live, groups);
-            grouped.push(fragment);
-            continue;
-        }
-        if run
-            .last()
-            .is_some_and(|last| last.id.container != fragment.id.container)
-        {
+        if run.last().is_some_and(|last| {
+            last.id.container != fragment.id.container
+                || last.translation != fragment.translation
+                || last.clip != fragment.clip
+        }) {
             flush(&mut run, &mut grouped, &mut live, groups);
         }
         let ends_group = fragment.id.segment_index % FRAGMENT_GROUP_SIZE == FRAGMENT_GROUP_SIZE - 1;
@@ -1431,15 +1408,15 @@ pub(crate) fn place_fragment_submission(
 }
 
 pub(crate) fn flatten_fragment_passes(
-    fragments: &[PreparedFragmentSubmission],
+    fragments: Vec<PreparedFragmentSubmission>,
     translations: &PreparedFragmentTranslations,
 ) -> Vec<EncodablePassBatch> {
-    let mut flattened = Vec::new();
+    let mut flattened = Vec::with_capacity(fragments.len());
     for fragment in fragments {
         let translation_offset = translations.offset(fragment.translation);
-        for pass in &fragment.passes {
+        for pass in fragment.passes {
             flattened.push(EncodablePassBatch {
-                pass: pass.clone(),
+                pass,
                 solid_buffer: fragment.solid_buffer.clone(),
                 scene_buffer: fragment.scene_buffer.clone(),
                 analytic_buffer: fragment.analytic_buffer.clone(),
@@ -1746,6 +1723,7 @@ pub(crate) struct RenderPassState {
     translation_offset: Option<u32>,
     scissor: Option<Option<ScissorRect>>,
     shared_quad_bound: bool,
+    image: Option<ImageBindGroupKey>,
 }
 
 pub(crate) fn encode_draws_for_pass(
@@ -1842,40 +1820,44 @@ pub(crate) fn encode_draws_for_pass(
                 }
             };
             render_pass.set_pipeline(pipeline);
-            if pipeline_kind == PreparedDrawPipelineKind::AnalyticPath {
-                let bind_group = &analytic_path_resources
-                    .expect("analytic path resources prepared before retained render pass")
-                    .bind_group;
-                render_pass.set_bind_group(1, bind_group, &[]);
+            // A pipeline switch can change the layout of group 1. Within
+            // one pipeline the atlas and analytic bindings are constant.
+            state.image = None;
+            match pipeline_kind {
+                PreparedDrawPipelineKind::AnalyticPath => {
+                    let bind_group = &analytic_path_resources
+                        .expect("analytic path resources prepared before retained render pass")
+                        .bind_group;
+                    render_pass.set_bind_group(1, bind_group, &[]);
+                }
+                PreparedDrawPipelineKind::TextAtlas => {
+                    let bind_group = text_atlas_bind_group
+                        .expect("text atlas bind group prepared before retained render pass");
+                    render_pass.set_bind_group(1, bind_group, &[]);
+                }
+                _ => {}
             }
             state.kind = Some(pipeline_kind);
         }
 
-        match draw.kind {
-            PreparedDrawKind::Solid => {}
-            PreparedDrawKind::Image {
+        if let PreparedDrawKind::Image {
+            handle,
+            sampling,
+            raster_size,
+        } = draw.kind
+        {
+            let key = ImageBindGroupKey {
                 handle,
                 sampling,
                 raster_size,
-            } => {
+            };
+            if state.image != Some(key) {
                 let bind_group = image_bind_groups
-                    .get(&ImageBindGroupKey {
-                        handle,
-                        sampling,
-                        raster_size,
-                    })
+                    .get(&key)
                     .expect("image bind group prepared before retained render pass");
                 render_pass.set_bind_group(1, bind_group, &[]);
+                state.image = Some(key);
             }
-            PreparedDrawKind::TextAtlas => {
-                let bind_group = text_atlas_bind_group
-                    .expect("text atlas bind group prepared before retained render pass");
-                render_pass.set_bind_group(1, bind_group, &[]);
-            }
-            PreparedDrawKind::AnalyticPath { .. } => {}
-            PreparedDrawKind::WidgetShader => {}
-            PreparedDrawKind::RoundedRect => {}
-            PreparedDrawKind::GradientRect => {}
         }
 
         let uses_shared_quad = matches!(

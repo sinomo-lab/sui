@@ -45,6 +45,7 @@ use sui_scene::TextRenderStemDarkening;
 pub use sui_scene::TextSubpixelOrder;
 use sui_text::FontRegistry;
 use sui_text::ResolvedTextFace;
+#[cfg(test)]
 use sui_text::ShapedGlyph as SceneShapedGlyph;
 use sui_text::ShapedText;
 use sui_text::TextLayout;
@@ -426,7 +427,7 @@ impl TextEngine {
     where
         I: IntoIterator<Item = sui_text::TextGlyphInstance<'a>>,
     {
-        let mut active_face_index = None;
+        let mut active_face = None;
         let mut swash_face = None;
         let mut colors = GlyphColorMemo::default();
         let mut active_hint_target = None;
@@ -461,14 +462,17 @@ impl TextEngine {
             }
 
             let face_index = glyph.glyph.face_index;
-            if active_face_index != Some(face_index) {
-                active_face_index = Some(face_index);
-                swash_face = None;
-                active_hint_target = None;
-            }
-
             let glyph_face = glyph.face;
-            let face_key = GlyphFaceCacheKey::new(glyph_face);
+            let face_key = match active_face {
+                Some((index, key)) if index == face_index => key,
+                _ => {
+                    let key = GlyphFaceCacheKey::new(glyph_face);
+                    active_face = Some((face_index, key));
+                    swash_face = None;
+                    active_hint_target = None;
+                    key
+                }
+            };
             let glyph_style = glyph.style;
             let glyph_color = color_override.unwrap_or(glyph_style.color);
             // Bound raster allocation during extreme canvas zoom. Larger text
@@ -535,16 +539,20 @@ impl TextEngine {
                 TextRenderMode::Grayscale => TextSubpixelOrder::None,
                 TextRenderMode::LcdSubpixel => text_policy.subpixel_order,
             };
-            let mut translated_glyph = glyph.glyph.clone();
-            translated_glyph.origin_x += origin.x;
-            translated_glyph.origin_y += origin.y;
-            if let Some(bounds) = translated_glyph.bounds {
-                translated_glyph.bounds = Some(bounds.translate(origin.to_vector()));
-            }
+            let placement = GlyphPlacement::new(
+                Point::new(
+                    glyph.glyph.origin_x + origin.x,
+                    glyph.glyph.origin_y + origin.y,
+                ),
+                raster_transform,
+                state.pixel_snap_offset,
+                raster_scale_factor,
+            );
             let background = if render_mode == TextRenderMode::LcdSubpixel {
                 lcd_background
             } else {
-                translated_glyph.bounds.and_then(|bounds| {
+                glyph.glyph.bounds.and_then(|bounds| {
+                    let bounds = bounds.translate(origin.to_vector());
                     state
                         .text_background
                         .color_under(state.current_transform.transform_rect_bbox(bounds))
@@ -561,12 +569,7 @@ impl TextEngine {
                 if resolution_limited {
                     GlyphSubpixelOffsetKey::default()
                 } else {
-                    glyph_subpixel_offset(
-                        raster_transform,
-                        state.pixel_snap_offset,
-                        &translated_glyph,
-                        raster_scale_factor,
-                    )
+                    placement.subpixel
                 },
                 render_mode,
                 subpixel_order,
@@ -576,17 +579,15 @@ impl TextEngine {
                 glyph_style.weight.value(),
             )? && let Some(instance) = build_text_atlas_instance(
                 &atlas,
-                &translated_glyph,
+                placement,
+                glyph.glyph.scale,
                 glyph_color,
                 text_policy.coverage_policy,
                 background,
                 &mut colors,
-                state.current_transform,
-                state.text_raster_transform,
+                raster_transform,
                 inherited_inverse,
-                state.pixel_snap_offset,
                 viewport,
-                raster_scale_factor,
             ) {
                 atlas_instances.push(instance);
                 if self.diagnostics_enabled {
@@ -893,8 +894,8 @@ pub(crate) fn build_cached_glyph_atlas(
         scale: glyph_scale_logical,
         offset: logical_offset,
         size: Size::ZERO,
-        uv_min: [0.0, 0.0],
-        uv_max: [0.0, 0.0],
+        uv_min: [0, 0],
+        uv_max: [0, 0],
         color_mode: TextAtlasColorMode::from(text_render_mode),
         is_color: rasterized.is_color,
         page_index: None,
@@ -936,8 +937,8 @@ pub(crate) fn build_cached_glyph_atlas(
         image.placement.width as f32 / raster_scale_factor,
         image.placement.height as f32 / raster_scale_factor,
     );
-    glyph.uv_min = [logical_uv_min_x * inv_width, logical_uv_min_y * inv_height];
-    glyph.uv_max = [logical_uv_max_x * inv_width, logical_uv_max_y * inv_height];
+    glyph.uv_min = [logical_uv_min_x * inv_width, logical_uv_min_y * inv_height].map(pack_unorm16);
+    glyph.uv_max = [logical_uv_max_x * inv_width, logical_uv_max_y * inv_height].map(pack_unorm16);
     glyph.page_index = Some(page_index);
     Ok(Some((glyph, insertion.evicted_page)))
 }
@@ -1347,17 +1348,20 @@ pub(crate) fn append_cached_glyph_atlas(
 ) {
     if let Some(instance) = build_text_atlas_instance(
         atlas,
-        glyph,
+        GlyphPlacement::new(
+            Point::new(glyph.origin_x, glyph.origin_y),
+            transform,
+            Vector::ZERO,
+            raster_scale_factor,
+        ),
+        glyph.scale,
         color,
         TextCoveragePolicy::Linear,
         None,
         &mut GlyphColorMemo::default(),
         transform,
         Transform::IDENTITY,
-        Transform::IDENTITY,
-        Vector::ZERO,
         viewport,
-        raster_scale_factor,
     ) {
         append_text_instance_vertices(vertices, std::slice::from_ref(&instance));
     }
@@ -1437,19 +1441,17 @@ impl GlyphColorMemo {
     }
 }
 
-pub(crate) fn build_text_atlas_instance(
+fn build_text_atlas_instance(
     atlas: &CachedGlyphAtlas,
-    glyph: &SceneShapedGlyph,
+    placement: GlyphPlacement,
+    glyph_scale: f32,
     color: Color,
     coverage_policy: TextCoveragePolicy,
     background: Option<Color>,
     colors: &mut GlyphColorMemo,
-    transform: Transform,
-    inherited_transform: Transform,
+    raster_transform: Transform,
     inherited_inverse: Transform,
-    pixel_snap_offset: Vector,
     viewport: Size,
-    raster_scale_factor: f32,
 ) -> Option<TextAtlasInstance> {
     if atlas.size.is_empty() || viewport.is_empty() {
         return None;
@@ -1461,19 +1463,13 @@ pub(crate) fn build_text_atlas_instance(
     } else {
         colors.converted(color).0
     };
-    let residual_scale = glyph.scale / atlas.scale.max(f32::EPSILON);
-    let left = glyph.origin_x + (atlas.offset.x * residual_scale);
-    let top = glyph.origin_y + (atlas.offset.y * residual_scale);
+    let residual_scale = glyph_scale / atlas.scale.max(f32::EPSILON);
+    let left = placement.origin.x + (atlas.offset.x * residual_scale);
+    let top = placement.origin.y + (atlas.offset.y * residual_scale);
     let width = atlas.size.width * residual_scale;
     let height = atlas.size.height * residual_scale;
-    let raster_transform = transform.then(inherited_transform);
-    let (top_left, top_right, bottom_left, _) = snapped_glyph_quad(
-        raster_transform,
-        pixel_snap_offset,
-        Point::new(glyph.origin_x, glyph.origin_y),
-        Rect::new(left, top, width, height),
-        raster_scale_factor,
-    );
+    let (top_left, top_right, bottom_left) =
+        placement.quad(raster_transform, Rect::new(left, top, width, height));
 
     let to_local_ndc = |point: Point| {
         let local = inherited_inverse.transform_point(point);
@@ -1495,8 +1491,8 @@ pub(crate) fn build_text_atlas_instance(
         top_left,
         x_axis: [top_right[0] - top_left[0], top_right[1] - top_left[1]],
         y_axis: [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]],
-        uv_min: atlas.uv_min.map(pack_unorm16),
-        uv_max: atlas.uv_max.map(pack_unorm16),
+        uv_min: atlas.uv_min,
+        uv_max: atlas.uv_max,
         color: rgba,
         coverage_flags: [
             (atlas_contains_lcd_subpixels && allows_lcd_text(raster_transform)) as u8,
@@ -1608,26 +1604,72 @@ fn text_subpixel_variants_x(transform: Transform) -> u8 {
     }
 }
 
+/// Atlas lookup uses the fractional phase and quad placement uses the
+/// integer part of the same rounded physical origin.
+#[derive(Clone, Copy)]
+struct GlyphPlacement {
+    origin: Point,
+    subpixel: GlyphSubpixelOffsetKey,
+    snap: Option<(Point, Point)>,
+}
+
+impl GlyphPlacement {
+    fn new(origin: Point, transform: Transform, pixel_snap_offset: Vector, scale: f32) -> Self {
+        if !transform_is_axis_aligned(transform) || scale <= 0.0 {
+            return Self {
+                origin,
+                subpixel: GlyphSubpixelOffsetKey::default(),
+                snap: None,
+            };
+        }
+        let transformed = transform.transform_point(origin);
+        let physical = transformed + pixel_snap_offset;
+        let x = physical_pixel_phase(physical.x * scale, text_subpixel_variants_x(transform));
+        let y = physical_pixel_phase(physical.y * scale, GLYPH_SUBPIXEL_VARIANTS_Y);
+        let snapped = Point::new(
+            x.integer / scale - pixel_snap_offset.x,
+            y.integer / scale - pixel_snap_offset.y,
+        );
+        Self {
+            origin,
+            subpixel: GlyphSubpixelOffsetKey::new(x.variant, y.variant),
+            snap: Some((transformed, snapped)),
+        }
+    }
+
+    fn quad(self, transform: Transform, rect: Rect) -> (Point, Point, Point) {
+        let top_left = transform.transform_point(rect.origin);
+        let top_right = transform.transform_point(Point::new(rect.max_x(), rect.y()));
+        let bottom_left = transform.transform_point(Point::new(rect.x(), rect.max_y()));
+        let Some((transformed, snapped)) = self.snap else {
+            return (top_left, top_right, bottom_left);
+        };
+        let left = snapped.x + (top_left.x - transformed.x);
+        let top = snapped.y + (top_left.y - transformed.y);
+        let width = top_right.x - top_left.x;
+        let height = bottom_left.y - top_left.y;
+        (
+            Point::new(left, top),
+            Point::new(left + width, top),
+            Point::new(left, top + height),
+        )
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn glyph_subpixel_offset(
     transform: Transform,
     pixel_snap_offset: Vector,
     glyph: &SceneShapedGlyph,
     raster_scale_factor: f32,
 ) -> GlyphSubpixelOffsetKey {
-    if !transform_is_axis_aligned(transform) || raster_scale_factor <= 0.0 {
-        return GlyphSubpixelOffsetKey::default();
-    }
-
-    let origin =
-        transform.transform_point(Point::new(glyph.origin_x, glyph.origin_y)) + pixel_snap_offset;
-    GlyphSubpixelOffsetKey::new(
-        physical_pixel_phase(
-            origin.x * raster_scale_factor,
-            text_subpixel_variants_x(transform),
-        )
-        .variant,
-        physical_pixel_phase(origin.y * raster_scale_factor, GLYPH_SUBPIXEL_VARIANTS_Y).variant,
+    GlyphPlacement::new(
+        Point::new(glyph.origin_x, glyph.origin_y),
+        transform,
+        pixel_snap_offset,
+        raster_scale_factor,
     )
+    .subpixel
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1696,51 +1738,6 @@ pub(crate) fn append_text_instance_vertices(
             Vertex::basic(bottom_right, instance.color, uv_max, [0.0; 4]),
         ]);
     }
-}
-
-pub(crate) fn snapped_glyph_quad(
-    transform: Transform,
-    pixel_snap_offset: Vector,
-    glyph_origin: Point,
-    rect: Rect,
-    raster_scale_factor: f32,
-) -> (Point, Point, Point, Point) {
-    let transformed_origin = transform.transform_point(glyph_origin);
-    let top_left = transform.transform_point(rect.origin);
-    let top_right = transform.transform_point(Point::new(rect.max_x(), rect.y()));
-    let bottom_left = transform.transform_point(Point::new(rect.x(), rect.max_y()));
-    let bottom_right = transform.transform_point(Point::new(rect.max_x(), rect.max_y()));
-
-    if !transform_is_axis_aligned(transform) || raster_scale_factor <= 0.0 {
-        return (top_left, top_right, bottom_left, bottom_right);
-    }
-
-    let snap_origin = transformed_origin + pixel_snap_offset;
-    let snapped_origin_x = physical_pixel_phase(
-        snap_origin.x * raster_scale_factor,
-        text_subpixel_variants_x(transform),
-    )
-    .integer
-        / raster_scale_factor
-        - pixel_snap_offset.x;
-    let snapped_origin_y = physical_pixel_phase(
-        snap_origin.y * raster_scale_factor,
-        GLYPH_SUBPIXEL_VARIANTS_Y,
-    )
-    .integer
-        / raster_scale_factor
-        - pixel_snap_offset.y;
-    let snapped_left = snapped_origin_x + (top_left.x - transformed_origin.x);
-    let snapped_top = snapped_origin_y + (top_left.y - transformed_origin.y);
-    let width = top_right.x - top_left.x;
-    let height = bottom_left.y - top_left.y;
-
-    (
-        Point::new(snapped_left, snapped_top),
-        Point::new(snapped_left + width, snapped_top),
-        Point::new(snapped_left, snapped_top + height),
-        Point::new(snapped_left + width, snapped_top + height),
-    )
 }
 
 pub(crate) fn transform_is_axis_aligned(transform: Transform) -> bool {

@@ -27,6 +27,7 @@ use crate::text_engine::apply_stem_darkening_to_coverage;
 use crate::text_engine::convert_subpixel_texel_for_mode;
 use crate::text_engine::glyph_raster_offset;
 use crate::text_engine::glyph_subpixel_offset;
+use crate::text_engine::pack_unorm16;
 use crate::text_engine::swash_image_to_rgba;
 use crate::text_policy::StemDarkening;
 use crate::text_policy::TextCoveragePolicy;
@@ -106,8 +107,8 @@ pub(crate) fn cached_glyph_atlas_linearizes_srgb_inputs() {
         scale: 12.0,
         offset: Vector::new(1.0, 2.0),
         size: Size::new(8.0, 10.0),
-        uv_min: [0.25, 0.5],
-        uv_max: [0.5, 0.75],
+        uv_min: [0.25, 0.5].map(pack_unorm16),
+        uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: false,
         page_index: Some(0),
@@ -157,8 +158,8 @@ pub(crate) fn cached_glyph_atlas_places_quad_from_subpixel_phase_integer() {
         scale: 12.0,
         offset: Vector::ZERO,
         size: Size::new(8.0, 10.0),
-        uv_min: [0.25, 0.5],
-        uv_max: [0.5, 0.75],
+        uv_min: [0.25, 0.5].map(pack_unorm16),
+        uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: false,
         page_index: Some(0),
@@ -217,8 +218,8 @@ pub(crate) fn cached_color_glyph_atlas_uses_opacity_sentinel() {
         scale: 12.0,
         offset: Vector::new(1.0, 2.0),
         size: Size::new(8.0, 10.0),
-        uv_min: [0.25, 0.5],
-        uv_max: [0.5, 0.75],
+        uv_min: [0.25, 0.5].map(pack_unorm16),
+        uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: true,
         page_index: Some(0),

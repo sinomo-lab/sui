@@ -1042,7 +1042,7 @@ impl RetainedCompositorState {
         let mut normal_items = Vec::new();
         let mut overlay_items = Vec::new();
         let mut effect_items = Vec::new();
-        let mut segment_scene = Scene::new();
+        let mut segment = Vec::new();
         let mut segment_start = None::<ResolvedRasterState>;
         let mut draws = 0usize;
         let mut scopes = [0usize; 3]; // transform, clip, text render policy
@@ -1055,18 +1055,6 @@ impl RetainedCompositorState {
         while cursor < commands.len() {
             if let SceneCommand::Layer(layer) = &commands[cursor] {
                 self.snapshot_commands_replayed += 1;
-                flush_container_segment(
-                    container,
-                    &mut result,
-                    &mut normal_items,
-                    &mut overlay_items,
-                    &mut effect_items,
-                    &mut segment_scene,
-                    &mut segment_start,
-                    inherited_clip_count,
-                );
-
-                draws = 0;
                 let mut child_state = state.clone();
                 if !layer.descriptor.clip_to_ancestors {
                     child_state.clip_stack.clear();
@@ -1204,7 +1192,7 @@ impl RetainedCompositorState {
                     if segment_start.is_none() {
                         segment_start = Some(state.resolved_state());
                     }
-                    segment_scene.push(command.clone());
+                    segment.push(command);
                     let clip = state
                         .clip_stack
                         .iter()
@@ -1250,12 +1238,11 @@ impl RetainedCompositorState {
                                 && local_clips_untransformed.iter().all(|safe| *safe)))
                     {
                         flush_container_segment(
+                            &self.packets,
                             container,
                             &mut result,
                             &mut normal_items,
-                            &mut overlay_items,
-                            &mut effect_items,
-                            &mut segment_scene,
+                            &mut segment,
                             &mut segment_start,
                             inherited_clip_count,
                         );
@@ -1264,12 +1251,11 @@ impl RetainedCompositorState {
                 }
 
                 flush_container_segment(
+                    &self.packets,
                     container,
                     &mut result,
                     &mut normal_items,
-                    &mut overlay_items,
-                    &mut effect_items,
-                    &mut segment_scene,
+                    &mut segment,
                     &mut segment_start,
                     inherited_clip_count,
                 );
@@ -1301,16 +1287,6 @@ impl RetainedCompositorState {
             }
         }
 
-        flush_container_segment(
-            container,
-            &mut result,
-            &mut normal_items,
-            &mut overlay_items,
-            &mut effect_items,
-            &mut segment_scene,
-            &mut segment_start,
-            inherited_clip_count,
-        );
         result.items = normal_items;
         result.items.extend(overlay_items);
         result.items.extend(effect_items);
@@ -1499,23 +1475,21 @@ impl RetainedCompositorState {
                 );
             }
         }
-        let previous_layers = self.layers.clone();
         let layer_translation_deltas = snapshot
             .layers
             .iter()
             .filter_map(|(layer_id, layer_snapshot)| {
-                previous_layers.get(layer_id).and_then(|previous| {
+                self.layers.get(layer_id).and_then(|previous| {
                     descriptor_translation_delta(&previous.descriptor, &layer_snapshot.descriptor)
                         .map(|delta| (*layer_id, delta))
                 })
             })
             .collect::<HashMap<_, _>>();
         let mut packet_dirty_layers = HashSet::new();
-        let current_layers = snapshot.layers.keys().copied().collect::<HashSet<_>>();
         let mut root_dirty = global_rebuild;
 
         for update in &frame.layer_updates {
-            if !current_layers.contains(&update.layer_id) {
+            if !snapshot.layers.contains_key(&update.layer_id) {
                 root_dirty = true;
                 continue;
             }
@@ -1548,8 +1522,8 @@ impl RetainedCompositorState {
         {
             self.root.structure_version = self.root.structure_version.wrapping_add(1);
         }
-        self.root.items = snapshot.root.items.clone();
-        self.root.packet_ids = snapshot.root.packet_ids.clone();
+        self.root.items = snapshot.root.items;
+        self.root.packet_ids = snapshot.root.packet_ids;
 
         for packet in snapshot.root.packets {
             self.upsert_packet(
@@ -1567,12 +1541,12 @@ impl RetainedCompositorState {
         }
 
         self.layers
-            .retain(|layer_id, _| current_layers.contains(layer_id));
+            .retain(|layer_id, _| snapshot.layers.contains_key(layer_id));
 
         for (layer_id, layer_snapshot) in snapshot.layers {
             let translation_delta = layer_translation_deltas.get(&layer_id).copied();
             let translated_only = translation_delta.is_some();
-            let structure_changed = previous_layers.get(&layer_id).is_none_or(|previous| {
+            let structure_changed = self.layers.get(&layer_id).is_none_or(|previous| {
                 previous.parent != layer_snapshot.parent
                     || previous.children != layer_snapshot.children
                     || previous.items != layer_snapshot.items
@@ -1584,58 +1558,41 @@ impl RetainedCompositorState {
             });
 
             let content_changed = packet_dirty_layers.contains(&layer_id)
-                || previous_layers.get(&layer_id).is_none_or(|previous| {
+                || self.layers.get(&layer_id).is_none_or(|previous| {
                     !translated_only
                         && previous.descriptor.bounds != layer_snapshot.descriptor.bounds
                 });
 
-            let previous = previous_layers.get(&layer_id);
-            let retained = self
-                .layers
-                .entry(layer_id)
-                .or_insert_with(|| RetainedLayer {
-                    descriptor: layer_snapshot.descriptor.clone(),
+            let previous = self.layers.get(&layer_id);
+            let structure_version = previous
+                .map_or(0, |old| old.structure_version)
+                .wrapping_add(u64::from(structure_changed));
+            let content_version = previous
+                .map_or(0, |old| old.content_version)
+                .wrapping_add(u64::from(content_changed));
+            let (normalization_origin, pixel_snap_origin) =
+                self.layer_packet_origins(&layer_snapshot);
+            self.layers.insert(
+                layer_id,
+                RetainedLayer {
+                    descriptor: layer_snapshot.descriptor,
                     composed_properties: layer_snapshot.composed_properties,
                     parent: layer_snapshot.parent,
-                    children: layer_snapshot.children.clone(),
-                    items: layer_snapshot.items.clone(),
-                    packet_ids: layer_snapshot.packet_ids.clone(),
+                    children: layer_snapshot.children,
+                    items: layer_snapshot.items,
+                    packet_ids: layer_snapshot.packet_ids,
                     transform_node: layer_snapshot.transform_node,
                     clip_node: layer_snapshot.clip_node,
                     clip_signature: layer_snapshot.clip_signature,
                     effect_node: layer_snapshot.effect_node,
-                    content_version: 0,
-                    structure_version: 0,
-                });
-
-            if structure_changed {
-                retained.structure_version = previous
-                    .map_or(retained.structure_version + 1, |old| {
-                        old.structure_version.wrapping_add(1)
-                    });
-            }
-            if content_changed {
-                retained.content_version = previous.map_or(retained.content_version + 1, |old| {
-                    old.content_version.wrapping_add(1)
-                });
-            }
-
-            retained.descriptor = layer_snapshot.descriptor.clone();
-            retained.composed_properties = layer_snapshot.composed_properties;
-            retained.parent = layer_snapshot.parent;
-            retained.children = layer_snapshot.children.clone();
-            retained.items = layer_snapshot.items.clone();
-            retained.packet_ids = layer_snapshot.packet_ids.clone();
-            retained.transform_node = layer_snapshot.transform_node;
-            retained.clip_node = layer_snapshot.clip_node;
-            retained.clip_signature = layer_snapshot.clip_signature;
-            retained.effect_node = layer_snapshot.effect_node;
+                    content_version,
+                    structure_version,
+                },
+            );
 
             let packet_dirty =
                 global_rebuild || structure_changed || packet_dirty_layers.contains(&layer_id);
             let coordinate_space = PacketCoordinateSpace::LayerLocal;
-            let (normalization_origin, pixel_snap_origin) =
-                self.layer_packet_origins(&layer_snapshot);
             for packet in layer_snapshot.packets {
                 self.upsert_packet(
                     frame,
@@ -2100,18 +2057,20 @@ pub(crate) fn push_composition_item(
     }
 }
 
-pub(crate) fn flush_container_segment(
+fn flush_container_segment(
+    previous: &HashMap<RetainedPacketId, RetainedDirectPacket>,
     container: CompositionContainerId,
     result: &mut RootSnapshot,
     normal_items: &mut Vec<CompositionItem>,
-    overlay_items: &mut Vec<CompositionItem>,
-    effect_items: &mut Vec<CompositionItem>,
-    segment_scene: &mut Scene,
+    commands: &mut Vec<&SceneCommand>,
     segment_start: &mut Option<ResolvedRasterState>,
     inherited_clip_count: usize,
 ) {
-    if !scene_has_draw_content(segment_scene) {
-        segment_scene.clear();
+    if !commands
+        .iter()
+        .any(|command| command_has_draw_content(command))
+    {
+        commands.clear();
         *segment_start = None;
         return;
     }
@@ -2119,26 +2078,27 @@ pub(crate) fn flush_container_segment(
     let initial_state = segment_start
         .take()
         .expect("segment state available before flush");
-    // Each retained container is a local stacking context. Its direct raster
-    // content stays in the local normal phase while child Overlay and Effect
-    // layers are sorted above it by their own mode. The packet keeps its full
-    // effect-node chain, so global submission still respects ancestor modes.
-    let phase = CompositionPhase::Normal;
-    let packet_id = RetainedPacketId {
+    let id = RetainedPacketId {
         container,
         segment_index: result.packets.len() as u32,
     };
-    push_composition_item(
-        phase,
-        CompositionItem::Packet(packet_id),
-        normal_items,
-        overlay_items,
-        effect_items,
-    );
-    result.packet_ids.push(packet_id);
+    // A changing span often contains many identical packets. Compare the
+    // selected commands before cloning paths or computing bounds. Only the
+    // command storage is shared; the new raster state is always evaluated.
+    let scene = match previous.get(&id) {
+        Some(packet) if packet.scene.commands().iter().eq(commands.iter().copied()) => {
+            packet.scene.clone()
+        }
+        _ => commands.iter().copied().cloned().collect(),
+    };
+    commands.clear();
+    // Direct content is in the local normal phase. Its effect-node chain
+    // still determines the global phase at submission.
+    normal_items.push(CompositionItem::Packet(id));
+    result.packet_ids.push(id);
     result.packets.push(PacketSnapshot {
-        id: packet_id,
-        scene: std::mem::take(segment_scene),
+        id,
+        scene,
         initial_state,
         inherited_clip_count,
         normalized_in_ms: None,
@@ -2291,10 +2251,6 @@ impl RetainedCompositorState {
         );
         id
     }
-}
-
-pub(crate) fn scene_has_draw_content(scene: &Scene) -> bool {
-    scene.commands().iter().any(command_has_draw_content)
 }
 
 fn command_has_draw_content(command: &SceneCommand) -> bool {
@@ -2958,6 +2914,44 @@ pub(crate) mod tests {
         ImageRegistry, LayerCompositionMode, SceneFrame, SceneLayerUpdate, SceneLayerUpdateKind,
     };
     use sui_text::{FontRegistry, TextLayoutRegistry};
+
+    #[test]
+    fn changed_span_reuses_only_matching_packets_from_a_fresh_scene() {
+        let make = |last: Color| {
+            let mut frame = SceneFrame::new(WindowId::new(27), Size::new(100.0, 100.0));
+            for (i, color) in [Color::BLACK, Color::WHITE, last].into_iter().enumerate() {
+                frame.scene.push(SceneCommand::FillRect {
+                    rect: Rect::new(1.0, i as f32 * 10.0, 20.0, 8.0),
+                    brush: color.into(),
+                });
+            }
+            frame
+        };
+        let mut compositor = RetainedCompositorState {
+            packet_draw_limit: 2,
+            ..Default::default()
+        };
+        let mut text = TextEngine::new().unwrap();
+        compositor
+            .prepare_frame(&make(Color::BLACK), &mut text, DEFAULT_FEATHER_WIDTH)
+            .unwrap();
+        let snapshot = compositor
+            .build_snapshot(&make(Color::WHITE), DEFAULT_FEATHER_WIDTH, false)
+            .unwrap();
+        let packets = &snapshot.root.packets;
+        assert_eq!(packets.len(), 2);
+        let shares = |packet: &PacketSnapshot| {
+            packet
+                .scene
+                .shares_commands_with(&compositor.packets[&packet.id].scene)
+        };
+        assert!(shares(&packets[0]));
+        assert!(!shares(&packets[1]));
+        assert_eq!(
+            packets[1].scene.paint_bounds(),
+            Some(Rect::new(1.0, 20.0, 20.0, 8.0))
+        );
+    }
 
     #[test]
     fn root_visibility_tracks_resizes_and_keeps_transformed_and_layer_content() {
