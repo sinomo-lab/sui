@@ -1083,6 +1083,21 @@ impl Scene {
         self.bounds.paint
     }
 
+    /// Conservative bounds of the active clip in drawing coordinates,
+    /// including a clip inherited from a containing scene. An empty
+    /// intersection is known to be invisible. A transform can change the
+    /// coordinate space, so report no usable bound while it is active.
+    pub fn current_clip_bounds(&self, inherited: Option<Rect>) -> Option<Rect> {
+        let state = &self.bounds.state;
+        if !state.transform.is_identity() || !state.transform_stack.is_empty() {
+            return None;
+        }
+        match (inherited, state.current_clip()) {
+            (Some(outer), Some(inner)) => Some(outer.intersection(inner).unwrap_or(Rect::ZERO)),
+            (outer, inner) => inner.or(outer),
+        }
+    }
+
     pub fn replace_layer(&mut self, widget_id: WidgetId, replacement: SceneLayer) -> bool {
         if !self.has_layers() {
             return false;

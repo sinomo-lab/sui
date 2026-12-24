@@ -208,11 +208,15 @@ impl RichDocumentViewState {
         let _ = self.revision.set(next);
     }
 
-    fn set_order(&self, order: &[RichBlockId]) {
+    fn set_order(&self, blocks: &[RetainedBlock]) {
         let mut inner = self.inner.borrow_mut();
         // Index the order once so painting a selection never has to scan
         // every block for each of its endpoints.
-        let positions: HashMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let positions: HashMap<_, _> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, block)| (block.id, i))
+            .collect();
         inner.expanded.retain(|id, _| positions.contains_key(id));
         let selection = &mut inner.selection;
         if [selection.anchor, selection.focus]
@@ -282,6 +286,8 @@ impl TextPiece {
 #[derive(Clone)]
 struct BlockTextHandle {
     block: RichBlockId,
+    /// Hit geometry is local to the block. Scrolling can move its pod
+    /// without running the block's arrange callback again.
     bounds: Rect,
     /// Where the text starts before it scrolls sideways.
     origin: Point,
@@ -407,14 +413,51 @@ struct BlockInput {
     id: RichBlockId,
     key: String,
     heading: Option<u8>,
+    bounded_paint: bool,
     signal: Signal<RichDocumentBlock>,
 }
 
+// These built-in renderers clip their text, images, selection and
+// decorations to the block. Lists and code headers, for example, can
+// draw labels outside that clip. Image resolvers can run application code.
+fn bounded_paint(kind: &RichDocumentBlockKind, resolves_images: bool) -> bool {
+    match kind {
+        RichDocumentBlockKind::Paragraph { spans }
+        | RichDocumentBlockKind::Heading { spans, .. }
+        | RichDocumentBlockKind::BlockQuote { spans, .. } => {
+            !resolves_images
+                || !spans
+                    .iter()
+                    .any(|s| matches!(s.kind, RichInlineKind::Image(_)))
+        }
+        RichDocumentBlockKind::Table(_) => !resolves_images,
+        RichDocumentBlockKind::ThematicBreak => true,
+        _ => false,
+    }
+}
+
 struct RetainedBlock {
+    id: RichBlockId,
+    gap_before: f32,
+    measured_height: f32,
+    custom: bool,
     key: String,
     value: Signal<RichDocumentBlock>,
     pod: WidgetPod,
     text: Rc<RefCell<BlockTextHandle>>,
+}
+
+impl RetainedBlock {
+    fn matches(&self, input: &BlockInput) -> bool {
+        // A removed block may return with its old ID and a new observable.
+        self.id == input.id
+            && self.key == input.key
+            && self.value.source_id() == input.signal.source_id()
+    }
+
+    fn local_point(&self, point: Point) -> Point {
+        Point::ZERO + (point - self.pod.bounds().origin)
+    }
 }
 
 /// Retained, selectable, incrementally updating rich-document widget.
@@ -429,13 +472,14 @@ pub struct RichDocumentView {
     style_source: Option<StyleSource>,
     style: Rc<RichDocumentStyle>,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
-    blocks: HashMap<RichBlockId, RetainedBlock>,
+    // Every traversal uses document order. Only a structural edit needs
+    // to look up retained blocks by ID while reconciling the changed tail.
+    blocks: Vec<RetainedBlock>,
     synced_revision: Option<u64>,
-    order: Vec<RichBlockId>,
-    /// The space each block of `order` has above it on top of the gap
-    /// between blocks.
-    space_above: Vec<f32>,
-    measured_heights: HashMap<RichBlockId, f32>,
+    viewport_paint: bool,
+    ordered_bounds: bool,
+    /// Sorted indices of blocks that must paint even outside the viewport.
+    always_paint: Vec<usize>,
     dragging: bool,
     drag_anchor: Option<DocumentPoint>,
     pressed_inline: Option<(RichBlockId, PressedInline)>,
@@ -457,11 +501,11 @@ impl RichDocumentView {
             style_source: None,
             style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
             highlighter: Rc::new(BasicSyntaxHighlighter),
-            blocks: HashMap::new(),
+            blocks: Vec::new(),
             synced_revision: None,
-            order: Vec::new(),
-            space_above: Vec::new(),
-            measured_heights: HashMap::new(),
+            viewport_paint: false,
+            ordered_bounds: false,
+            always_paint: Vec::new(),
             dragging: false,
             drag_anchor: None,
             pressed_inline: None,
@@ -480,6 +524,21 @@ impl RichDocumentView {
 
     pub fn renderer_registry(mut self, registry: RichDocumentRendererRegistry) -> Self {
         self.registry = registry;
+        self
+    }
+
+    /// Omit out-of-view block draws when an enclosing widget supplies a
+    /// clip, for example inside a vertical `ScrollView`. The default is
+    /// `false`, which keeps all offscreen commands in the scene.
+    ///
+    /// Layout, text selection and accessibility still cover the complete
+    /// document. Custom renderers and image resolvers continue to run.
+    pub fn viewport_paint(mut self, enabled: bool) -> Self {
+        if self.viewport_paint != enabled {
+            self.viewport_paint = enabled;
+            self.synced_revision = None;
+            self.ordered_bounds = false;
+        }
         self
     }
 
@@ -626,6 +685,8 @@ impl RichDocumentView {
                     RichDocumentBlockKind::Heading { level, .. } => Some(*level),
                     _ => None,
                 },
+                bounded_paint: self.viewport_paint
+                    && bounded_paint(&block.kind, self.image_resolver.is_some()),
                 signal: inner.block_signals[&block.id].clone(),
             })
             .collect();
@@ -643,89 +704,94 @@ impl RichDocumentView {
             self.block_theme = theme;
             self.style = Rc::new(style);
             self.blocks.clear();
-            self.measured_heights.clear();
             self.synced_revision = None;
         }
         let Some((revision, prefix, blocks)) = self.block_inputs() else {
             return;
         };
+        let new_len = prefix + blocks.len();
         let order_changed = self.synced_revision.is_none()
-            || self.order[prefix..]
+            || self.blocks[prefix..]
                 .iter()
-                .copied()
+                .map(|block| block.id)
                 .ne(blocks.iter().map(|block| block.id));
-        if order_changed {
-            let live = blocks.iter().map(|block| block.id).collect::<HashSet<_>>();
-            for id in &self.order[prefix..] {
-                if !live.contains(id) {
-                    self.blocks.remove(id);
-                    self.measured_heights.remove(id);
-                }
+        self.blocks
+            .reserve(new_len.saturating_sub(self.blocks.len()));
+        self.always_paint
+            .truncate(self.always_paint.partition_point(|&i| i < prefix));
+        // Appending normally updates the last block in place. Only detach
+        // the old suffix once an identity or renderer actually changes.
+        let mut detached = HashMap::new();
+        for (index, input) in (prefix..).zip(blocks) {
+            let bounded = input.bounded_paint;
+            let gap = if index == 0 {
+                0.0
+            } else {
+                self.style.block_gap.max(0.0)
+                    + input
+                        .heading
+                        .map_or(0.0, |level| self.style.heading(level).space_above.max(0.0))
+            };
+            if index < self.blocks.len() && !self.blocks[index].matches(&input) {
+                detached.extend(self.blocks.drain(index..).map(|block| (block.id, block)));
+            }
+            if index == self.blocks.len() {
+                let block = detached
+                    .remove(&input.id)
+                    .filter(|block| block.matches(&input))
+                    .unwrap_or_else(|| self.build_block(input));
+                self.blocks.push(block);
+            }
+            self.blocks[index].gap_before = gap;
+            if self.viewport_paint && (!bounded || self.blocks[index].custom) {
+                self.always_paint.push(index);
             }
         }
-        self.order.truncate(prefix);
-        self.space_above.truncate(prefix);
-        for BlockInput {
-            id,
-            key,
-            heading,
-            signal,
-        } in blocks
-        {
-            let space = match heading {
-                Some(level) if !self.order.is_empty() => {
-                    self.style.heading(level).space_above.max(0.0)
-                }
-                _ => 0.0,
-            };
-            self.order.push(id);
-            self.space_above.push(space);
-            // A removed block can return with the same block ID but a new
-            // observable between two layouts.
-            if let Some(retained) = self.blocks.get(&id)
-                && retained.key == key
-                && retained.value.source_id() == signal.source_id()
-            {
-                continue;
-            }
-            let text = Rc::new(RefCell::new(BlockTextHandle::new(id)));
-            let context = RichDocumentRenderContext {
+        self.blocks.truncate(new_len);
+        if order_changed {
+            self.state.set_order(&self.blocks);
+        }
+        self.synced_revision = Some(revision);
+    }
+
+    fn build_block(&self, input: BlockInput) -> RetainedBlock {
+        let BlockInput {
+            id, key, signal, ..
+        } = input;
+        let text = Rc::new(RefCell::new(BlockTextHandle::new(id)));
+        let renderer = self.registry.renderer(&key);
+        let custom = renderer.is_some();
+        let pod = if let Some(renderer) = renderer {
+            renderer(RichDocumentRenderContext {
                 block: signal.clone(),
                 state: self.state.clone(),
                 theme: self.block_theme,
                 style: (*self.style).clone(),
-            };
-            let pod = self.registry.renderer(&key).map_or_else(
-                || {
-                    WidgetPod::new(DefaultBlockView::new(
-                        signal.clone(),
-                        self.state.clone(),
-                        Rc::clone(&text),
-                        self.block_theme,
-                        Rc::clone(&self.style),
-                        Rc::clone(&self.highlighter),
-                        self.on_link.clone(),
-                        self.on_image.clone(),
-                        self.image_resolver.clone(),
-                        self.on_attachment.clone(),
-                    ))
-                },
-                |renderer| renderer(context),
-            );
-            self.blocks.insert(
-                id,
-                RetainedBlock {
-                    key,
-                    value: signal,
-                    pod,
-                    text,
-                },
-            );
+            })
+        } else {
+            WidgetPod::new(DefaultBlockView::new(
+                signal.clone(),
+                self.state.clone(),
+                Rc::clone(&text),
+                self.block_theme,
+                Rc::clone(&self.style),
+                Rc::clone(&self.highlighter),
+                self.on_link.clone(),
+                self.on_image.clone(),
+                self.image_resolver.clone(),
+                self.on_attachment.clone(),
+            ))
+        };
+        RetainedBlock {
+            id,
+            gap_before: 0.0,
+            measured_height: 0.0,
+            custom,
+            key,
+            value: signal,
+            pod,
+            text,
         }
-        if order_changed {
-            self.state.set_order(&self.order);
-        }
-        self.synced_revision = Some(revision);
     }
 
     fn measure_blocks(
@@ -744,20 +810,16 @@ impl RichDocumentView {
             Constraints::new(Size::ZERO, Size::new(constraints.max.width, f32::INFINITY));
         let mut width = 0.0_f32;
         let mut height = 0.0_f32;
-        for (index, id) in self.order.iter().enumerate() {
-            let gap = self.gap_before(index);
-            let Some(block) = self.blocks.get_mut(id) else {
-                continue;
-            };
+        for block in &mut self.blocks {
             let size = if probe {
                 block.pod.probe_measure(ctx, child_constraints)
             } else {
                 let size = block.pod.measure(ctx, child_constraints);
-                self.measured_heights.insert(*id, size.height);
+                block.measured_height = size.height;
                 size
             };
             width = width.max(size.width);
-            height += gap + size.height;
+            height += block.gap_before + size.height;
             // With a fixed width and the height limit reached, later blocks
             // cannot change the clamped size. Always commit the full document.
             if probe
@@ -770,86 +832,77 @@ impl RichDocumentView {
         constraints.clamp(Size::new(width, height))
     }
 
-    /// The space between the block at `index` of `order` and the one
-    /// before it.
-    fn gap_before(&self, index: usize) -> f32 {
-        if index == 0 {
-            return 0.0;
-        }
-        self.style.block_gap.max(0.0) + self.space_above.get(index).copied().unwrap_or(0.0)
+    fn index_of(&self, id: RichBlockId) -> Option<usize> {
+        // The state may be shared by views showing different revisions.
+        let index = self
+            .state
+            .inner
+            .borrow()
+            .selection
+            .positions
+            .get(&id)
+            .copied();
+        index
+            .filter(|&i| self.blocks.get(i).is_some_and(|block| block.id == id))
+            .or_else(|| self.blocks.iter().position(|block| block.id == id))
     }
 
     fn point_at(&self, point: Point, strict: bool) -> Option<DocumentPoint> {
         if strict {
-            return self.order.iter().find_map(|id| {
-                self.blocks
-                    .get(id)
-                    .and_then(|block| block.text.borrow().point(point, true))
-            });
+            return self
+                .blocks
+                .iter()
+                .find_map(|block| block.text.borrow().point(block.local_point(point), true));
         }
-        let mut nearest: Option<(f32, Rc<RefCell<BlockTextHandle>>)> = None;
-        for id in &self.order {
-            let Some(block) = self.blocks.get(id) else {
-                continue;
-            };
+        let mut nearest: Option<(f32, &RetainedBlock)> = None;
+        for block in &self.blocks {
             let handle = block.text.borrow();
             if !handle.has_text() {
                 continue;
             }
-            if handle.bounds.contains(point) {
-                return handle.point(point, false);
+            let local = block.local_point(point);
+            if handle.bounds.contains(local) {
+                return handle.point(local, false);
             }
-            let distance = if point.y < handle.bounds.y() {
-                handle.bounds.y() - point.y
+            let distance = if local.y < handle.bounds.y() {
+                handle.bounds.y() - local.y
             } else {
-                point.y - handle.bounds.max_y()
+                local.y - handle.bounds.max_y()
             };
-            if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
-                nearest = Some((distance, Rc::clone(&block.text)));
+            if nearest.is_none_or(|(best, _)| distance < best) {
+                nearest = Some((distance, block));
             }
         }
-        nearest.and_then(|(_, handle)| handle.borrow().point(point, false))
+        nearest.and_then(|(_, block)| block.text.borrow().point(block.local_point(point), false))
     }
 
     fn selection_text(&self, anchor: DocumentPoint, focus: DocumentPoint) -> String {
-        let Some(anchor_index) = self.order.iter().position(|id| *id == anchor.block) else {
+        let Some(anchor_index) = self.index_of(anchor.block) else {
             return String::new();
         };
-        let Some(focus_index) = self.order.iter().position(|id| *id == focus.block) else {
+        let Some(focus_index) = self.index_of(focus.block) else {
             return String::new();
         };
-        let (start, end) = if (anchor_index, anchor.offset) <= (focus_index, focus.offset) {
-            (anchor, focus)
-        } else {
-            (focus, anchor)
-        };
-        let start_index = self
-            .order
-            .iter()
-            .position(|id| *id == start.block)
-            .unwrap_or(0);
-        let end_index = self
-            .order
-            .iter()
-            .position(|id| *id == end.block)
-            .unwrap_or(start_index);
-        let mut parts = Vec::new();
-        for id in &self.order[start_index..=end_index] {
-            let Some(block) = self.blocks.get(id) else {
-                continue;
+        let (start, end, start_index, end_index) =
+            if (anchor_index, anchor.offset) <= (focus_index, focus.offset) {
+                (anchor, focus, anchor_index, focus_index)
+            } else {
+                (focus, anchor, focus_index, anchor_index)
             };
+        let mut parts = Vec::new();
+        for block in &self.blocks[start_index..=end_index] {
             let handle = block.text.borrow();
             let text = handle.text.as_str();
-            let range = if *id == start.block && *id == end.block {
+            let range = if block.id == start.block && block.id == end.block {
                 clamp_boundary(text, start.offset)..clamp_boundary(text, end.offset)
-            } else if *id == start.block {
+            } else if block.id == start.block {
                 clamp_boundary(text, start.offset)..text.len()
-            } else if *id == end.block {
+            } else if block.id == end.block {
                 0..clamp_boundary(text, end.offset)
             } else {
                 0..text.len()
             };
-            if let Some(part) = handle.selected_text(range, *id != start.block) {
+            if let Some(part) = handle.selected_text(range, block.id != start.block) {
                 parts.push(part);
             }
         }
@@ -862,7 +915,7 @@ impl RichDocumentView {
     }
 
     fn inline_at(&self, point: DocumentPoint) -> Option<PressedInline> {
-        let block = self.blocks.get(&point.block)?.value.get();
+        let block = self.blocks[self.index_of(point.block)?].value.get();
         inline_targets(&block.kind)
             .into_iter()
             .find_map(|target| match target {
@@ -885,22 +938,17 @@ impl RichDocumentView {
     }
 
     fn select_all(&self) -> bool {
-        let first = self.order.iter().find_map(|id| {
-            self.blocks.get(id).and_then(|block| {
-                let handle = block.text.borrow();
-                (!handle.text.is_empty()).then_some(DocumentPoint {
-                    block: *id,
-                    offset: 0,
-                })
+        let first = self.blocks.iter().find_map(|block| {
+            (!block.text.borrow().text.is_empty()).then_some(DocumentPoint {
+                block: block.id,
+                offset: 0,
             })
         });
-        let last = self.order.iter().rev().find_map(|id| {
-            self.blocks.get(id).and_then(|block| {
-                let handle = block.text.borrow();
-                (!handle.text.is_empty()).then_some(DocumentPoint {
-                    block: *id,
-                    offset: handle.text.len(),
-                })
+        let last = self.blocks.iter().rev().find_map(|block| {
+            let handle = block.text.borrow();
+            (!handle.text.is_empty()).then_some(DocumentPoint {
+                block: block.id,
+                offset: handle.text.len(),
             })
         });
         if let (Some(first), Some(last)) = (first, last) {
@@ -917,13 +965,12 @@ impl RichDocumentView {
         if pointer.pointer_kind != PointerKind::Touch {
             return None;
         }
-        self.order.iter().find_map(|id| {
-            let block = self.blocks.get(id)?;
+        self.blocks.iter().find_map(|block| {
             (block.pod.bounds().contains(pointer.position)
                 && block.text.borrow().max_horizontal_offset > 0.0)
                 .then_some(CodePan {
                     pointer_id: pointer.pointer_id,
-                    block: *id,
+                    block: block.id,
                     start: pointer.position,
                     last: None,
                 })
@@ -985,9 +1032,10 @@ impl RichDocumentView {
     }
 
     fn scroll_code_block(&self, ctx: &mut EventCtx, block: RichBlockId, delta: f32) {
-        let Some(block) = self.blocks.get(&block) else {
+        let Some(index) = self.index_of(block) else {
             return;
         };
+        let block = &self.blocks[index];
         if block.text.borrow_mut().scroll_horizontally(delta) {
             ctx.request(InvalidationRequest::new(
                 InvalidationTarget::Widget(block.pod.id()),
@@ -1175,23 +1223,47 @@ impl Widget for RichDocumentView {
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         let mut y = bounds.y();
-        for (index, id) in self.order.iter().enumerate() {
-            y += self.gap_before(index);
-            let height = self.measured_heights.get(id).copied().unwrap_or(0.0);
-            if let Some(block) = self.blocks.get_mut(id) {
-                block
-                    .pod
-                    .arrange(ctx, Rect::new(bounds.x(), y, bounds.width(), height));
-            }
-            y += height;
+        self.ordered_bounds = y.is_finite();
+        for block in &mut self.blocks {
+            y += block.gap_before;
+            block.pod.arrange(
+                ctx,
+                Rect::new(bounds.x(), y, bounds.width(), block.measured_height),
+            );
+            y += block.measured_height;
+            self.ordered_bounds &= y.is_finite() && block.measured_height >= 0.0;
         }
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        for id in &self.order {
-            if let Some(block) = self.blocks.get(id) {
+        if self.viewport_paint
+            && self.ordered_bounds
+            && let Some(clip) = ctx.paint_viewport()
+        {
+            // Keep one physical pixel at each edge for snapping. Search
+            // actual pod positions, which can change on a cached arrange.
+            let padding = ctx.dpi().physical_pixels_to_logical(1.0);
+            let start = self
+                .blocks
+                .partition_point(|block| block.pod.bounds().max_y() < clip.y() - padding);
+            let end = start
+                + self.blocks[start..]
+                    .partition_point(|block| block.pod.bounds().y() <= clip.max_y() + padding);
+            // Keep unbounded/custom draws in their original stacking order.
+            for &i in self.always_paint.iter().take_while(|&&i| i < start) {
+                self.blocks[i].pod.paint(ctx);
+            }
+            for block in &self.blocks[start..end] {
                 block.pod.paint(ctx);
             }
+            let tail = self.always_paint.partition_point(|&i| i < end);
+            for &i in &self.always_paint[tail..] {
+                self.blocks[i].pod.paint(ctx);
+            }
+            return;
+        }
+        for block in &self.blocks {
+            block.pod.paint(ctx);
         }
     }
 
@@ -1207,26 +1279,20 @@ impl Widget for RichDocumentView {
             document.actions.push(SemanticsAction::Copy);
         }
         ctx.push(document);
-        for id in &self.order {
-            if let Some(block) = self.blocks.get(id) {
-                block.pod.semantics(ctx);
-            }
+        for block in &self.blocks {
+            block.pod.semantics(ctx);
         }
     }
 
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
-        for id in &self.order {
-            if let Some(block) = self.blocks.get(id) {
-                visitor.visit(&block.pod);
-            }
+        for block in &self.blocks {
+            visitor.visit(&block.pod);
         }
     }
 
     fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
-        for id in self.order.clone() {
-            if let Some(block) = self.blocks.get_mut(&id) {
-                visitor.visit(&mut block.pod);
-            }
+        for block in &mut self.blocks {
+            visitor.visit(&mut block.pod);
         }
     }
 }
@@ -1976,8 +2042,9 @@ impl Widget for DefaultBlockView {
     fn arrange(&mut self, _ctx: &mut ArrangeCtx, bounds: Rect) {
         self.block.with(|block| {
             let mut shared = self.text_handle.borrow_mut();
-            shared.bounds = self.text_bounds(bounds, &block.kind);
-            shared.origin = self.layout_origin(bounds, &block.kind);
+            let local = Rect::from_origin_size(Point::ZERO, bounds.size);
+            shared.bounds = self.text_bounds(local, &block.kind);
+            shared.origin = self.layout_origin(local, &block.kind);
         });
     }
 
@@ -4597,6 +4664,202 @@ mod tests {
         );
     }
 
+    fn scroll_to(runtime: &mut Runtime, window: WindowId, state: &ScrollState, y: f32) {
+        let mut wheel = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
+        wheel.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(
+            0.0,
+            state.current_offset().y - y,
+        )));
+        runtime.handle_event(window, Event::Pointer(wheel)).unwrap();
+    }
+
+    #[test]
+    fn viewport_paint_matches_full_document_across_scroll_and_streaming() {
+        use sui_render_wgpu::WgpuRenderer;
+        let source = (0..256)
+            .map(|i| format!("Paragraph {i} **bold** and ~~struck~~"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let model = RichDocumentModel::from_markdown(source);
+        let mut views = [false, true].map(|enabled| {
+            let scroll = ScrollState::new();
+            let (runtime, window) = sized_runtime(
+                SizedBox::new().size(Size::new(280.0, 180.0)).child(
+                    ScrollView::vertical(
+                        RichDocumentView::new(model.clone()).viewport_paint(enabled),
+                    )
+                    .state(scroll.clone()),
+                ),
+            );
+            (runtime, window, scroll, WgpuRenderer::new())
+        });
+        for (step, offset) in [0.0, 81.5, 3200.0, 0.0, 1e6].into_iter().enumerate() {
+            if step == 3 {
+                model.append_markdown(" more\n\nLast paragraph");
+            }
+            let mut frames = Vec::new();
+            for (runtime, window, scroll, renderer) in &mut views {
+                if step > 0 {
+                    scroll_to(runtime, *window, scroll, offset);
+                }
+                let output = runtime.render(*window).unwrap();
+                assert_close(scroll.current_offset().y, offset.min(scroll.max_offset().y));
+                if matches!(step, 1 | 2) {
+                    let owner = output
+                        .semantics
+                        .iter()
+                        .find(|n| n.role == SemanticsRole::ScrollView)
+                        .unwrap()
+                        .id;
+                    assert!(output.frame.layer_updates.iter().any(|update| {
+                        update.owner == owner
+                            && update.kind == sui_scene::SceneLayerUpdateKind::Content
+                    }));
+                }
+                renderer.render(&output.frame).unwrap();
+                let pixels = renderer.capture_rgba(*window).unwrap();
+                frames.push((
+                    output,
+                    pixels,
+                    scroll.content_size(),
+                    scroll.current_offset(),
+                ));
+            }
+            let (full, full_pixels, full_size, full_offset) = &frames[0];
+            let (visible, pixels, size, offset) = &frames[1];
+            assert_eq!(full_size, size);
+            assert_eq!(full_offset, offset);
+            assert_eq!(full_pixels.pixels(), pixels.pixels(), "step {step}");
+            assert!(text_draws(full).len() >= 256);
+            assert!((1..20).contains(&text_draws(visible).len()));
+            let ids: std::collections::HashMap<_, _> = visible
+                .semantics
+                .iter()
+                .zip(&full.semantics)
+                .map(|(actual, expected)| (actual.id, expected.id))
+                .collect();
+            assert_eq!(visible.semantics.len(), full.semantics.len());
+            for (actual, expected) in visible.semantics.iter().zip(&full.semantics) {
+                let mut actual = actual.clone();
+                actual.id = ids[&actual.id];
+                actual.parent = actual.parent.map(|id| ids[&id]);
+                assert_eq!(&actual, expected, "step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_paint_keeps_all_blocks_in_a_separately_moving_layer() {
+        let model = RichDocumentModel::from_markdown("body\n\n".repeat(64));
+        let scroll = ScrollState::new();
+        let (mut runtime, window) = sized_runtime(
+            SizedBox::new().size(Size::new(240.0, 100.0)).child(
+                ScrollView::vertical(RichDocumentView::new(model).viewport_paint(true))
+                    .retain_content_layer()
+                    .state(scroll.clone()),
+            ),
+        );
+        let first = runtime.render(window).unwrap();
+        assert_eq!(text_draws(&first).len(), 64);
+        scroll_to(&mut runtime, window, &scroll, 300.0);
+        let next = runtime.render(window).unwrap();
+        assert_eq!(text_draws(&next).len(), 64);
+        assert!(
+            next.frame
+                .layer_updates
+                .iter()
+                .any(|u| u.kind == sui_scene::SceneLayerUpdateKind::Transform)
+        );
+    }
+
+    #[test]
+    fn viewport_paint_keeps_scrolled_links_and_document_wide_selection() {
+        let source = (0..128)
+            .map(|i| format!("[Link {i}](https://example.test/{i})"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let scroll = ScrollState::new();
+        let state = RichDocumentViewState::new();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let doc = RichDocumentView::new(RichDocumentModel::from_markdown(source))
+            .viewport_paint(true)
+            .state(state.clone())
+            .on_link({
+                let opened = Rc::clone(&opened);
+                move |destination| opened.borrow_mut().push(destination.to_owned())
+            });
+        let (mut runtime, window) = sized_runtime(ScrollView::vertical(doc).state(scroll.clone()));
+        let initial = runtime.render(window).unwrap();
+        let link = node(&initial.semantics, SemanticsRole::Link, "Link 90");
+        scroll_to(&mut runtime, window, &scroll, link.bounds.y() - 14.0);
+        let scrolled = runtime.render(window).unwrap();
+        let moved = node(&scrolled.semantics, SemanticsRole::Link, "Link 90");
+        assert_eq!(link.id, moved.id);
+        assert_close(moved.bounds.y(), 14.0);
+        let point = Point::new(12.0, middle(moved.bounds));
+        for (kind, pressed) in [
+            (PointerEventKind::Down, true),
+            (PointerEventKind::Up, false),
+        ] {
+            runtime
+                .handle_event(window, primary_pointer(kind, point, pressed))
+                .unwrap();
+        }
+        assert_eq!(*opened.borrow(), ["https://example.test/90"]);
+        runtime.handle_command(
+            CommandTarget::FocusedWidget(window),
+            CommandDelivery::Directed,
+            TEXT_COMMAND,
+            TextCommand::SelectAll,
+        );
+        assert_eq!(
+            state.selected_text().unwrap(),
+            (0..128)
+                .map(|i| format!("Link {i}"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        );
+    }
+
+    #[test]
+    fn viewport_paint_keeps_offscreen_custom_renderers_and_image_callbacks() {
+        struct Custom(Rc<Cell<usize>>);
+        impl Widget for Custom {
+            fn measure(&mut self, _: &mut MeasureCtx, _: Constraints) -> Size {
+                Size::new(40.0, 40.0)
+            }
+
+            fn paint(&self, _: &mut sui_runtime::PaintCtx) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let model = RichDocumentModel::from_markdown("body\n\n".repeat(100));
+        model.append_extension(RichExtensionBlock::new("probe", "offscreen"));
+        model.append_markdown("![plot](asset:plot)");
+        let paints = Rc::new(Cell::new(0));
+        let images = Rc::new(Cell::new(0));
+        let registry = RichDocumentRendererRegistry::new();
+        registry.register("extension:probe", {
+            let paints = Rc::clone(&paints);
+            move |_| Custom(Rc::clone(&paints))
+        });
+        let view = RichDocumentView::new(model)
+            .renderer_registry(registry)
+            .viewport_paint(true)
+            .image_resolver({
+                let images = Rc::clone(&images);
+                move |_| {
+                    images.set(images.get() + 1);
+                    None
+                }
+            });
+        let (mut runtime, window) = sized_runtime(ScrollView::vertical(view));
+        let frame = runtime.render(window).unwrap();
+        assert!(text_draws(&frame).len() < 20);
+        assert_eq!(paints.get(), 1);
+        assert_eq!(images.get(), 1);
+    }
+
     #[test]
     fn shrinking_document_releases_its_gutter_and_scroll_offset() {
         let model = RichDocumentModel::from_markdown("long line ".repeat(100));
@@ -4699,18 +4962,17 @@ mod tests {
         let model = RichDocumentModel::from_markdown("First\n\nOld");
         let mut view = RichDocumentView::new(model.clone());
         view.sync_blocks();
-        let first = view.order[0];
-        let second = view.order[1];
-        let first_pod = view.blocks[&first].pod.id();
-        let old_signal = view.blocks[&second].value.source_id();
+        let ids: Vec<_> = view.blocks.iter().map(|b| b.id).collect();
+        let first_pod = view.blocks[0].pod.id();
+        let old_signal = view.blocks[1].value.source_id();
         model.set_markdown("First");
         model.append_markdown("\n\nNew");
         view.sync_blocks();
-        assert_eq!(view.order, [first, second]);
-        assert_eq!(view.blocks[&first].pod.id(), first_pod);
-        assert_ne!(view.blocks[&second].value.source_id(), old_signal);
+        assert!(view.blocks.iter().map(|b| b.id).eq(ids));
+        assert_eq!(view.blocks[0].pod.id(), first_pod);
+        assert_ne!(view.blocks[1].value.source_id(), old_signal);
         model.append_markdown(" text");
-        assert_eq!(view.blocks[&second].value.get().plain_text(), "New text");
+        assert_eq!(view.blocks[1].value.get().plain_text(), "New text");
     }
 
     #[test]

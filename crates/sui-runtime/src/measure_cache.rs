@@ -1,6 +1,7 @@
 //! Window-owned overflow cache for exact scalar measurement queries.
 use std::{
     cell::RefCell,
+    num::NonZeroU64,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -17,7 +18,16 @@ const BUDGET_BYTES: usize = 8 * 1024 * 1024;
 static NEXT_CONTEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QueryContext(u64);
+pub(crate) struct QueryContext(NonZeroU64);
+
+impl QueryContext {
+    // Zero denotes an unbound widget or a context without query caching.
+    // Keep Option<QueryContext> to one word in both pods and measure contexts.
+    fn fresh() -> Self {
+        let id = NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed);
+        Self(NonZeroU64::new(id).expect("measurement context IDs exhausted"))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum QueryKind {
@@ -83,7 +93,7 @@ impl MeasureQueryCache {
         Self {
             entries: LruCache::unbounded_with_hasher(FxBuildHasher),
             limit: bytes / ENTRY_BYTES,
-            context: QueryContext(NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed)),
+            context: QueryContext::fresh(),
         }
     }
 
@@ -98,7 +108,7 @@ impl MeasureQueryCache {
     /// including widgets that were not visited during the invalidating pass.
     pub(crate) fn invalidate_context(&mut self) {
         self.entries.clear();
-        self.context = QueryContext(NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed));
+        self.context = QueryContext::fresh();
     }
 
     pub(crate) fn get(&mut self, context: QueryContext, key: &QueryKey) -> Option<Size> {

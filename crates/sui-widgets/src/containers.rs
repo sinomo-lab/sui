@@ -2807,8 +2807,9 @@ struct ScrollStateInner {
     content_size: Size,
     offset: Vector,
     pending_virtual_item: Option<usize>,
-    /// Content-space top of each virtual-scroll item from the latest layout.
-    virtual_item_offsets: Vec<f32>,
+    /// Share the latest measured offsets with the view. Scrolling can
+    /// arrange many times without changing a single row's height.
+    virtual_item_offsets: Option<Rc<Vec<f32>>>,
     /// Set by a bound view that measures only the children near its
     /// viewport: the offsets, exclusive, it can move to without bringing in
     /// a child it has not measured. A move outside them must measure the
@@ -2961,7 +2962,7 @@ impl ScrollState {
     /// example `virtual_item_at(current_offset().y + threshold)`.
     pub fn virtual_item_at(&self, y: f32) -> Option<usize> {
         let inner = self.inner.borrow();
-        let offsets = &inner.virtual_item_offsets;
+        let offsets = inner.virtual_item_offsets.as_ref()?;
         if offsets.is_empty() {
             return None;
         }
@@ -2980,15 +2981,16 @@ impl ScrollState {
 
     /// Content-space top of a virtual-scroll item from the latest layout.
     pub fn virtual_item_offset(&self, index: usize) -> Option<f32> {
-        self.inner.borrow().virtual_item_offsets.get(index).copied()
+        self.inner
+            .borrow()
+            .virtual_item_offsets
+            .as_ref()?
+            .get(index)
+            .copied()
     }
 
-    pub(crate) fn sync_virtual_item_offsets(&self, offsets: &[f32]) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.virtual_item_offsets != offsets {
-            inner.virtual_item_offsets.clear();
-            inner.virtual_item_offsets.extend_from_slice(offsets);
-        }
+    fn sync_virtual_item_offsets(&self, offsets: &Rc<Vec<f32>>) {
+        self.inner.borrow_mut().virtual_item_offsets = Some(Rc::clone(offsets));
     }
 
     pub(crate) fn take_pending_virtual_item(&self) -> Option<usize> {
@@ -3053,7 +3055,7 @@ impl Default for ScrollState {
                 content_size: Size::ZERO,
                 offset: Vector::ZERO,
                 pending_virtual_item: None,
-                virtual_item_offsets: Vec::new(),
+                virtual_item_offsets: None,
                 measure_free_offsets: None,
                 view_measure_requested: false,
                 scroll_view_id: None,
@@ -4134,6 +4136,7 @@ pub struct ScrollView {
     content_size: Size,
     focus_animation: AnimatedScalar,
     retain_content: bool,
+    local_content: bool,
     scroll_bars: bool,
     bars: Option<ScrollBars>,
     touch_scroll: Option<TouchScrollGesture>,
@@ -4163,6 +4166,7 @@ impl ScrollView {
             content_size: Size::ZERO,
             focus_animation: AnimatedScalar::new(0.0),
             retain_content: false,
+            local_content: false,
             scroll_bars: true,
             bars: None,
             touch_scroll: None,
@@ -4383,6 +4387,16 @@ impl ScrollView {
         } else {
             ContentExtent::Natural
         };
+        self
+    }
+
+    /// Share a scroll origin across the content instead of rearranging
+    /// every row on each scroll. Use for position-independent layouts
+    /// (e.g. a stack of labels). Children must be arranged via their pods
+    /// and must not rely on arrange callbacks for changes of position alone.
+    /// Input, painting and accessibility still see current window positions.
+    pub fn local_content_layout(mut self, enabled: bool) -> Self {
+        self.local_content = enabled;
         self
     }
 
@@ -4623,9 +4637,9 @@ impl ScrollView {
             // under the view painted again, where the ones that only moved
             // keep what they painted.
             ctx.request_arrange();
-            // A separate transform request invalidates the child's own paint
-            // fragment. Flat content already moves with the arrange pass.
-            if self.retain_content {
+            // Flat content and shared scroll origins already move with the
+            // arrange pass. A transform request forces a child arrangement.
+            if self.retain_content && !self.local_content {
                 ctx.request(InvalidationRequest::new(
                     InvalidationTarget::Widget(self.child.child().id()),
                     InvalidationKind::Transform,
@@ -4687,7 +4701,7 @@ pub struct VirtualScrollView {
     offset_y: f32,
     last_arranged_offset_y: f32,
     content_height: f32,
-    item_offsets: Vec<f32>,
+    item_offsets: Rc<Vec<f32>>,
     visible_range: Range<usize>,
     focus_animation: AnimatedScalar,
     scroll_bars: bool,
@@ -4718,7 +4732,7 @@ pub struct VirtualScrollView {
     arranged_range: Range<usize>,
     /// Children this pass measured that may have answered with a size kept
     /// from before they left the widget graph.
-    stale_suspects: Vec<bool>,
+    stale_suspects: Vec<usize>,
     /// The viewport height of the latest arrange, which can be taller than
     /// the one the view was measured with.
     arranged_viewport_height: f32,
@@ -4775,7 +4789,7 @@ impl VirtualScrollView {
             offset_y: 0.0,
             last_arranged_offset_y: 0.0,
             content_height: 0.0,
-            item_offsets: Vec::new(),
+            item_offsets: Rc::default(),
             visible_range: 0..0,
             focus_animation: AnimatedScalar::new(0.0),
             scroll_bars: true,
@@ -5100,25 +5114,14 @@ impl VirtualScrollView {
         let overdraw = self.overscan(viewport_height);
         let visible_top = (offset_y - overdraw).max(0.0);
         let visible_bottom = offset_y + viewport_height + overdraw;
-        let child_count = self.children.len();
-        let mut start = 0;
-        while start < child_count {
-            let row_top = self.item_offsets[start];
-            let row_bottom = row_top + self.item_height(start);
-            if row_bottom >= visible_top {
-                break;
-            }
-            start += 1;
+        // Both edges are inclusive, including runs of zero-height rows.
+        // Only the row just before the first matching top can straddle
+        // the upper edge. A gap after it does not count as part of the row.
+        let mut start = self.item_offsets.partition_point(|&top| top < visible_top);
+        if start > 0 && self.item_offsets[start - 1] + self.item_height(start - 1) >= visible_top {
+            start -= 1;
         }
-
-        let mut end = start;
-        while end < child_count {
-            if self.item_offsets[end] > visible_bottom {
-                break;
-            }
-            end += 1;
-        }
-
+        let end = start + self.item_offsets[start..].partition_point(|&top| top <= visible_bottom);
         start..end
     }
 
@@ -5141,21 +5144,25 @@ impl VirtualScrollView {
 
     /// The height of each child: what `height` gives for it from its last
     /// measured height.
-    fn held_heights(&self) -> Vec<f32> {
+    fn estimate_heights(&mut self) {
         let estimate = self
             .item_height_estimate
             .as_ref()
             .expect("a view that estimates heights has an estimate");
-        (0..self.children.len())
-            .map(|index| {
-                let height = estimate(index, self.measured_heights.get(index).copied().flatten());
+        let heights = self
+            .measured_heights
+            .iter()
+            .enumerate()
+            .map(|(index, &measured)| {
+                let height = estimate(index, measured);
                 if height.is_finite() {
                     height.max(0.0)
                 } else {
                     0.0
                 }
-            })
-            .collect()
+            });
+        self.item_heights.clear();
+        self.item_heights.extend(heights);
     }
 
     /// The offsets, exclusive, the view can move to without bringing in a
@@ -5202,10 +5209,10 @@ impl VirtualScrollView {
         let from_scratch =
             std::mem::take(&mut self.measure_requested) | self.state.take_view_measure_requested();
         let stale = self
-            .visible_range
-            .clone()
-            .any(|index| self.stale_suspects.get(index).copied().unwrap_or(false));
-        self.stale_suspects.fill(false);
+            .stale_suspects
+            .iter()
+            .any(|index| self.visible_range.contains(index));
+        self.stale_suspects.clear();
         let uncovered = !self.has_measured(&self.visible_range);
         // A parent that keeps arranging the view where its measure does not
         // reach gets one more measure for that range, not one every frame.
@@ -5223,15 +5230,17 @@ impl VirtualScrollView {
 
     /// Lays the children out one under the other at the heights the layout
     /// holds for them.
-    fn place_estimated_items(&mut self) {
-        self.item_offsets.clear();
-        self.item_offsets.reserve(self.item_heights.len());
-        let mut content_height = 0.0;
-        for height in &self.item_heights {
-            self.item_offsets.push(content_height);
+    fn place_estimated_items(&mut self, from: usize) {
+        // Correcting a measured height leaves the preceding prefix intact.
+        let offsets = Rc::make_mut(&mut self.item_offsets);
+        let mut content_height = if from == 0 { 0.0 } else { offsets[from] };
+        offsets.truncate(from);
+        offsets.reserve(self.item_heights.len() - from);
+        for height in &self.item_heights[from..] {
+            offsets.push(content_height);
             content_height += height + self.spacing;
         }
-        if !self.item_offsets.is_empty() {
+        if !offsets.is_empty() {
             content_height -= self.spacing;
         }
         self.content_height = content_height;
@@ -5304,9 +5313,8 @@ impl VirtualScrollView {
         self.measured_widths.resize(count, 0.0);
         if commit {
             self.measured_in_pass.resize(count, 0);
-            self.stale_suspects.resize(count, false);
         }
-        self.item_heights = self.held_heights();
+        self.estimate_heights();
 
         // Where the view is, in the layout of the pass before this one.
         let offset = self.state.current_offset().y;
@@ -5365,7 +5373,7 @@ impl VirtualScrollView {
 
         // The estimates already tell whether the content overflows, so the
         // first width the children are measured at leaves room for the bar.
-        self.place_estimated_items();
+        self.place_estimated_items(0);
         let mut gutter = gutter_for(
             outer_size(0.0, self.content_height, 0.0),
             self.content_height,
@@ -5399,11 +5407,11 @@ impl VirtualScrollView {
             // children it then shows are measured too.
             range_height = viewport_height.max(self.arranged_viewport_height);
 
-            let mut measured = vec![false; count];
+            self.measured_now.clear();
+            self.measured_now.resize(count, false);
             // Measuring the children in range can bring others into range,
             // which are measured in turn; each child is measured once.
             loop {
-                self.place_estimated_items();
                 // The end is where the arrange will put it.
                 let max_offset = (self.content_height - range_height).max(0.0);
                 let offset_y = match place {
@@ -5416,9 +5424,9 @@ impl VirtualScrollView {
                 }
                 .clamp(0.0, max_offset);
                 self.offset_y = offset_y;
-                let mut changed = false;
+                let mut first_changed = None;
                 for index in self.visible_range_for_offset(range_height, offset_y) {
-                    if std::mem::replace(&mut measured[index], true) {
+                    if std::mem::replace(&mut self.measured_now[index], true) {
                         continue;
                     }
                     let child = &mut self.children.as_mut_slice()[index];
@@ -5428,9 +5436,12 @@ impl VirtualScrollView {
                         // it there, and a measure that is not from scratch
                         // returns its old size.
                         let last_pass = self.measured_in_pass[index];
-                        self.stale_suspects[index] |= last_pass != 0
+                        if last_pass != 0
                             && last_pass != self.layout_pass
-                            && !self.arranged_range.contains(&index);
+                            && !self.arranged_range.contains(&index)
+                        {
+                            self.stale_suspects.push(index);
+                        }
                         self.measured_in_pass[index] = self.layout_pass;
                         child.measure(ctx, child_constraints)
                     } else {
@@ -5440,16 +5451,20 @@ impl VirtualScrollView {
                     self.measured_heights[index] = Some(child_size.height);
                     if self.item_heights[index] != child_size.height {
                         self.item_heights[index] = child_size.height;
-                        changed = true;
+                        first_changed.get_or_insert(index);
                     }
                 }
-                if !changed {
+                let Some(index) = first_changed else {
                     break;
-                }
+                };
+                self.place_estimated_items(index);
             }
-            self.measured_now = measured;
 
-            let content_width = self.measured_widths.iter().copied().fold(0.0, f32::max);
+            let content_width = if constraints.max.width.is_finite() {
+                0.0
+            } else {
+                self.measured_widths.iter().copied().fold(0.0, f32::max)
+            };
             size = outer_size(content_width, self.content_height, gutter);
             let next = gutter_for(size, self.content_height);
             if next == gutter {
@@ -5635,6 +5650,23 @@ impl VirtualScrollView {
         let index = self.state.pending_virtual_item()?;
         let offset_y = self.item_offsets.get(index).copied()?;
         Some(self.visible_range_for_offset(self.state.viewport_size().height, offset_y))
+    }
+
+    /// Active and pending rows in document order, each visited once.
+    /// Distant jumps leave the entire intervening range unvisited.
+    fn child_ranges(&self) -> [Range<usize>; 2] {
+        let mut first = self.visible_range.clone();
+        let Some(mut second) = self.pending_visible_range() else {
+            return [first, 0..0];
+        };
+        if second.start < first.start {
+            std::mem::swap(&mut first, &mut second);
+        }
+        if first.end >= second.start {
+            [first.start..first.end.max(second.end), 0..0]
+        } else {
+            [first, second]
+        }
     }
 }
 
@@ -5888,13 +5920,15 @@ impl Widget for ScrollView {
                 measured.height
             },
         );
-        self.child.arrange(
-            ctx,
-            Rect::from_origin_size(
-                Point::new(bounds.x() - self.offset.x, bounds.y() - self.offset.y),
-                child_size,
-            ),
+        let content = Rect::from_origin_size(
+            Point::new(bounds.x() - self.offset.x, bounds.y() - self.offset.y),
+            child_size,
         );
+        if self.local_content {
+            self.child.child_mut().arrange_scroll_content(ctx, content);
+        } else {
+            self.child.arrange(ctx, content);
+        }
         let axes = self.scroll_axes();
         let max_offset = self.state.max_offset();
         if let Some(bars) = &mut self.bars {
@@ -6100,17 +6134,18 @@ impl Widget for VirtualScrollView {
                 ),
                 Size::new(available_width, f32::INFINITY),
             );
-            self.item_offsets.clear();
-            self.item_offsets.reserve(self.children.len());
+            let offsets = Rc::make_mut(&mut self.item_offsets);
+            offsets.clear();
+            offsets.reserve(self.children.len());
             let mut content_width: f32 = 0.0;
             let mut content_height = 0.0;
             for child in self.children.as_mut_slice() {
                 let child_size = child.measure(ctx, child_constraints);
-                self.item_offsets.push(content_height);
+                offsets.push(content_height);
                 content_width = content_width.max(child_size.width);
                 content_height += child_size.height + self.spacing;
             }
-            if !self.item_offsets.is_empty() {
+            if !offsets.is_empty() {
                 content_height -= self.spacing;
             }
             self.content_height = content_height;
@@ -6188,7 +6223,7 @@ impl Widget for VirtualScrollView {
         let viewport_width = viewport.width();
         let visible_range = self.visible_range.clone();
         let offset_y = self.offset_y;
-        let item_offsets = self.item_offsets[visible_range.clone()].to_vec();
+        let item_offsets = &self.item_offsets[visible_range.clone()];
         for (relative_index, child) in self.children.as_mut_slice()[visible_range]
             .iter_mut()
             .enumerate()
@@ -6267,13 +6302,8 @@ impl Widget for VirtualScrollView {
     }
 
     fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
-        let pending_range = self.pending_visible_range();
-        for (index, child) in self.children.as_slice().iter().enumerate() {
-            if self.visible_range.contains(&index)
-                || pending_range
-                    .as_ref()
-                    .is_some_and(|range| range.contains(&index))
-            {
+        for range in self.child_ranges() {
+            for child in &self.children.as_slice()[range] {
                 visitor.visit(child);
             }
         }
@@ -6283,14 +6313,8 @@ impl Widget for VirtualScrollView {
     }
 
     fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
-        let visible_range = self.visible_range.clone();
-        let pending_range = self.pending_visible_range();
-        for (index, child) in self.children.as_mut_slice().iter_mut().enumerate() {
-            if visible_range.contains(&index)
-                || pending_range
-                    .as_ref()
-                    .is_some_and(|range| range.contains(&index))
-            {
+        for range in self.child_ranges() {
+            for child in &mut self.children.as_mut_slice()[range] {
                 visitor.visit(child);
             }
         }
@@ -8945,6 +8969,140 @@ mod tests {
     }
 
     #[test]
+    fn shared_scroll_origin_keeps_input_ink_and_semantics_aligned() {
+        struct Row {
+            height: Signal<f32>,
+            pressed: Rc<RefCell<Vec<usize>>>,
+            index: usize,
+        }
+        impl Widget for Row {
+            fn accepts_focus(&self) -> bool {
+                self.index == 0
+            }
+            fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+                if let Event::Pointer(p) = event
+                    && p.kind == PointerEventKind::Down
+                    && ctx.phase() == EventPhase::Target
+                {
+                    assert!(ctx.bounds().contains(p.position));
+                    self.pressed.borrow_mut().push(self.index);
+                    if self.accepts_focus() {
+                        ctx.request_focus();
+                    }
+                    ctx.set_handled();
+                }
+            }
+            fn measure(&mut self, ctx: &mut MeasureCtx, limits: Constraints) -> Size {
+                limits.clamp(Size::new(80.0, ctx.observe(&self.height)))
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                ctx.fill_bounds(Color::WHITE);
+                if ctx.is_focused() {
+                    ctx.set_ime_composition_rect(ctx.bounds());
+                }
+            }
+            fn semantics(&self, ctx: &mut SemanticsCtx) {
+                ctx.push_named(SemanticsRole::Text, &self.index.to_string(), &[]);
+            }
+        }
+        for retained in [false, true] {
+            let height = Signal::new(40.0);
+            let pressed = Rc::new(RefCell::new(Vec::new()));
+            let mut content = Stack::vertical();
+            for index in 0..5 {
+                content.push(Row {
+                    height: height.clone(),
+                    pressed: pressed.clone(),
+                    index,
+                });
+            }
+            let mut view = ScrollView::vertical(content).local_content_layout(true);
+            if retained {
+                view = view.retain_content_layer();
+            }
+            let (mut runtime, window) =
+                build_runtime(SizedBox::new().size(Size::new(80.0, 40.0)).child(view));
+            let first = runtime.render(window).unwrap();
+            let initial = first
+                .semantics
+                .iter()
+                .find(|n| n.name.as_deref() == Some("1"))
+                .unwrap();
+            let content_id =
+                scroll_view_content_with_height(&runtime.widget_graph(window).unwrap(), 200.0).id;
+            let point = Point::new(12.0, 8.0);
+            runtime
+                .handle_event(
+                    window,
+                    Event::Pointer(PointerEvent::new(PointerEventKind::Down, point)),
+                )
+                .unwrap();
+            assert_eq!(
+                runtime.focused_widget(window).unwrap(),
+                first
+                    .semantics
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some("0"))
+                    .map(|n| n.id)
+            );
+            assert_eq!(
+                runtime
+                    .render(window)
+                    .unwrap()
+                    .ime_composition_rect
+                    .unwrap()
+                    .y(),
+                0.0
+            );
+            for (dy, offset, row_height, index) in [
+                (-40.5, 40.5, 40.0, 1),
+                (-40.5, 81.0, 40.0, 2),
+                (60.5, 20.5, 40.0, 0),
+                (-40.0, 60.5, 32.0, 2),
+            ] {
+                let mut scroll = PointerEvent::new(PointerEventKind::Scroll, point);
+                scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, dy)));
+                runtime
+                    .handle_event(window, Event::Pointer(scroll))
+                    .unwrap();
+                if row_height != height.get() {
+                    height.set(row_height);
+                }
+                let output = runtime.render(window).unwrap();
+                let graph = runtime.widget_graph(window).unwrap();
+                let node = graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == initial.id)
+                    .unwrap();
+                let current = output
+                    .semantics
+                    .iter()
+                    .find(|n| n.id == initial.id)
+                    .unwrap();
+                assert_eq!(current.bounds.y(), row_height - offset);
+                assert_eq!(node.bounds, current.bounds);
+                assert_eq!(node.geometry.paint_bounds, current.bounds);
+                assert_eq!(output.ime_composition_rect.unwrap().y(), -offset);
+                if retained && row_height == 40.0 {
+                    assert!(output.frame.layer_updates.iter().any(|update| {
+                        update.owner == content_id
+                            && update.kind == sui_scene::SceneLayerUpdateKind::Transform
+                    }));
+                }
+                runtime
+                    .handle_event(
+                        window,
+                        Event::Pointer(PointerEvent::new(PointerEventKind::Down, point)),
+                    )
+                    .unwrap();
+                assert_eq!(pressed.borrow().last(), Some(&index));
+            }
+            assert_eq!(initial.bounds.y(), 40.0);
+        }
+    }
+
+    #[test]
     fn scroll_view_hit_testing_tracks_retained_content_translation() {
         let presses = Rc::new(RefCell::new(vec![0usize; 2]));
         let (mut runtime, window_id) = build_runtime(
@@ -9781,6 +9939,108 @@ mod tests {
         runtime
             .handle_event(window_id, Event::Pointer(scroll))
             .unwrap();
+    }
+
+    #[test]
+    fn virtual_scroll_ranges_include_touching_edges_and_collapsed_rows() {
+        let heights = [0.0, 4.25, 0.0, 0.0, 5.75, 10.0, 0.0, 20.0, 0.0];
+        for gap in [0.0, 2.0] {
+            let mut view = EstimatedRows::new(heights.len(), 20.0).view().gap(gap);
+            view.item_heights = heights.to_vec();
+            view.place_estimated_items(0);
+            for overscan in [0.0, 0.25, 0.75] {
+                view = view.overscan_fraction(overscan);
+                for height in [0.0, 4.0, 20.0, f32::INFINITY] {
+                    let buffer = view.overscan(height);
+                    for step in 0..256 {
+                        let y = step as f32 / 4.0;
+                        let top = (y - buffer).max(0.0);
+                        let bottom = y + height + buffer;
+                        let expected =
+                            view.item_offsets
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, &offset)| {
+                                    (offset + heights[i] >= top && offset <= bottom).then_some(i)
+                                });
+                        assert!(
+                            view.visible_range_for_offset(height, y).eq(expected),
+                            "gap={gap} overscan={overscan} height={height} y={y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_scroll_height_corrections_leave_published_offsets_intact_until_commit() {
+        let mut view = EstimatedRows::new(4, 20.0).view().gap(2.0);
+        let state = view.state.clone();
+        assert_eq!(state.virtual_item_at(0.0), None);
+        view.item_heights = vec![20.0; 4];
+        view.place_estimated_items(0);
+        state.sync_virtual_item_offsets(&view.item_offsets);
+        assert_eq!(state.virtual_item_offset(3), Some(66.0));
+        view.item_heights[1] = 30.0;
+        view.place_estimated_items(1);
+        assert_eq!(view.item_offsets.as_slice(), &[0.0, 22.0, 54.0, 76.0]);
+        assert_eq!(view.content_height, 96.0);
+        assert_eq!(state.virtual_item_offset(3), Some(66.0));
+        assert_eq!(state.virtual_item_at(66.0), Some(3));
+        state.sync_virtual_item_offsets(&view.item_offsets);
+        assert_eq!(state.virtual_item_at(66.0), Some(2));
+        assert_eq!(state.virtual_item_offset(3), Some(76.0));
+    }
+
+    #[test]
+    fn virtual_scroll_visits_pending_and_active_rows_once_in_order() {
+        #[derive(Default)]
+        struct Ids(Vec<WidgetId>);
+        impl WidgetPodVisitor for Ids {
+            fn visit(&mut self, child: &WidgetPod) {
+                self.0.push(child.id());
+            }
+        }
+        impl WidgetPodMutVisitor for Ids {
+            fn visit(&mut self, child: &mut WidgetPod) {
+                self.0.push(child.id());
+            }
+        }
+        let mut view = EstimatedRows::new(128, 20.0).view().overscan_fraction(0.5);
+        view.item_heights = vec![20.0; 128];
+        view.place_estimated_items(0);
+        view.state.sync_metrics(
+            ScrollAxes::Vertical,
+            Size::new(80.0, 40.0),
+            Size::new(80.0, view.content_height),
+        );
+        view.visible_range = 40..48;
+        // Pending jumps before, within and after the active range.
+        for (item, pending) in [
+            (1, 0..5),
+            (40, 38..44),
+            (43, 41..47),
+            (48, 46..52),
+            (120, 118..124),
+            (200, 0..0),
+        ] {
+            view.state.scroll_to_item(item);
+            let expected = view
+                .children
+                .as_slice()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| (40..48).contains(i) || pending.contains(i))
+                .map(|(_, child)| child.id())
+                .collect::<Vec<_>>();
+            let mut ids = Ids::default();
+            view.visit_children(&mut ids);
+            assert_eq!(ids.0, expected);
+            ids.0.clear();
+            view.visit_children_mut(&mut ids);
+            assert_eq!(ids.0, expected);
+        }
     }
 
     #[test]

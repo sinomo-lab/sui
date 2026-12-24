@@ -1248,6 +1248,96 @@ mod scope_tests {
     }
 
     #[test]
+    fn clipped_layer_repaint_forgets_hidden_ink_and_restores_visible_bounds() {
+        struct Ink;
+        const INK: Rect = Rect::new(2.0, 3.0, 7.0, 8.0);
+        impl Widget for Ink {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                ctx.fill_rect(INK, Color::WHITE);
+            }
+        }
+        struct View {
+            clip: Signal<Rect>,
+            child: WidgetPod,
+        }
+        impl Widget for View {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn layer_options(&self) -> crate::LayerOptions {
+                crate::LayerOptions {
+                    paint_boundary: crate::PaintBoundaryMode::Explicit,
+                    ..Default::default()
+                }
+            }
+            fn measure(&mut self, ctx: &mut MeasureCtx, limits: Constraints) -> Size {
+                self.child.measure(ctx, limits)
+            }
+            fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+                self.child.arrange(ctx, bounds);
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                let clip = ctx.observe(&self.clip);
+                ctx.push_clip_rect(clip);
+                if ctx
+                    .paint_viewport()
+                    .unwrap()
+                    .intersection(self.child.bounds())
+                    .is_some()
+                {
+                    self.child.paint(ctx);
+                }
+                ctx.pop_clip();
+            }
+            fn visit_children(&self, v: &mut dyn WidgetPodVisitor) {
+                v.visit(&self.child);
+            }
+            fn visit_children_mut(&mut self, v: &mut dyn WidgetPodMutVisitor) {
+                v.visit(&mut self.child);
+            }
+        }
+        let bounds = Rect::new(0.0, 0.0, 30.0, 20.0);
+        let clip = Signal::new(bounds);
+        let child = WidgetPod::new(Ink);
+        let id = child.id();
+        let calls = Rc::new(Calls::default());
+        let root = Parent {
+            color: Signal::new(Color::BLACK),
+            caption: Signal::new(0),
+            calls: calls.clone(),
+            children: vec![WidgetPod::new(View {
+                clip: clip.clone(),
+                child,
+            })],
+            observe_in_measure: false,
+        };
+        let mut runtime = Application::new()
+            .window(WindowBuilder::new().root(root))
+            .build()
+            .unwrap();
+        let window = runtime.window_ids()[0];
+        for (visible, expected) in [(true, INK), (false, bounds), (true, INK)] {
+            clip.set(if visible {
+                bounds
+            } else {
+                Rect::new(50.0, 40.0, 5.0, 5.0)
+            });
+            runtime.render(window).unwrap();
+            let graph = runtime.widget_graph(window).unwrap();
+            let node = graph.nodes.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(node.geometry.paint_bounds, expected);
+            assert_eq!(
+                calls.paint.get(),
+                1,
+                "only the clipped layer should repaint"
+            );
+        }
+    }
+
+    #[test]
     fn parent_output_changes_preserve_children_and_independent_phases() {
         let color = Signal::new(Color::BLACK);
         let caption = Signal::new(0usize);

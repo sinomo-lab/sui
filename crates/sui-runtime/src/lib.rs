@@ -4449,6 +4449,14 @@ impl WindowState {
                 return self.paint_full_scene(dpi_info, text_system, font_registry, image_registry);
             }
 
+            // A viewport-dependent painter can omit children that were
+            // visible last frame. Forget their old ink; the graph falls
+            // back to current layout bounds for any omitted child.
+            if paint_ctx.used_viewport() {
+                for node in self.graph.subtree(widget_id) {
+                    paint_bounds_by_widget.remove(&node.id);
+                }
+            }
             let (layer_scene, layer_images, layer_paint_bounds, layer_ime_composition_rect) =
                 paint_ctx.into_parts();
             let Some(descriptor) =

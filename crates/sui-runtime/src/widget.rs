@@ -1167,6 +1167,9 @@ impl<K, T> Default for KeyedChildren<K, T> {
 pub struct WidgetPod {
     id: WidgetId,
     layout_state: LayoutState,
+    // A transformed coordinate space is distinct even at identity. Keep
+    // the pointer-aligned space outside the scalar layout state.
+    parent_space: ParentSpace,
     probe_cache: Option<Box<ProbeCache>>,
     query_context: Option<crate::measure_cache::QueryContext>,
     last_probe_invalidation: u64,
@@ -1220,13 +1223,26 @@ struct ProbeCache {
     intrinsics: [Option<(f32, IntrinsicSize)>; 2],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// All flat descendants in an opt-in scrolling subtree share the same
+/// displacement from the arrangement that established their geometry.
+#[derive(Debug)]
+struct ScrollOrigin {
+    owner: WidgetId,
+    delta: Cell<Vector>,
+    has_transform: Cell<bool>,
+}
+
+#[derive(Debug)]
+enum ParentSpace {
+    Flat,
+    Transformed(Transform),
+    Scrolled(Rc<ScrollOrigin>),
+}
+
+#[derive(Debug)]
 struct LayoutState {
     measured_size: Size,
     arranged_bounds: Rect,
-    // Some marks a separate coordinate space, even when its origin happens
-    // to coincide with its parent's and the transform is the identity.
-    relative_presentation_transform: Option<Transform>,
     presentation_transform: Transform,
     last_constraints: Constraints,
     measure_valid: bool,
@@ -1238,7 +1254,6 @@ impl Default for LayoutState {
         Self {
             measured_size: Size::ZERO,
             arranged_bounds: Rect::ZERO,
-            relative_presentation_transform: None,
             presentation_transform: Transform::IDENTITY,
             last_constraints: Constraints::default(),
             measure_valid: false,
@@ -1265,6 +1280,7 @@ impl WidgetPod {
         Self {
             id: WidgetId::new(NEXT_WIDGET_ID.fetch_add(1, Ordering::Relaxed)),
             layout_state: LayoutState::default(),
+            parent_space: ParentSpace::Flat,
             probe_cache: None,
             query_context: None,
             last_probe_invalidation: 0,
@@ -1343,8 +1359,23 @@ impl WidgetPod {
         self.visit_children(&mut visitor);
     }
 
-    pub const fn bounds(&self) -> Rect {
-        self.layout_state.arranged_bounds
+    /// Current bounds in the parent's drawing coordinates. A scroll may
+    /// have moved the entire subtree since the last arrangement.
+    pub fn bounds(&self) -> Rect {
+        match &self.parent_space {
+            ParentSpace::Scrolled(origin) => self
+                .layout_state
+                .arranged_bounds
+                .translate(origin.delta.get()),
+            _ => self.layout_state.arranged_bounds,
+        }
+    }
+
+    fn store_bounds(&mut self, bounds: Rect) {
+        self.layout_state.arranged_bounds = match &self.parent_space {
+            ParentSpace::Scrolled(origin) => bounds.translate(Vector::ZERO - origin.delta.get()),
+            _ => bounds,
+        };
     }
 
     pub const fn measured_size(&self) -> Size {
@@ -1356,9 +1387,9 @@ impl WidgetPod {
     }
 
     pub fn set_bounds(&mut self, bounds: Rect) {
-        let delta = bounds.origin - self.layout_state.arranged_bounds.origin;
+        let delta = bounds.origin - self.bounds().origin;
         crate::layout_work::record(|work| work.translations += u64::from(delta != Vector::ZERO));
-        self.layout_state.arranged_bounds = bounds;
+        self.store_bounds(bounds);
         self.layout_state.measured_size = bounds.size;
         self.layout_state.arrange_valid = true;
         self.translate_descendants(delta);
@@ -1603,7 +1634,7 @@ impl WidgetPod {
             work.first_measures += u64::from(!self.layout_state.measure_valid);
         });
 
-        let mut child_ctx = parent_ctx.child(self.id, self.layout_state.arranged_bounds, force);
+        let mut child_ctx = parent_ctx.child(self.id, self.bounds(), force);
         child_ctx.probing = probing;
         child_ctx.set_inherited(self.inherited.clone());
         if scope_changed {
@@ -1700,7 +1731,7 @@ impl WidgetPod {
         }
         crate::layout_work::record(|work| work.intrinsic_executions += 1);
         let force = parent_ctx.child_force();
-        let mut child_ctx = parent_ctx.child(self.id, self.layout_state.arranged_bounds, force);
+        let mut child_ctx = parent_ctx.child(self.id, self.bounds(), force);
         child_ctx.probing = true;
         child_ctx.set_inherited(self.inherited.clone());
         // The default intrinsic implementation invokes Widget::measure directly.
@@ -1740,11 +1771,7 @@ impl WidgetPod {
     /// usually with [`Self::measured_size`]. A value that is not finite
     /// counts as none.
     pub fn first_baseline(&self, parent_ctx: &MeasureCtx, size: Size) -> Option<f32> {
-        let mut ctx = parent_ctx.child(
-            self.id,
-            self.layout_state.arranged_bounds,
-            parent_ctx.child_force(),
-        );
+        let mut ctx = parent_ctx.child(self.id, self.bounds(), parent_ctx.child_force());
         // The widget reads the values it inherits, its own among them, as
         // it does when it is measured.
         ctx.set_inherited(self.inherited.clone());
@@ -1754,7 +1781,44 @@ impl WidgetPod {
     }
 
     pub fn arrange(&mut self, parent_ctx: &mut ArrangeCtx, bounds: Rect) {
-        self.arrange_with_transform(parent_ctx, bounds, None);
+        self.arrange_with_transform(parent_ctx, bounds, None, parent_ctx.scroll_origin.clone());
+    }
+
+    /// Arrange content whose only response to a changed origin is to move
+    /// its children together. Pure scrolls update one shared displacement.
+    /// Descendants must be arranged through their pods and must not need
+    /// an arrange callback for a translation alone. Size and measurement
+    /// changes, explicit rearrangements and transforms keep the full path.
+    pub fn arrange_scroll_content(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        if ctx.scroll_origin.is_some() || !ctx.presentation_transform().is_identity() {
+            self.arrange(ctx, bounds);
+            return;
+        }
+        let origin = match &self.parent_space {
+            ParentSpace::Scrolled(origin) if origin.owner == self.id => {
+                if !origin.has_transform.get()
+                    && self.layout_state.arrange_valid
+                    && self.layout_state.arranged_bounds.size == bounds.size
+                    && !ctx.scope().must_rearrange(self.id)
+                {
+                    let delta = bounds.origin - self.layout_state.arranged_bounds.origin;
+                    crate::layout_work::record(|work| {
+                        work.arrange_requests += 1;
+                        work.arrange_cache_hits += 1;
+                        work.translations += u64::from(delta != origin.delta.get());
+                    });
+                    origin.delta.set(delta);
+                    return;
+                }
+                Rc::clone(origin)
+            }
+            _ => Rc::new(ScrollOrigin {
+                owner: self.id,
+                delta: Cell::new(Vector::ZERO),
+                has_transform: Cell::new(false),
+            }),
+        };
+        self.arrange_with_transform(ctx, bounds, None, Some(origin));
     }
 
     /// Arrange this widget in parent coordinates and apply an affine transform
@@ -1765,7 +1829,12 @@ impl WidgetPod {
         bounds: Rect,
         transform: Transform,
     ) {
-        self.arrange_with_transform(parent_ctx, bounds, Some(transform));
+        if let Some(origin) = &parent_ctx.scroll_origin {
+            // A transform has its own axes. Keep propagating translations
+            // explicitly when the subtree mixes coordinate spaces.
+            origin.has_transform.set(true);
+        }
+        self.arrange_with_transform(parent_ctx, bounds, Some(transform), None);
     }
 
     fn arrange_with_transform(
@@ -1773,15 +1842,27 @@ impl WidgetPod {
         parent_ctx: &mut ArrangeCtx,
         bounds: Rect,
         transform: Option<Transform>,
+        scroll_origin: Option<Rc<ScrollOrigin>>,
     ) {
         crate::layout_work::record(|work| work.arrange_requests += 1);
         let parent_transform = parent_ctx.presentation_transform();
         let presentation_transform =
             transform.map_or(parent_transform, |t| t.then(parent_transform));
-        self.layout_state.relative_presentation_transform = transform;
-        if self.layout_state.arrange_valid
+        let previous = self.bounds();
+        let same_origin = match (&self.parent_space, &scroll_origin) {
+            (ParentSpace::Scrolled(old), Some(new)) => Rc::ptr_eq(old, new),
+            (ParentSpace::Scrolled(_), None) | (_, Some(_)) => false,
+            _ => true,
+        };
+        self.parent_space = match (&scroll_origin, transform) {
+            (Some(origin), _) => ParentSpace::Scrolled(Rc::clone(origin)),
+            (_, Some(transform)) => ParentSpace::Transformed(transform),
+            _ => ParentSpace::Flat,
+        };
+        if same_origin
+            && self.layout_state.arrange_valid
             && !parent_ctx.scope().must_rearrange(self.id)
-            && self.layout_state.arranged_bounds == bounds
+            && previous == bounds
         {
             if self.layout_state.presentation_transform != presentation_transform {
                 self.layout_state.presentation_transform = presentation_transform;
@@ -1794,10 +1875,10 @@ impl WidgetPod {
             return;
         }
         crate::layout_work::record(|work| work.arrange_executions += 1);
-        let size_changed = self.layout_state.arranged_bounds.size != bounds.size;
-        let delta = bounds.origin - self.layout_state.arranged_bounds.origin;
+        let size_changed = previous.size != bounds.size;
+        let delta = bounds.origin - previous.origin;
         crate::layout_work::record(|work| work.translations += u64::from(delta != Vector::ZERO));
-        self.layout_state.arranged_bounds = bounds;
+        self.store_bounds(bounds);
         self.layout_state.presentation_transform = presentation_transform;
         self.layout_state.arrange_valid = true;
         self.translate_descendants(delta);
@@ -1810,6 +1891,7 @@ impl WidgetPod {
             self.layout_state.presentation_transform,
             Rc::clone(parent_ctx.scope_rc()),
         );
+        child_ctx.scroll_origin = scroll_origin;
         child_ctx.inherited = self.inherited.clone();
         child_ctx.invalidations = parent_ctx.spare_invalidations.pop().unwrap_or_default();
         child_ctx.spare_invalidations = std::mem::take(&mut parent_ctx.spare_invalidations);
@@ -1851,6 +1933,9 @@ impl WidgetPod {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
             relative_transform(presentation_transform, parent_ctx.presentation_transform());
+        let layered = emit_layer
+            && presentation_transform.is_identity()
+            && self.current_layer_options().emits_layer();
         let output_cache = parent_ctx.output_cache.as_ref().and_then(|cache| {
             let reusable = self.widget.supports_output_reuse();
             parent_ctx.output_reusable &= reusable;
@@ -1864,12 +1949,7 @@ impl WidgetPod {
             .as_ref()
             .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system));
         let cached = match cached {
-            Some((hit, delta))
-                if relative_transform.is_identity()
-                    && !(emit_layer
-                        && presentation_transform.is_identity()
-                        && self.current_layer_options().emits_layer()) =>
-            {
+            Some((hit, delta)) if relative_transform.is_identity() && !layered => {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
                 match hit {
                     crate::output_cache::CachedPaint::Scene(fragment) => {
@@ -1879,7 +1959,7 @@ impl WidgetPod {
                                 .scene
                                 .paint_bounds()
                                 .map(|b| b.translate(delta))
-                                .unwrap_or(self.layout_state.arranged_bounds),
+                                .unwrap_or(self.bounds()),
                         );
                         parent_ctx.scene.append_translated(&fragment.scene, delta);
                         parent_ctx.append_moved_bounds(&fragment.bounds, delta);
@@ -1925,13 +2005,15 @@ impl WidgetPod {
                     (scene, Vec::new(), bounds, ime)
                 }
             } else {
-                let mut child_ctx = parent_ctx.child(
-                    self.id,
-                    self.layout_state.arranged_bounds,
-                    presentation_transform,
-                );
+                let mut child_ctx =
+                    parent_ctx.child(self.id, self.bounds(), presentation_transform);
                 child_ctx.inherited = self.inherited.clone();
                 child_ctx.output_cache = output_cache.clone();
+                // A layer can be translated independently of the clip
+                // containing it. Only flat children share that viewport.
+                if !layered && relative_transform.is_identity() {
+                    child_ctx.inherited_clip = parent_ctx.active_clip();
+                }
                 crate::layout_work::record(|work| work.paint_executions += 1);
                 let started = start_widget_timing();
                 let observations = ObservationScope::new(
@@ -1974,14 +2056,11 @@ impl WidgetPod {
             ime_composition_rect =
                 ime_composition_rect.map(|bounds| relative_transform.transform_rect_bbox(bounds));
         }
-        let paint_bounds = scene.paint_bounds().unwrap_or_else(|| {
-            relative_transform.transform_rect_bbox(self.layout_state.arranged_bounds)
-        });
+        let paint_bounds = scene
+            .paint_bounds()
+            .unwrap_or_else(|| relative_transform.transform_rect_bbox(self.bounds()));
         parent_ctx.record_widget_paint_bounds(self.id, paint_bounds);
-        if emit_layer
-            && presentation_transform.is_identity()
-            && self.current_layer_options().emits_layer()
-        {
+        if layered {
             parent_ctx.push_layer(
                 self.build_layer_descriptor(&scene, parent_ctx.frame_time),
                 scene,
@@ -2064,7 +2143,7 @@ impl WidgetPod {
             widget_id: self.id,
             root_widget_id: parent_ctx.root_widget_id,
             focused_widget_id: parent_ctx.focused_widget_id,
-            bounds: self.layout_state.arranged_bounds,
+            bounds: self.bounds(),
             presentation_transform,
             nodes: std::mem::take(&mut parent_ctx.nodes),
             start,
@@ -2322,7 +2401,7 @@ impl WidgetPod {
         let mut ctx = EventCtx::new(
             window_id,
             self.id,
-            self.layout_state.arranged_bounds,
+            self.bounds(),
             dpi_info,
             current_time,
             phase,
@@ -2372,7 +2451,7 @@ impl WidgetPod {
         let mut ctx = EventCtx::new(
             window_id,
             self.id,
-            self.layout_state.arranged_bounds,
+            self.bounds(),
             dpi_info,
             current_time,
             EventPhase::Target,
@@ -2398,7 +2477,7 @@ impl WidgetPod {
         let mut ctx = EventCtx::new(
             window_id,
             self.id,
-            self.layout_state.arranged_bounds,
+            self.bounds(),
             dpi_info,
             current_time,
             EventPhase::Target,
@@ -2436,7 +2515,7 @@ impl WidgetPod {
         let mut ctx = EventCtx::new(
             window_id,
             self.id,
-            self.layout_state.arranged_bounds,
+            self.bounds(),
             dpi_info,
             current_time,
             EventPhase::Target,
@@ -2480,7 +2559,7 @@ impl WidgetPod {
             .inverse()
             .unwrap_or(Transform::IDENTITY)
             .transform_point(point);
-        let bounds = self.layout_state.arranged_bounds;
+        let bounds = self.bounds();
         if let Some(taken) = self.widget.capture_cursor_at(bounds, local) {
             return Some(PathCursor {
                 cursor: Some(taken),
@@ -2573,10 +2652,10 @@ impl WidgetPod {
     }
 
     fn reproject_presentation_subtree(&mut self, parent_transform: Transform) {
-        self.layout_state.presentation_transform = self
-            .layout_state
-            .relative_presentation_transform
-            .map_or(parent_transform, |t| t.then(parent_transform));
+        self.layout_state.presentation_transform = match self.parent_space {
+            ParentSpace::Transformed(t) => t.then(parent_transform),
+            _ => parent_transform,
+        };
         let mut visitor = ReprojectPresentationVisitor {
             parent_transform: self.layout_state.presentation_transform,
         };
@@ -2589,27 +2668,15 @@ impl WidgetPod {
         frame_time: f64,
     ) -> SceneLayerDescriptor {
         let options = self.current_layer_options();
-        SceneLayerDescriptor::new(
-            SceneLayerId::from_widget(self.id),
-            self.id,
-            self.layout_state.arranged_bounds,
-        )
-        .with_content_bounds(
-            scene
-                .content_bounds()
-                .unwrap_or(self.layout_state.arranged_bounds),
-        )
-        .with_paint_bounds(
-            scene
-                .paint_bounds()
-                .unwrap_or(self.layout_state.arranged_bounds),
-        )
-        .with_properties(self.current_layer_properties(frame_time))
-        .with_clip_to_ancestors(matches!(
-            options.composition_mode,
-            LayerCompositionMode::Normal
-        ))
-        .with_composition_mode(options.composition_mode)
+        SceneLayerDescriptor::new(SceneLayerId::from_widget(self.id), self.id, self.bounds())
+            .with_content_bounds(scene.content_bounds().unwrap_or(self.bounds()))
+            .with_paint_bounds(scene.paint_bounds().unwrap_or(self.bounds()))
+            .with_properties(self.current_layer_properties(frame_time))
+            .with_clip_to_ancestors(matches!(
+                options.composition_mode,
+                LayerCompositionMode::Normal
+            ))
+            .with_composition_mode(options.composition_mode)
     }
 
     pub(crate) fn current_layer_options(&self) -> LayerOptions {
@@ -2648,8 +2715,7 @@ impl WidgetPod {
     /// the widget is gone.
     pub(crate) fn layer_hit_test_for(&mut self, target: WidgetId, point: Point) -> Option<bool> {
         self.find_mut(target, &mut |pod| {
-            pod.widget
-                .layer_hit_test(pod.layout_state.arranged_bounds, point)
+            pod.widget.layer_hit_test(pod.bounds(), point)
         })
     }
 
@@ -2680,11 +2746,10 @@ struct TranslateVisitor {
 
 impl WidgetPodMutVisitor for TranslateVisitor {
     fn visit(&mut self, child: &mut WidgetPod) {
-        if let Some(relative) = child.layout_state.relative_presentation_transform {
+        if let ParentSpace::Transformed(relative) = &mut child.parent_space {
             // Move the transformed coordinate space in parent units. Its
             // contents retain their own local positions, even under zoom.
-            child.layout_state.relative_presentation_transform =
-                Some(relative.then(Transform::translation_vector(self.delta)));
+            *relative = relative.then(Transform::translation_vector(self.delta));
             child.reproject_presentation_subtree(self.parent_transform);
         } else {
             child.translate_subtree(self.delta);
@@ -3908,6 +3973,7 @@ pub struct ArrangeCtx {
     current_time: f64,
     presentation_transform: Transform,
     scope: Rc<ArrangeScope>,
+    scroll_origin: Option<Rc<ScrollOrigin>>,
     invalidations: Vec<InvalidationRequest>,
     // A freshly arranged subtree emits paint requests at every level.
     // Pass empty storage between siblings while keeping their requests local.
@@ -3971,6 +4037,7 @@ impl ArrangeCtx {
             current_time,
             presentation_transform,
             scope,
+            scroll_origin: None,
             invalidations: Vec::new(),
             spare_invalidations: Vec::new(),
             wake_requests: Vec::new(),
@@ -4182,6 +4249,7 @@ struct PaintResources {
     text_system: Arc<TextSystem>,
     font_registry: Arc<FontRegistry>,
     image_registry: Arc<ImageRegistry>,
+    viewport_used: Cell<bool>,
     // Empty storage shared only by this paint traversal. No borrow is
     // held across a widget callback or a nested paint.
     spare: std::cell::RefCell<Vec<PaintBuffers>>,
@@ -4205,6 +4273,7 @@ pub struct PaintCtx {
     dpi_info: DpiInfo,
     resources: Rc<PaintResources>,
     scene: Scene,
+    inherited_clip: Option<Rect>,
     images: Vec<(ImageHandle, PaintImageResource)>,
     /// Every painted widget's bounds, in paint order; a later entry for the
     /// same widget replaces an earlier one. Children append to their parent,
@@ -4300,6 +4369,7 @@ impl PaintCtx {
                 text_system,
                 font_registry,
                 image_registry,
+                viewport_used: Cell::new(false),
                 spare: Default::default(),
             }),
             Transform::IDENTITY,
@@ -4340,6 +4410,7 @@ impl PaintCtx {
             dpi_info,
             resources,
             scene: buffers.scene,
+            inherited_clip: None,
             images: Vec::new(),
             widget_paint_bounds: buffers.bounds,
             ime_composition_rect: None,
@@ -4728,6 +4799,32 @@ impl PaintCtx {
             .push(SceneCommand::PushClipPath { path: path.into() });
     }
 
+    fn active_clip(&self) -> Option<Rect> {
+        if !self.presentation_transform.is_identity() {
+            return None;
+        }
+        self.scene.current_clip_bounds(self.inherited_clip)
+    }
+
+    /// The conservative bounds of the current paint clip in drawing
+    /// coordinates. `None` means the extent is unknown and all content
+    /// must be painted. Independently moving layers start a new scope.
+    ///
+    /// Only omit output whose entire ink (including overhang and effects)
+    /// lies outside these bounds. Do not skip callbacks with side effects.
+    /// Reading this makes the fragment and its ancestors ineligible for
+    /// reuse, since a later scroll can expose different content.
+    pub fn paint_viewport(&mut self) -> Option<Rect> {
+        self.output_reusable = false;
+        let clip = self.active_clip()?;
+        self.resources.viewport_used.set(true);
+        Some(clip)
+    }
+
+    pub(crate) fn used_viewport(&self) -> bool {
+        self.resources.viewport_used.get()
+    }
+
     pub fn push_clip_rect(&mut self, rect: Rect) {
         self.scene.push(SceneCommand::PushClip { rect });
     }
@@ -4759,6 +4856,7 @@ impl PaintCtx {
         let mut child_ctx = self.child(self.widget_id, self.bounds, presentation_transform);
         child_ctx.inherited = self.inherited.clone();
         let output = paint(&mut child_ctx);
+        self.output_reusable &= child_ctx.output_reusable;
         let (scene, images, mut widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();
 
         if !scene.commands().is_empty() {
@@ -5229,6 +5327,56 @@ mod tests {
             std::sync::Arc::new(FontRegistry::new()),
             std::sync::Arc::new(ImageRegistry::new()),
         )
+    }
+
+    #[test]
+    fn paint_viewport_follows_flat_children_but_not_layers_or_transforms() {
+        struct Read(Rc<Cell<Option<Rect>>>);
+        impl Widget for Read {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                self.0.set(ctx.paint_viewport());
+                ctx.fill_bounds(Color::WHITE);
+            }
+        }
+        let seen = Rc::new(Cell::new(None));
+        let mut child = WidgetPod::new(Read(seen.clone()));
+        let outer = Rect::new(2.0, 4.0, 20.0, 30.0);
+        child.set_bounds(outer);
+        let mut paint = PaintCtx::new(
+            WindowId::new(11),
+            WidgetId::new(4),
+            outer,
+            None,
+            DpiInfo::default(),
+            Arc::new(TextSystem::new()),
+            Arc::default(),
+            Arc::default(),
+        );
+        let cache = crate::output_cache::OutputCache::shared();
+        paint.output_cache = crate::output_cache::OutputCache::paint_scope(&cache);
+        paint.push_clip_rect(outer);
+        child.paint(&mut paint);
+        assert_eq!(seen.get(), Some(outer));
+        assert!(paint.used_viewport());
+        assert!(!paint.output_reusable);
+        paint.push_clip_rect(Rect::new(10.0, 12.0, 20.0, 30.0));
+        child.paint(&mut paint);
+        assert_eq!(seen.get(), Some(Rect::new(10.0, 12.0, 12.0, 22.0)));
+        paint.push_transform(Transform::translation(0.0, 5.0));
+        child.paint(&mut paint);
+        assert_eq!(seen.get(), None);
+        paint.pop_transform();
+        paint.pop_clip();
+        paint.push_clip_rect(Rect::new(80.0, 60.0, 1.0, 1.0));
+        child.paint(&mut paint);
+        assert_eq!(seen.get(), Some(Rect::ZERO));
+        paint.pop_clip();
+        child.force_paint_boundary = true;
+        child.paint(&mut paint);
+        assert_eq!(seen.get(), None);
     }
 
     #[test]
@@ -6282,6 +6430,82 @@ mod tests {
             SceneCommand::FillRect { .. }
         ));
         assert_eq!(semantics.nodes().len(), 1);
+    }
+
+    #[test]
+    fn shared_origin_moves_flat_content_and_detaches_on_reparenting() {
+        struct Content {
+            child: WidgetPod,
+            zoom: bool,
+            calls: Rc<std::cell::Cell<usize>>,
+        }
+        impl Widget for Content {
+            fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+                self.calls.set(self.calls.get() + 1);
+                if self.zoom {
+                    self.child.arrange_transformed(
+                        ctx,
+                        Rect::from_origin_size(Point::ZERO, bounds.size),
+                        Transform::scale(0.5, 0.5)
+                            .then(Transform::translation_vector(bounds.origin.to_vector())),
+                    );
+                } else {
+                    self.child.arrange(ctx, bounds);
+                }
+            }
+            fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+                visitor.visit(&self.child);
+            }
+            fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+                visitor.visit(&mut self.child);
+            }
+        }
+        struct CheckChild(Rect);
+        impl WidgetPodVisitor for CheckChild {
+            fn visit(&mut self, child: &WidgetPod) {
+                let actual = child
+                    .layout_state
+                    .presentation_transform
+                    .transform_rect_bbox(child.bounds());
+                assert_eq!(actual, self.0);
+            }
+        }
+        let mut ctx = ArrangeCtx::new_scoped_at(
+            WindowId::new(1),
+            WidgetId::new(2),
+            DpiInfo::default(),
+            0.0,
+            Rc::new(super::ArrangeScope::scoped(Default::default())),
+        );
+        for zoom in [false, true] {
+            let calls = Rc::new(std::cell::Cell::new(0));
+            let mut pod = WidgetPod::new(Content {
+                child: WidgetPod::new(BoundsLeaf),
+                zoom,
+                calls: calls.clone(),
+            });
+            let bounds = |y| Rect::new(10.0, y, 32.0, 80.0);
+            let child = |y| {
+                if zoom {
+                    Rect::new(10.0, y, 16.0, 40.0)
+                } else {
+                    bounds(y)
+                }
+            };
+            for y in [0.0, -25.5, -10.25] {
+                pod.arrange_scroll_content(&mut ctx, bounds(y));
+                assert_eq!(pod.bounds(), bounds(y));
+                pod.visit_children(&mut CheckChild(child(y)));
+            }
+            assert_eq!(calls.get(), if zoom { 3 } else { 1 });
+            // The new parent can have the same bounds. Drop the old space
+            // even in that case, then translate the subtree normally.
+            pod.arrange(&mut ctx, bounds(-10.25));
+            assert!(matches!(pod.parent_space, super::ParentSpace::Flat));
+            pod.arrange(&mut ctx, bounds(16.0));
+            pod.visit_children(&mut CheckChild(child(16.0)));
+            assert_eq!(calls.get(), if zoom { 5 } else { 3 });
+        }
     }
 
     #[test]
