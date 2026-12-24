@@ -1,13 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     sync::{
-        Arc, Mutex, OnceLock, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        Arc, Mutex, MutexGuard, RwLock, Weak,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use sui_core::{InvalidationKind, InvalidationRequest, InvalidationTarget, WidgetId, WindowId};
 use sui_reactive::{Change, Observable, Observer, SourceId, Subscription};
 
@@ -120,17 +119,17 @@ impl ReactiveInvalidationHub {
     }
 }
 
-fn window_hubs() -> &'static RwLock<HashMap<WindowId, Weak<ReactiveInvalidationHub>>> {
-    static WINDOW_HUBS: OnceLock<RwLock<HashMap<WindowId, Weak<ReactiveInvalidationHub>>>> =
-        OnceLock::new();
-    WINDOW_HUBS.get_or_init(|| RwLock::new(HashMap::new()))
-}
+static WINDOW_HUBS: RwLock<FxHashMap<WindowId, Weak<ReactiveInvalidationHub>>> =
+    RwLock::new(FxHashMap::with_hasher(FxBuildHasher));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct WidgetSubscriptionKey {
     window_id: WindowId,
     source_id: SourceId,
     kind: InvalidationKind,
+    // A source may also be observed by the same widget for an ordinary
+    // measure. Keep both contracts so the broader request always wins.
+    structure_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -352,32 +351,67 @@ impl Subscriptions {
     }
 }
 
-type WidgetSubscriptions = FxHashMap<WidgetId, Subscriptions>;
+// An empty bucket lets a new or unsubscribed widget skip the registry lock
+// on first read and drop. Phase bits alone cannot prove this: event and
+// command observers can subscribe outside an ObservationScope. Cap the
+// index at 32 KiB on 64-bit hosts. Collisions only cost an extra lookup.
+const SUBSCRIPTION_BUCKETS: usize = 4096;
+static OCCUPANCY: [AtomicUsize; SUBSCRIPTION_BUCKETS] =
+    [const { AtomicUsize::new(0) }; SUBSCRIPTION_BUCKETS];
+
+fn occupancy(widget: WidgetId) -> &'static AtomicUsize {
+    &OCCUPANCY[widget.get() as usize % SUBSCRIPTION_BUCKETS]
+}
+
+struct WidgetSubscriptions {
+    by_widget: FxHashMap<WidgetId, Subscriptions>,
+}
+
+impl WidgetSubscriptions {
+    // One count per widget, regardless of source count. The registry mutex
+    // serializes writers; only the empty-bucket check runs outside it.
+    fn for_widget(&mut self, widget: WidgetId) -> &mut Subscriptions {
+        self.by_widget.entry(widget).or_insert_with(|| {
+            let count = occupancy(widget);
+            count.store(count.load(Ordering::Relaxed) + 1, Ordering::Release);
+            Subscriptions::default()
+        })
+    }
+
+    fn remove(&mut self, widget: WidgetId) -> Option<Subscriptions> {
+        let removed = self.by_widget.remove(&widget)?;
+        let count = occupancy(widget);
+        count.store(count.load(Ordering::Relaxed) - 1, Ordering::Release);
+        Some(removed)
+    }
+}
+
+fn lock_subscriptions() -> MutexGuard<'static, WidgetSubscriptions> {
+    static REGISTRY: Mutex<WidgetSubscriptions> = Mutex::new(WidgetSubscriptions {
+        by_widget: FxHashMap::with_hasher(FxBuildHasher),
+    });
+    REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn remove_subscriptions(
     widget: WidgetId,
     remove: impl FnMut(&WidgetSubscriptionKey, &mut WidgetSubscription) -> bool,
 ) {
     let removed = {
-        let mut all = widget_subscriptions()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(subscriptions) = all.get_mut(&widget) else {
+        let mut all = lock_subscriptions();
+        let Some(subscriptions) = all.by_widget.get_mut(&widget) else {
             return;
         };
         let removed = subscriptions.extract(remove);
         if subscriptions.len() == 0 {
-            all.remove(&widget);
+            all.remove(widget);
         }
         removed
     };
     // A custom observable's release hook may call back into the registry.
     drop(removed);
-}
-
-fn widget_subscriptions() -> &'static Mutex<WidgetSubscriptions> {
-    static WIDGET_SUBSCRIPTIONS: OnceLock<Mutex<WidgetSubscriptions>> = OnceLock::new();
-    WIDGET_SUBSCRIPTIONS.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn is_local_output_observation(kind: InvalidationKind, phases: u8) -> bool {
@@ -393,24 +427,24 @@ fn is_local_output_observation(kind: InvalidationKind, phases: u8) -> bool {
 }
 
 pub(crate) fn register_window(window_id: WindowId, hub: &Arc<ReactiveInvalidationHub>) {
-    window_hubs()
+    WINDOW_HUBS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(window_id, Arc::downgrade(hub));
 }
 
 pub(crate) fn unregister_window(window_id: WindowId) {
-    window_hubs()
+    WINDOW_HUBS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&window_id);
 }
 
 pub(crate) fn clear_widget(widget_id: WidgetId) {
-    let removed = widget_subscriptions()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&widget_id);
+    if occupancy(widget_id).load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let removed = lock_subscriptions().remove(widget_id);
     drop(removed);
 }
 
@@ -429,9 +463,8 @@ pub(crate) fn clear_probe_observations(widget_id: WidgetId, observed: &Cell<u8>)
 
 #[cfg(test)]
 pub(crate) fn subscription_count(widget_id: WidgetId) -> usize {
-    widget_subscriptions()
-        .lock()
-        .unwrap()
+    lock_subscriptions()
+        .by_widget
         .get(&widget_id)
         .map_or(0, Subscriptions::len)
 }
@@ -457,17 +490,42 @@ pub(crate) fn track<T, O>(
 ) where
     O: Observable<T> + ?Sized,
 {
+    subscribe(window_id, widget_id, observable, kind, false);
+}
+
+pub(crate) fn observe_structure<T, O>(window_id: WindowId, widget_id: WidgetId, observable: &O) -> T
+where
+    O: Observable<T> + ?Sized,
+{
+    subscribe(
+        window_id,
+        widget_id,
+        observable,
+        InvalidationKind::Measure,
+        true,
+    );
+    observable.get()
+}
+
+fn subscribe<T, O>(
+    window_id: WindowId,
+    widget_id: WidgetId,
+    observable: &O,
+    kind: InvalidationKind,
+    structure_only: bool,
+) where
+    O: Observable<T> + ?Sized,
+{
     let key = WidgetSubscriptionKey {
         window_id,
         source_id: observable.source_id(),
         kind,
+        structure_only,
     };
     let phase = record_observation(key, widget_id);
-    let displaced = {
-        let mut all = widget_subscriptions()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entries) = all.get_mut(&widget_id) {
+    if occupancy(widget_id).load(Ordering::Acquire) != 0 {
+        let mut all = lock_subscriptions();
+        if let Some(entries) = all.by_widget.get_mut(&widget_id) {
             if let Some(subscription) = entries.get_mut(&key) {
                 subscription.phases.add(phase);
                 return;
@@ -479,15 +537,13 @@ pub(crate) fn track<T, O>(
                     && candidate.kind == kind
             });
             if entries.len() == 0 {
-                all.remove(&widget_id);
+                all.remove(widget_id);
             }
-            removed
-        } else {
-            Vec::new()
+            drop(all);
+            drop(removed);
         }
-    };
-    drop(displaced);
-    let hub = window_hubs()
+    }
+    let hub = WINDOW_HUBS
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&window_id)
@@ -508,18 +564,17 @@ pub(crate) fn track<T, O>(
                     widget_id,
                     kind,
                     change,
-                    observer_phases.as_ref().is_some_and(|mask| {
-                        is_local_output_observation(kind, mask.load(Ordering::Relaxed))
-                    }),
+                    structure_only
+                        || observer_phases.as_ref().is_some_and(|mask| {
+                            is_local_output_observation(kind, mask.load(Ordering::Relaxed))
+                        }),
                 );
             }
         }));
         // Subscribe outside the lock. A reentrant subscribe may have
         // installed this key in the meantime.
-        let mut all = widget_subscriptions()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entries = all.entry(widget_id).or_default();
+        let mut all = lock_subscriptions();
+        let entries = all.for_widget(widget_id);
         if let Some(existing) = entries.get_mut(&key) {
             existing.phases.add(phase);
         } else {
@@ -537,6 +592,79 @@ pub(crate) fn track<T, O>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_observers_survive_bucket_collisions_and_drop_with_the_pod() {
+        use crate::{Widget, WidgetPod};
+        use sui_reactive::Signal;
+
+        struct Empty;
+        impl Widget for Empty {}
+        let window = WindowId::new(u64::MAX - 40);
+        let hub = ReactiveInvalidationHub::new();
+        register_window(window, &hub);
+        let pod = WidgetPod::new(Empty);
+        let widget = pod.id();
+        let sibling = WidgetId::new(widget.get() + (1 << 63));
+        let unused = WidgetId::new(sibling.get() - SUBSCRIPTION_BUCKETS as u64);
+        assert!(std::ptr::eq(occupancy(widget), occupancy(sibling)));
+
+        let source = Signal::new(0);
+        let other = Signal::new(0);
+        // Like an event/command read or a cloned context, this registration
+        // does not set any observed phase on the pod.
+        track(window, widget, &source, InvalidationKind::Paint);
+        track(window, sibling, &other, InvalidationKind::Paint);
+        track(window, sibling, &other, InvalidationKind::Paint);
+        track(window, sibling, &source, InvalidationKind::Text);
+        assert_eq!(subscription_count(sibling), 2);
+        clear_widget(unused);
+        clear_widget(sibling);
+        assert_eq!(subscription_count(sibling), 0);
+        assert_eq!(subscription_count(widget), 1);
+
+        let writer = source.clone();
+        std::thread::spawn(move || writer.set(1)).join().unwrap();
+        let pending = hub.drain();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1.widget_id, widget);
+        assert!(!pending[0].2);
+        drop(pod);
+        assert_eq!(subscription_count(widget), 0);
+        source.set(2);
+        assert!(hub.drain().is_empty());
+        unregister_window(window);
+    }
+
+    #[test]
+    fn last_probe_removal_does_not_hide_another_widget_in_the_bucket() {
+        use sui_reactive::Signal;
+        let window = WindowId::new(u64::MAX - 41);
+        let hub = ReactiveInvalidationHub::new();
+        register_window(window, &hub);
+        let first = WidgetId::new(u64::MAX - 41);
+        let second = WidgetId::new(first.get() - SUBSCRIPTION_BUCKETS as u64);
+        let source = Signal::new(0);
+        let observed = Cell::new(0);
+        track(window, first, &source, InvalidationKind::Text);
+        for _ in 0..2 {
+            {
+                let _scope = ObservationScope::new(
+                    window,
+                    second,
+                    ObservationPhase::MeasureProbe,
+                    &observed,
+                );
+                track(window, second, &source, InvalidationKind::Text);
+            }
+            assert_eq!(subscription_count(second), 1);
+            clear_probe_observations(second, &observed);
+            assert_eq!(subscription_count(second), 0);
+        }
+        clear_widget(first);
+        assert_eq!(subscription_count(first), 0);
+        unregister_window(window);
+    }
 
     #[test]
     fn phase_reconciliation_handles_inline_and_additional_sources() {

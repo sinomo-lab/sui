@@ -3850,16 +3850,19 @@ impl WindowState {
             // A root remeasure already rebuilds all output. On a flat
             // graph there are no independent layers to move or refresh,
             // so diffing the outgoing and incoming IDs adds no damage.
-            let full_flat_layout = invalidations.iter().any(|request| {
-                matches!(
-                    request.kind,
-                    InvalidationKind::Measure | InvalidationKind::Text
-                ) && request.target == InvalidationTarget::Widget(self.root.id())
-            }) && !self
-                .graph
-                .nodes
-                .iter()
-                .any(|node| node.paint_boundary == PaintBoundaryMode::Explicit);
+            let full_flat_layout = !local_output
+                .contains_key(&(self.root.id(), InvalidationKind::Measure))
+                && invalidations.iter().any(|request| {
+                    matches!(
+                        request.kind,
+                        InvalidationKind::Measure | InvalidationKind::Text
+                    ) && request.target == InvalidationTarget::Widget(self.root.id())
+                })
+                && !self
+                    .graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.paint_boundary == PaintBoundaryMode::Explicit);
             graph_changes = if root_repaint_covers_graph_changes || full_flat_layout {
                 GraphChangeSet::default()
             } else {
@@ -4194,6 +4197,7 @@ impl WindowState {
         semantics_ctx.prepare_nodes(spare, reserve);
         semantics_ctx.output_cache = output_cache::OutputCache::semantics_scope(&self.output_cache);
         self.root.semantics(&mut semantics_ctx);
+        self.output_cache.borrow_mut().release_spares();
         let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
         self.filter_modal_semantics(semantics)
     }
@@ -4339,18 +4343,12 @@ impl WindowState {
         // that is given up for this frame needs no list of what it lost.
         if !full_paint {
             for id in &changes.paint_output_widgets {
-                paint_dirty.insert(*id);
-                if let Some(path) = self.graph.path_to(*id) {
-                    paint_dirty.extend(path);
-                }
+                self.graph.extend_ancestors(*id, &mut paint_dirty);
             }
         }
         if !full_semantics {
             for id in &changes.output_widgets {
-                semantics_dirty.insert(*id);
-                if let Some(path) = self.graph.path_to(*id) {
-                    semantics_dirty.extend(path);
-                }
+                self.graph.extend_ancestors(*id, &mut semantics_dirty);
             }
         }
         // A scroll repeats its requests with every wheel event of a frame.
@@ -4366,9 +4364,12 @@ impl WindowState {
                 full_semantics |= semantics;
                 continue;
             };
-            let local = local_output
-                .get(&(id, request.kind))
-                .is_some_and(|count| counts.get(&(id, request.kind)) == Some(count));
+            // Structural edits need the graph comparison to invalidate
+            // ancestors of replaced or rearranged children.
+            let local = (request.kind != InvalidationKind::Measure || changes.compared)
+                && local_output
+                    .get(&(id, request.kind))
+                    .is_some_and(|count| counts.get(&(id, request.kind)) == Some(count));
             if changes.compared && !self.graph.contains(id) {
                 // A widget in neither graph was not drawn, and one the layout
                 // took out is covered by the changes: what such a widget
@@ -4431,13 +4432,11 @@ impl WindowState {
             if semantics {
                 semantics_dirty.extend(ids);
             }
-            if let Some(path) = self.graph.path_to(id) {
-                if paint {
-                    paint_dirty.extend(path.iter().copied());
-                }
-                if semantics {
-                    semantics_dirty.extend(path);
-                }
+            if paint {
+                self.graph.extend_ancestors(id, &mut paint_dirty);
+            }
+            if semantics {
+                self.graph.extend_ancestors(id, &mut semantics_dirty);
             }
         }
         // Broad updates have little reusable output. Avoid filling the cache
@@ -4447,6 +4446,25 @@ impl WindowState {
         }
         if full_semantics || semantics_dirty.len().saturating_mul(2) >= self.graph.nodes.len() {
             cache.disable_semantics();
+        }
+        // A replacement's root is the unit of reuse on the next edit.
+        // Copying the same new output at each depth can cost more than
+        // painting it. Descendants remain independently invalidatable and
+        // can enter the cache later if only part of the group changes.
+        if cache.active
+            && changes.compared
+            && local_output
+                .keys()
+                .any(|&(_, kind)| kind == InvalidationKind::Measure)
+        {
+            cache.group_new_descendants(changes.output_widgets.iter().copied().filter(|&id| {
+                !self.previous_graph.contains(id)
+                    && self
+                        .graph
+                        .node(id)
+                        .and_then(|n| n.parent)
+                        .is_some_and(|parent| !self.previous_graph.contains(parent))
+            }));
         }
         cache.retain(
             |id| self.graph.contains(id) && !paint_dirty.contains(&id),
@@ -5813,7 +5831,11 @@ impl WidgetGraph {
         false
     }
 
-    fn extend_ancestors(&self, target: WidgetId, ancestors: &mut HashSet<WidgetId>) -> bool {
+    fn extend_ancestors<S: std::hash::BuildHasher>(
+        &self,
+        target: WidgetId,
+        ancestors: &mut HashSet<WidgetId, S>,
+    ) -> bool {
         let mut current = Some(target);
         while let Some(widget_id) = current {
             let Some(node) = self.node(widget_id) else {

@@ -3787,6 +3787,22 @@ impl MeasureCtx {
         self.observe_with(observable, InvalidationKind::Measure)
     }
 
+    /// Observe a structural revision when reconciling a child collection.
+    /// Changes request measurement and refresh this widget's output. Clean
+    /// retained children that opt into output reuse may keep their paint and
+    /// accessibility output. Replaced children always have fresh IDs.
+    ///
+    /// Use this only if retained children observe their own content or are
+    /// invalidated separately. Mutating their state directly requires an
+    /// ordinary subtree invalidation. Call [`Self::retain_child_measurements`]
+    /// separately when their cached measurements are valid too.
+    pub fn observe_structure<T, O>(&self, observable: &O) -> T
+    where
+        O: Observable<T> + ?Sized,
+    {
+        crate::reactive::observe_structure(self.window_id, self.widget_id, observable)
+    }
+
     /// Read an observable and explicitly declare the resulting invalidation.
     pub fn observe_with<T, O>(&self, observable: &O, kind: InvalidationKind) -> T
     where
