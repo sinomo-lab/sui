@@ -493,6 +493,45 @@ impl Runtime {
     }
 
     pub fn render(&mut self, window_id: WindowId) -> Result<RenderOutput> {
+        self.render_with(window_id, |window, update| {
+            if let Some(nodes) = update {
+                // The caller can edit its copy independently of the window.
+                if let Some(previous) = Arc::get_mut(&mut window.last_semantics) {
+                    previous.clone_from(&nodes);
+                } else {
+                    window.last_semantics = Arc::new(nodes.clone());
+                }
+                nodes
+            } else {
+                window.last_semantics.as_ref().clone()
+            }
+        })
+    }
+
+    /// Present a frame to a host that can share the window's read-only
+    /// accessibility snapshot. Older snapshots remain valid across renders.
+    pub fn render_shared(
+        &mut self,
+        window_id: WindowId,
+    ) -> Result<RenderOutput<Arc<Vec<SemanticsNode>>>> {
+        self.render_with(window_id, |window, update| {
+            if let Some(nodes) = update {
+                // Keep the previous buffer until the host finishes comparing
+                // the two trees. Only recycle it if all readers have let go.
+                window.spare_semantics = Some(std::mem::replace(
+                    &mut window.last_semantics,
+                    Arc::new(nodes),
+                ));
+            }
+            Arc::clone(&window.last_semantics)
+        })
+    }
+
+    fn render_with<S>(
+        &mut self,
+        window_id: WindowId,
+        publish: impl FnOnce(&mut WindowState, Option<Vec<SemanticsNode>>) -> S,
+    ) -> Result<RenderOutput<S>> {
         let text_system = Arc::clone(&self.text_system);
         let font_registry = Arc::clone(self.resources.fonts());
         let image_registry = Arc::clone(self.resources.images());
@@ -501,7 +540,14 @@ impl Runtime {
         text_system.begin_frame(window_id);
         window.repaint_for_render_options();
         window.drain_reactive_invalidations();
-        Ok(window.render(text_system, font_registry, image_registry))
+        let output = window.render(text_system, font_registry, image_registry);
+        Ok(RenderOutput {
+            title: output.title,
+            frame: output.frame,
+            semantics: publish(window, output.semantics),
+            ime_composition_rect: output.ime_composition_rect,
+            diagnostics: output.diagnostics,
+        })
     }
 
     pub fn semantics(&self, window_id: WindowId) -> Result<&[SemanticsNode]> {
@@ -1352,7 +1398,8 @@ struct WindowState {
     last_image_registry_base: Option<Arc<ImageRegistry>>,
     /// Persistent text layouts left after the last prune.
     retained_text_layout_count: usize,
-    last_semantics: Vec<SemanticsNode>,
+    last_semantics: Arc<Vec<SemanticsNode>>,
+    spare_semantics: Option<Arc<Vec<SemanticsNode>>>,
     pending_invalidations: Vec<InvalidationRequest>,
     // Counts preserve provenance without changing the public request type. If an
     // explicit request has the same target/kind, the combined request is a subtree
@@ -1470,7 +1517,8 @@ impl WindowState {
             last_paint_bounds_by_widget: FxHashMap::default(),
             last_image_registry_base: None,
             retained_text_layout_count: 0,
-            last_semantics: Vec::new(),
+            last_semantics: Arc::default(),
+            spare_semantics: None,
             pending_invalidations: Vec::new(),
             pending_local_output: HashMap::new(),
             pending_reactive_diagnostics: Vec::new(),
@@ -3691,7 +3739,7 @@ impl WindowState {
         text_system: Arc<TextSystem>,
         font_registry: Arc<FontRegistry>,
         image_registry: Arc<ImageRegistry>,
-    ) -> RenderOutput {
+    ) -> RenderOutput<Option<Vec<SemanticsNode>>> {
         let diagnostics_enabled = window_scene_statistics_detail_mode(self.id).is_detailed();
         let mut diagnostics = RenderDiagnostics::default();
         let mut invalidations = std::mem::take(&mut self.pending_invalidations);
@@ -3989,15 +4037,17 @@ impl WindowState {
                 self.root.bounds(),
                 self.focus.focused_widget,
             );
-            semantics_ctx.reserve_nodes(self.last_semantics.len().min(self.graph.nodes.len()));
-            semantics_ctx.output_cache = output_cache::OutputCache::scope(&self.output_cache);
+            let reserve = self.last_semantics.len().min(self.graph.nodes.len());
+            let spare = self.spare_semantics.take().and_then(Arc::into_inner);
+            semantics_ctx.prepare_nodes(spare, reserve);
+            semantics_ctx.output_cache =
+                output_cache::OutputCache::semantics_scope(&self.output_cache);
             self.root.semantics(&mut semantics_ctx);
             let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
             let semantics = self.filter_modal_semantics(semantics);
             if diagnostics_enabled {
                 diagnostics.push(FramePhase::Semantics, started.elapsed());
             }
-            self.last_semantics.clone_from(&semantics);
             Some(semantics)
         } else {
             None
@@ -4066,7 +4116,7 @@ impl WindowState {
         RenderOutput {
             title: self.title.clone(),
             frame,
-            semantics: updated_semantics.unwrap_or_else(|| self.last_semantics.clone()),
+            semantics: updated_semantics,
             ime_composition_rect: self.ime_composition_rect.or(self.held_ime_composition_rect),
             diagnostics,
         }
@@ -4335,7 +4385,7 @@ impl WindowState {
                 .unwrap_or(image_registry),
         )
         .with_frame_time(self.frame_time());
-        paint_ctx.output_cache = output_cache::OutputCache::scope(&self.output_cache);
+        paint_ctx.output_cache = output_cache::OutputCache::paint_scope(&self.output_cache);
         let _ = self
             .root
             .paint_layer_contents_for(self.root.id(), &mut paint_ctx);
@@ -4391,7 +4441,7 @@ impl WindowState {
                     .unwrap_or_else(|| Arc::clone(&image_registry)),
             )
             .with_frame_time(self.frame_time());
-            paint_ctx.output_cache = output_cache::OutputCache::scope(&self.output_cache);
+            paint_ctx.output_cache = output_cache::OutputCache::paint_scope(&self.output_cache);
             if !self
                 .root
                 .paint_layer_contents_for(widget_id, &mut paint_ctx)
@@ -5378,7 +5428,7 @@ impl WindowState {
             tracing_enabled: self.inspector_tracing_enabled,
             focus_state: self.focus,
             schedule: self.schedule,
-            semantics: self.last_semantics.clone(),
+            semantics: self.last_semantics.as_ref().clone(),
             widget_graph: self.graph.snapshot(),
             overlays: self.overlay_manager.snapshot(),
             scheduler: self.scheduler_snapshot(),
@@ -5444,33 +5494,36 @@ impl WindowState {
             self.focused_semantics = self.focus.focused_widget;
         }
 
+        // Consecutive siblings often share a chain of layout-only parents.
+        // Resolve it once per group, including when there is no semantic
+        // ancestor. An explicit semantic link always takes precedence.
+        let mut previous = None;
         for node in &mut nodes {
-            node.parent = self.resolve_semantics_parent(&semantic_ids, node.id, node.parent);
             node.state.focused |= Some(node.id) == self.focused_semantics;
+            if node
+                .parent
+                .is_some_and(|id| id != node.id && semantic_ids.contains(&id))
+            {
+                continue;
+            }
+            let parent = self.graph.node(node.id).and_then(|n| n.parent);
+            if let Some((last, resolved)) = previous
+                && last == parent
+            {
+                node.parent = resolved;
+                continue;
+            }
+            let mut current = parent;
+            while let Some(id) = current {
+                if semantic_ids.contains(&id) {
+                    break;
+                }
+                current = self.graph.node(id).and_then(|n| n.parent);
+            }
+            node.parent = current;
+            previous = Some((parent, current));
         }
         nodes
-    }
-
-    fn resolve_semantics_parent(
-        &self,
-        semantic_ids: &FxHashSet<WidgetId>,
-        widget_id: WidgetId,
-        explicit_parent: Option<WidgetId>,
-    ) -> Option<WidgetId> {
-        if let Some(parent) =
-            explicit_parent.filter(|parent| *parent != widget_id && semantic_ids.contains(parent))
-        {
-            return Some(parent);
-        }
-
-        let mut current = self.graph.node(widget_id).and_then(|node| node.parent);
-        while let Some(candidate) = current {
-            if semantic_ids.contains(&candidate) {
-                return Some(candidate);
-            }
-            current = self.graph.node(candidate).and_then(|node| node.parent);
-        }
-        None
     }
 }
 
@@ -6442,10 +6495,10 @@ fn layer_update_priority(kind: SceneLayerUpdateKind) -> u8 {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct RenderOutput {
+pub struct RenderOutput<S = Vec<SemanticsNode>> {
     pub title: String,
     pub frame: SceneFrame,
-    pub semantics: Vec<SemanticsNode>,
+    pub semantics: S,
     /// Where the IME's candidate window goes, or `None` to turn the IME and
     /// any soft keyboard off. After a touch moves focus off an editor, this
     /// keeps the editor's area until the last finger lifts.

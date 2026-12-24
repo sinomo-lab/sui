@@ -73,8 +73,8 @@ const WEB_APPLE_TOUCH_ICON_ID: &str = "sui-window-apple-touch-icon";
 
 use crate::frame_pacing::FrameCadence;
 use crate::{
-    AccessibilityBridge, PresentedFrame, detect_window_display_capabilities,
-    headless::PlatformWindow, present_window_frame,
+    AccessibilitySnapshot, PresentedFrame, detect_window_display_capabilities,
+    headless::PlatformWindow, present::present_with,
 };
 
 #[cfg(target_os = "windows")]
@@ -1213,7 +1213,7 @@ impl DesktopApp {
                     pending_event_time_ms: 0.0,
                     last_non_redraw_event_at_ms: None,
                     occluded: false,
-                    accessibility: AccessibilityBridge::default(),
+                    semantics: None,
                     #[cfg(target_os = "windows")]
                     accesskit_adapter,
                     #[cfg(target_os = "windows")]
@@ -1713,16 +1713,20 @@ impl DesktopApp {
             }
         }
         let PresentedFrame {
-            mut output,
+            output,
             runtime_time_ms,
             renderer_time_ms,
             presented_at,
-        } = present_window_frame(&mut self.runtime, &mut self.renderer, window_id)?;
+        } = present_with(
+            &mut self.runtime,
+            &mut self.renderer,
+            window_id,
+            Runtime::render_shared,
+        )?;
         // A render pass can rebuild the widget graph after reactive state
         // removed the cursor owner. Apply the runtime's resulting reset even
         // when no further input event arrives.
         self.sync_window_cursor(window_id)?;
-        let semantics = std::mem::take(&mut output.semantics);
         let presented_at = (!self.extensions.is_empty()).then_some(presented_at);
         let presented_at_ms = self.current_time_ms();
         if let Some(window) = self.windows.get(&window_id) {
@@ -1750,22 +1754,19 @@ impl DesktopApp {
                 let mut active = false;
                 window.accesskit_adapter.update_if_active(|| {
                     active = true;
-                    let previous = window
-                        .accessibility
-                        .snapshot()
-                        .map_or(&[][..], |s| s.nodes.as_slice());
+                    let previous = window.semantics.as_deref().map_or(&[][..], Vec::as_slice);
                     window.accesskit_snapshot.advance(
                         window_id,
                         window.scale_factor,
                         &output.title,
                         previous,
-                        &semantics,
+                        &output.semantics,
                     )
                 });
                 window.accesskit_snapshot.synchronized = active;
             }
 
-            window.accessibility.update(window_id, semantics);
+            window.semantics = Some(Arc::clone(&output.semantics));
             window.last_non_redraw_event_at_ms = None;
             window.redraw_requested_at_ms = None;
 
@@ -1816,10 +1817,7 @@ impl DesktopApp {
                 frame_index,
                 window.scale_factor,
                 output.frame.viewport,
-                window
-                    .accessibility
-                    .snapshot()
-                    .map_or(&[], |s| s.nodes.as_slice()),
+                &output.semantics,
                 performance.as_ref(),
             );
         }
@@ -2237,11 +2235,7 @@ impl DesktopApp {
                     window_id,
                     window.scale_factor,
                     &window.title,
-                    window
-                        .accessibility
-                        .snapshot()
-                        .map(|snapshot| snapshot.nodes.as_slice())
-                        .unwrap_or(&[]),
+                    window.semantics.as_deref().map_or(&[][..], Vec::as_slice),
                 );
                 let update = snapshot.full_update();
                 window.accesskit_snapshot = snapshot;
@@ -2353,8 +2347,8 @@ impl DesktopApp {
 
     fn find_automation_target(&self, state: &DesktopAutomationState) -> Option<(WindowId, Point)> {
         self.windows.iter().find_map(|(window_id, window)| {
-            let snapshot = window.accessibility.snapshot()?;
-            let node = snapshot.nodes.iter().find(|node| {
+            let nodes = window.semantics.as_ref()?;
+            let node = nodes.iter().find(|node| {
                 node.role == state.config.target_role
                     && node.name.as_deref() == Some(state.config.target_name.as_str())
             })?;
@@ -2521,12 +2515,12 @@ impl DesktopApp {
         target: &crate::web_interop::WebInteropTarget,
     ) -> Option<(WindowId, sui_core::SemanticsNode)> {
         self.windows.iter().find_map(|(window_id, window)| {
-            let snapshot = window.accessibility.snapshot()?;
+            let nodes = window.semantics.as_ref()?;
             let node = target
                 .widget_id
-                .and_then(|widget_id| snapshot.nodes.iter().find(|node| node.id == widget_id))
+                .and_then(|widget_id| nodes.iter().find(|node| node.id == widget_id))
                 .or_else(|| {
-                    snapshot.nodes.iter().find(|node| {
+                    nodes.iter().find(|node| {
                         target.role.as_deref().is_none_or(|role| {
                             format!("{:?}", node.role).eq_ignore_ascii_case(role)
                         }) && target
@@ -2960,7 +2954,7 @@ struct WindowState {
     frame_index: u64,
     pending_event_time_ms: f64,
     last_non_redraw_event_at_ms: Option<f64>,
-    accessibility: AccessibilityBridge,
+    semantics: Option<Arc<Vec<sui_core::SemanticsNode>>>,
     #[cfg(target_os = "windows")]
     accesskit_adapter: AccessKitAdapter,
     #[cfg(target_os = "windows")]
@@ -3006,7 +3000,10 @@ impl WindowState {
         PlatformWindow {
             id: self.id,
             title: self.title.clone(),
-            accessibility: self.accessibility.snapshot().cloned(),
+            accessibility: self
+                .semantics
+                .as_deref()
+                .map(|nodes| AccessibilitySnapshot::new(self.id, nodes.clone())),
         }
     }
 }

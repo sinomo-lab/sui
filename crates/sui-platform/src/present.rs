@@ -19,8 +19,8 @@ use crate::{
 };
 
 /// What presenting a frame produced, for the host's own bookkeeping.
-pub struct PresentedFrame {
-    pub output: RenderOutput,
+pub struct PresentedFrame<S = Vec<sui_core::SemanticsNode>> {
+    pub output: RenderOutput<S>,
     pub runtime_time_ms: f64,
     pub renderer_time_ms: f64,
     /// When the renderer returned from presenting, before diagnostics were
@@ -41,6 +41,15 @@ pub fn present_window_frame(
     renderer: &mut WgpuRenderer,
     window_id: WindowId,
 ) -> Result<PresentedFrame> {
+    present_with(runtime, renderer, window_id, Runtime::render)
+}
+
+pub(crate) fn present_with<S>(
+    runtime: &mut Runtime,
+    renderer: &mut WgpuRenderer,
+    window_id: WindowId,
+    render: impl FnOnce(&mut Runtime, WindowId) -> Result<RenderOutput<S>>,
+) -> Result<PresentedFrame<S>> {
     let setup_started = Instant::now();
     let options = apply_render_options(renderer, window_id)?;
     // Before the runtime paints, so widgets style for this frame's output.
@@ -55,7 +64,7 @@ pub fn present_window_frame(
     let setup_time = setup_started.elapsed();
 
     let runtime_started = Instant::now();
-    let output = runtime.render(window_id)?;
+    let output = render(runtime, window_id)?;
     let runtime_time_ms = runtime_started.elapsed().as_secs_f64() * 1000.0;
 
     let renderer_started = Instant::now();

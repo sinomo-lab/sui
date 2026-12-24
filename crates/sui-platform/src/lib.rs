@@ -263,14 +263,14 @@ fn split_renderer_phase_times_ms(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn publish_frame_performance(
+pub fn publish_frame_performance<S>(
     window_id: WindowId,
     frame_index: u64,
     event_time_ms: f64,
     redraw_time_ms: f64,
     runtime_time_ms: f64,
     presentation_latency: PresentationLatencyDiagnostics,
-    output: &RenderOutput,
+    output: &RenderOutput<S>,
     renderer: &WgpuRenderer,
     renderer_time_ms: f64,
 ) {

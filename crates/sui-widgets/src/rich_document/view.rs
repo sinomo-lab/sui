@@ -2271,8 +2271,24 @@ impl DefaultBlockView {
             RichDocumentBlockKind::Attachment(_) => SemanticsRole::Attachment,
             RichDocumentBlockKind::Extension(_) => SemanticsRole::Status,
         };
-        let mut node = SemanticsNode::new(ctx.widget_id(), role, ctx.bounds());
-        node.name = Some(block.plain_text());
+        let node = match &block.kind {
+            RichDocumentBlockKind::Paragraph { spans }
+            | RichDocumentBlockKind::Heading { spans, .. }
+            | RichDocumentBlockKind::BlockQuote { spans, .. } => {
+                let node = ctx.push_named(role, "", &[]);
+                let name = node.name.get_or_insert_default();
+                name.extend(spans.iter().map(|span| span.text.as_str()));
+                node
+            }
+            RichDocumentBlockKind::Extension(extension) => {
+                ctx.push_named(role, &extension.title, &[])
+            }
+            _ => {
+                let node = ctx.push_named(role, "", &[]);
+                node.name = Some(block.plain_text());
+                node
+            }
+        };
         match &block.kind {
             RichDocumentBlockKind::Heading { level, .. } => {
                 node.description = Some(format!("Heading level {level}"));
@@ -2301,7 +2317,6 @@ impl DefaultBlockView {
                     .get(&block.id)
                     .copied()
                     .unwrap_or(extension.initially_expanded);
-                node.name = Some(extension.title.clone());
                 if expanded && !extension.body.is_empty() {
                     node.value = Some(SemanticsValue::Text(extension.body.clone()));
                 }
@@ -2319,7 +2334,6 @@ impl DefaultBlockView {
             }
             _ => {}
         }
-        ctx.push(node);
 
         if let RichDocumentBlockKind::List { items, .. } = &block.kind {
             for (index, item) in items.iter().enumerate() {

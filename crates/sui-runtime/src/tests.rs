@@ -3662,6 +3662,70 @@ fn runtime_attaches_registered_svg_images_to_render_output() {
 }
 
 #[test]
+fn shared_semantics_reuse_only_released_buffers_and_reset_every_field() {
+    struct Rows(Signal<u32>);
+    impl Widget for Rows {
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            let revision = ctx.observe(&self.0);
+            assert!(ctx.nodes().is_empty());
+            if revision == 0 {
+                let node = ctx.push_named(
+                    SemanticsRole::Button,
+                    "previous",
+                    &[SemanticsAction::Activate],
+                );
+                node.state.disabled = true;
+                node.description = Some("old description".into());
+                node.value = Some(SemanticsValue::Text("old value".into()));
+                let mut child =
+                    SemanticsNode::new(WidgetId::new(90001), SemanticsRole::Text, ctx.bounds());
+                child.parent = Some(ctx.widget_id());
+                ctx.push(child);
+            } else {
+                let name = if revision == 1 { "second" } else { "third" };
+                ctx.push_named(SemanticsRole::Text, name, &[]);
+                assert_eq!(ctx.nodes().len(), 1);
+            }
+        }
+    }
+    let revision = Signal::new(0);
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().root(Rows(revision.clone())))
+        .build()
+        .unwrap();
+    let window = runtime.window_ids()[0];
+    let first = runtime.render_shared(window).unwrap().semantics;
+    assert_eq!(first.len(), 2);
+    let buffer = first.as_ptr();
+    let text = first[0].name.as_ref().unwrap().as_ptr();
+    let mut expected = SemanticsNode::new(first[0].id, SemanticsRole::Text, first[0].bounds);
+    expected.name = Some("third".into());
+    drop(first);
+    revision.set(1);
+    let held = runtime.render_shared(window).unwrap().semantics;
+    let unchanged = runtime.render_shared(window).unwrap().semantics;
+    assert!(Arc::ptr_eq(&held, &unchanged));
+    revision.set(2);
+    let next = runtime.render_shared(window).unwrap().semantics;
+    assert_eq!(next.as_ptr(), buffer);
+    assert_eq!(next[0].name.as_ref().unwrap().as_ptr(), text);
+    assert_eq!(next.as_slice(), &[expected]);
+    revision.set(0);
+    let fourth = runtime.render_shared(window).unwrap().semantics;
+    assert_eq!(fourth.len(), 2);
+    assert_eq!(held[0].name.as_deref(), Some("second"));
+    assert_eq!(next[0].name.as_deref(), Some("third"));
+    revision.set(1);
+    let mut owned = runtime.render(window).unwrap();
+    owned.semantics[0].name = None;
+    assert_eq!(
+        runtime.semantics(window).unwrap()[0].name.as_deref(),
+        Some("second")
+    );
+    assert_eq!(fourth[0].name.as_deref(), Some("previous"));
+}
+
+#[test]
 fn semantics_only_invalidation_skips_repaint() {
     let (mut runtime, window_id, root_counters, leaf_counters) = build_runtime();
 

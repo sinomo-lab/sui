@@ -25,8 +25,9 @@ use sui_animation::{AnimationSpec, Interpolate};
 use sui_core::{
     AsyncWakeToken, Clipboard, Color, CursorGrabMode, CursorIcon, DpiInfo, DragPayload,
     DragScopeId, DragSessionId, DropEffect, DropEffects, Event, ImageHandle, InvalidationKind,
-    InvalidationRequest, InvalidationTarget, MotionPolicy, Path, Point, Rect, SemanticsNode, Size,
-    TimerToken, Transform, UrlOpener, Vector, WakeEvent, WidgetId, WindowId,
+    InvalidationRequest, InvalidationTarget, MotionPolicy, Path, Point, Rect, SemanticsAction,
+    SemanticsNode, SemanticsRole, Size, TimerToken, Transform, UrlOpener, Vector, WakeEvent,
+    WidgetId, WindowId,
 };
 use sui_layout::{Axis, Constraints, IntrinsicSize, LayoutContext};
 use sui_reactive::{Observable, Signal};
@@ -2028,17 +2029,18 @@ impl WidgetPod {
             .and_then(|cache| cache.semantics(self.id, key))
         {
             crate::layout_work::record(|work| work.semantics_cache_hits += 1);
-            parent_ctx.extend_nodes(nodes.iter().cloned().map(|mut node| {
-                if !relative_transform.is_identity() {
+            let start = parent_ctx.nodes.written;
+            parent_ctx.nodes.extend_from_slice(&nodes);
+            if !relative_transform.is_identity() {
+                for node in parent_ctx.nodes.suffix_mut(start) {
                     node.bounds = relative_transform.transform_rect_bbox(node.bounds);
                 }
-                node
-            }));
+            }
             return;
         }
         // Append directly to the frame buffer. Only the suffix belongs to
         // this widget, including for caching and relative transforms.
-        let start = parent_ctx.nodes.len();
+        let start = parent_ctx.nodes.written;
         let mut child_ctx = SemanticsCtx {
             output_cache,
             output_reusable: true,
@@ -2075,7 +2077,7 @@ impl WidgetPod {
             cache.put_semantics(self.id, key, child_ctx.nodes());
         }
         if !relative_transform.is_identity() {
-            for node in &mut child_ctx.nodes[start..] {
+            for node in child_ctx.nodes.suffix_mut(start) {
                 node.bounds = relative_transform.transform_rect_bbox(node.bounds);
             }
         }
@@ -4894,6 +4896,43 @@ fn stable_text_run_handle(run: &TextRun) -> TextLayoutHandle {
     TextLayoutHandle::new(hasher.finish().max(1))
 }
 
+// The unused suffix is storage from a previous presentation, never input
+// to this frame. Positions can belong to entirely different widget IDs.
+#[derive(Default, Clone)]
+struct SemanticsBuffer {
+    slots: Vec<SemanticsNode>,
+    written: usize,
+}
+
+impl std::fmt::Debug for SemanticsBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.slots[..self.written].fmt(f)
+    }
+}
+
+impl SemanticsBuffer {
+    fn push(&mut self, node: SemanticsNode) {
+        if let Some(slot) = self.slots.get_mut(self.written) {
+            *slot = node;
+        } else {
+            self.slots.push(node);
+        }
+        self.written += 1;
+    }
+
+    fn extend_from_slice(&mut self, nodes: &[SemanticsNode]) {
+        let spare = &mut self.slots[self.written..];
+        let count = spare.len().min(nodes.len());
+        spare[..count].clone_from_slice(&nodes[..count]);
+        self.slots.extend_from_slice(&nodes[count..]);
+        self.written += nodes.len();
+    }
+
+    fn suffix_mut(&mut self, start: usize) -> &mut [SemanticsNode] {
+        &mut self.slots[start..self.written]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SemanticsCtx {
     pub(crate) output_cache: Option<crate::output_cache::OutputScope>,
@@ -4904,7 +4943,7 @@ pub struct SemanticsCtx {
     focused_widget_id: Option<WidgetId>,
     bounds: Rect,
     presentation_transform: Transform,
-    nodes: Vec<SemanticsNode>,
+    nodes: SemanticsBuffer,
     // Nodes before this offset belong to ancestors and earlier siblings.
     start: usize,
     inherited: Option<Rc<InheritedScope>>,
@@ -4927,7 +4966,7 @@ impl SemanticsCtx {
             focused_widget_id,
             bounds,
             presentation_transform: Transform::IDENTITY,
-            nodes: Vec::new(),
+            nodes: SemanticsBuffer::default(),
             start: 0,
             inherited: None,
         }
@@ -5000,22 +5039,45 @@ impl SemanticsCtx {
         self.nodes.push(node);
     }
 
+    /// Emit a node at this widget's bounds, reusing storage for its name
+    /// and actions when possible. Other fields start at their defaults.
+    pub fn push_named(
+        &mut self,
+        role: SemanticsRole,
+        name: &str,
+        actions: &[SemanticsAction],
+    ) -> &mut SemanticsNode {
+        let index = self.nodes.written;
+        let mut node = SemanticsNode::new(self.widget_id, role, self.bounds);
+        if let Some(slot) = self.nodes.slots.get_mut(index) {
+            node.name = slot.name.take();
+            node.actions = std::mem::take(&mut slot.actions);
+        }
+        name.clone_into(node.name.get_or_insert_default());
+        actions.clone_into(&mut node.actions);
+        self.nodes.push(node);
+        &mut self.nodes.slots[index]
+    }
+
     /// Nodes emitted by this widget and its descendants so far.
     pub fn nodes(&self) -> &[SemanticsNode] {
-        &self.nodes[self.start..]
+        &self.nodes.slots[self.start..self.nodes.written]
     }
 
-    pub(crate) fn reserve_nodes(&mut self, count: usize) {
-        self.nodes.reserve(count);
+    pub(crate) fn prepare_nodes(&mut self, spare: Option<Vec<SemanticsNode>>, count: usize) {
+        let slots = &mut self.nodes.slots;
+        if let Some(spare) = spare
+            && spare.capacity() <= count.max(64).saturating_mul(4)
+        {
+            *slots = spare;
+        }
+        slots.reserve(count.saturating_sub(slots.len()));
     }
 
-    pub(crate) fn extend_nodes(&mut self, nodes: impl IntoIterator<Item = SemanticsNode>) {
-        self.nodes.extend(nodes);
-    }
-
-    pub(crate) fn into_nodes(self) -> Vec<SemanticsNode> {
+    pub(crate) fn into_nodes(mut self) -> Vec<SemanticsNode> {
         debug_assert_eq!(self.start, 0, "only the root owns the complete tree");
-        self.nodes
+        self.nodes.slots.truncate(self.nodes.written);
+        self.nodes.slots
     }
 }
 

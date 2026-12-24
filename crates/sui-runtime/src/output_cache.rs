@@ -287,9 +287,20 @@ impl OutputCache {
         self.paint_active = true;
         self.semantics_active = true;
     }
-    pub fn scope(cache: &SharedOutputCache) -> Option<OutputScope> {
+    pub fn paint_scope(cache: &SharedOutputCache) -> Option<OutputScope> {
+        Self::scope(cache, |current| current.paint_active)
+    }
+
+    pub fn semantics_scope(cache: &SharedOutputCache) -> Option<OutputScope> {
+        Self::scope(cache, |current| current.semantics_active)
+    }
+
+    fn scope(
+        cache: &SharedOutputCache,
+        enabled: impl FnOnce(&Self) -> bool,
+    ) -> Option<OutputScope> {
         let current = cache.borrow();
-        current.active.then(|| OutputScope {
+        (current.active && enabled(&current)).then(|| OutputScope {
             cache: cache.clone(),
             generation: current.generation,
         })
@@ -427,10 +438,23 @@ impl OutputCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_phase_skips_cache_scopes_independently() {
+        let shared = OutputCache::shared();
+        shared.borrow_mut().disable_paint();
+        assert!(OutputCache::paint_scope(&shared).is_none());
+        assert!(OutputCache::semantics_scope(&shared).is_some());
+        shared.borrow_mut().next_frame();
+        shared.borrow_mut().disable_semantics();
+        assert!(OutputCache::paint_scope(&shared).is_some());
+        assert!(OutputCache::semantics_scope(&shared).is_none());
+    }
+
     #[test]
     fn stale_contexts_cannot_repopulate_and_close_releases_retained_data() {
         let shared = OutputCache::shared();
-        let old = OutputCache::scope(&shared).unwrap();
+        let old = OutputCache::semantics_scope(&shared).unwrap();
         let id = WidgetId::new(41);
         let key = GeometryKey {
             bounds: Rect::ZERO,
@@ -442,7 +466,7 @@ mod tests {
         shared.borrow_mut().clear();
         old.put_semantics(id, key, &[]);
         assert_eq!(shared.borrow().semantics.bytes, 0);
-        let current = OutputCache::scope(&shared).unwrap();
+        let current = OutputCache::semantics_scope(&shared).unwrap();
         current.put_semantics(id, key, &[]);
         assert!(shared.borrow().semantics.bytes > 0);
         shared.borrow_mut().close();
@@ -627,6 +651,25 @@ mod tests {
             semantics.iter().map(|c| c.get()).collect::<Vec<_>>(),
             [3, 3, 4]
         );
+
+        // Mix cached and freshly emitted children as the host alternates
+        // buffers. A cached sibling replaces only its slots in this frame.
+        for (index, value) in [(0, 3), (1, 4), (0, 5), (1, 6)] {
+            values[index].set(value);
+            let output = runtime.render_shared(window).unwrap();
+            let names = output
+                .semantics
+                .iter()
+                .map(|node| node.name.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                values
+                    .iter()
+                    .map(|value| Some(value.get().to_string()))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

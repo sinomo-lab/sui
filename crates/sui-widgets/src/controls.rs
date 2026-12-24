@@ -2210,22 +2210,20 @@ impl Widget for Button {
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         self.observe_enabled(|source| ctx.observe(source));
-        let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::Button, ctx.bounds());
-        node.name = Some(
-            self.semantic_name
-                .clone()
-                .unwrap_or_else(|| self.label.clone()),
-        );
-        node.description = self.semantic_description.clone();
-        node.state.focused = ctx.is_focused();
-        node.state.hovered = self.interaction.hovered && self.is_enabled();
-        node.state.disabled = !self.is_enabled();
-        node.actions = if self.is_enabled() {
-            vec![SemanticsAction::Focus, SemanticsAction::Activate]
+        let focused = ctx.is_focused();
+        let hovered = self.interaction.hovered && self.is_enabled();
+        let disabled = !self.is_enabled();
+        let actions: &[_] = if self.is_enabled() {
+            &[SemanticsAction::Focus, SemanticsAction::Activate]
         } else {
-            Vec::new()
+            &[]
         };
-        ctx.push(node);
+        let name = self.semantic_name.as_deref().unwrap_or(&self.label);
+        let node = ctx.push_named(SemanticsRole::Button, name, actions);
+        node.description = self.semantic_description.clone();
+        node.state.focused = focused;
+        node.state.hovered = hovered;
+        node.state.disabled = disabled;
     }
 
     fn accepts_focus(&self) -> bool {

@@ -718,6 +718,18 @@ impl Widget for Label {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
+        if self.semantic_name.is_none() && self.selection_scope.is_none() {
+            // Copy straight into the frame's name storage. No widget or
+            // theme callbacks run while the signal is borrowed.
+            let mut emit = |text: &str| {
+                ctx.push_named(SemanticsRole::Text, text, &[]);
+            };
+            match &self.source {
+                LabelSource::Fixed => return emit(&self.text),
+                LabelSource::Signal(source) => return source.with(|text| emit(text)),
+                _ => {}
+            }
+        }
         let text = self.current_text();
         let mut node = SemanticsNode::new(ctx.widget_id(), SemanticsRole::Text, ctx.bounds());
         if let Some(name) = &self.semantic_name {
