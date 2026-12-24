@@ -15,8 +15,8 @@ use crate::scene::DirectPacketBuildDiagnostics;
 use crate::scene::build_direct_packet_with_diagnostics;
 use crate::text_engine::ResolvedTextRenderPolicy;
 use crate::text_engine::TextEngine;
-use std::collections::HashMap;
-use std::collections::HashSet;
+use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -565,31 +565,41 @@ impl RetainedDirectPacket {
         })
     }
 
-    /// How far `snapshot` stands from where the packet was built, when the
-    /// packet's draw ops still draw it: zero for the content it was built
-    /// from, and a whole number of pixels for content that only moved.
-    fn reuse_offset(
-        &self,
+    /// Resolve a retained packet once, before any new glyphs can evict
+    /// the atlas pages that this frame will still use.
+    fn reuse(
+        &mut self,
         snapshot: &PacketSnapshot,
         space: PacketCoordinateSpace,
-        raster_context: RasterContext,
-        engine: &TextEngine,
+        context: RasterContext,
+        engine: &mut TextEngine,
         scale_factor: f32,
-    ) -> Option<Vector> {
-        if self.coordinate_space != space
-            || self.raster_context != raster_context
-            || !self.atlas_is_current(engine)
-        {
-            return None;
+    ) -> std::result::Result<(), PacketRebuildReason> {
+        if self.coordinate_space != space {
+            return Err(PacketRebuildReason::CoordinateSpace);
         }
-        // Exact equality establishes every input of the draw ops without
-        // hashing identical content.
-        if self.initial_state == snapshot.initial_state
-            && (self.scene.shares_commands_with(&snapshot.scene) || self.scene == snapshot.scene)
-        {
-            return Some(Vector::ZERO);
+        if self.raster_context != context || !self.atlas_is_current(engine) {
+            return Err(PacketRebuildReason::State);
         }
-        crate::packet_move::moved_offset(self, snapshot, scale_factor)
+        let same_scene =
+            self.scene.shares_commands_with(&snapshot.scene) || self.scene == snapshot.scene;
+        self.content_offset = if same_scene && self.initial_state == snapshot.initial_state {
+            Vector::ZERO
+        } else {
+            crate::packet_move::moved_offset(self, snapshot, scale_factor).ok_or(if same_scene {
+                PacketRebuildReason::State
+            } else {
+                PacketRebuildReason::Scene
+            })?
+        };
+        let mut pages = self.text_pages;
+        while pages != 0 {
+            engine
+                .atlas
+                .touch_slot(pages.trailing_zeros() as usize, engine.frame_counter);
+            pages &= pages - 1;
+        }
+        Ok(())
     }
 }
 
@@ -631,10 +641,8 @@ pub(crate) struct PacketSnapshot {
     // A translated text layer can reuse local commands before its inherited
     // raster state has been normalized for this placement.
     commands_are_local: bool,
-    /// How long normalizing took, once the packet has been normalized for
-    /// its layer. A packet is normalized once: doing it again would move it
-    /// twice.
-    pub(crate) normalized_in_ms: Option<f64>,
+    /// Set by the atlas protection pass for packets requiring new draw ops.
+    rebuild: Option<(PacketRebuildReason, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -662,7 +670,7 @@ pub(crate) struct RootSnapshot {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CompositorSnapshot {
     pub(crate) root: RootSnapshot,
-    pub(crate) layers: HashMap<SceneLayerId, LayerSnapshot>,
+    pub(crate) layers: FxHashMap<SceneLayerId, LayerSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -692,13 +700,31 @@ struct SnapshotSpanInput {
     inherited_clip_count: usize,
 }
 
+/// A flat scene can share its command storage directly. Cache only
+/// the direct slice in a layered scene to avoid retaining unrelated
+/// child layers.
+#[derive(Debug)]
+enum SpanCommands {
+    Flat(Box<Scene>),
+    Slice(Arc<[SceneCommand]>),
+}
+
+impl SpanCommands {
+    fn matches(&self, scene: &Scene, commands: &[SceneCommand]) -> bool {
+        match self {
+            Self::Flat(old) => old.shares_commands_with(scene) || old.commands() == commands,
+            Self::Slice(old) => old.as_ref() == commands,
+        }
+    }
+}
+
 /// A run of direct commands between child layers. Property-node allocation
 /// checkpoints are part of the input: replayed nodes can only occupy the same
 /// IDs with the same inherited state. A structural/context mismatch uses the
 /// normal traversal and refreshes the candidate; child layers remain independent.
 #[derive(Debug)]
 struct CachedSnapshotSpan {
-    commands: Arc<[SceneCommand]>,
+    commands: SpanCommands,
     input: SnapshotSpanInput,
     // A clipped-out label is absent from the packets, so a registry
     // change must recheck its handle before reusing this span.
@@ -807,13 +833,28 @@ impl<'a> RootViewport<'a> {
             SceneCommand::DrawShapedText(text) => {
                 // Ink may overhang the line box and some bitmap glyphs
                 // have no ink bounds. Keep a command if either is visible.
-                outside(text.translated_bounds())
-                    && text.resolve(self.layouts).is_some_and(|layout| {
-                        layout
-                            .lines()
-                            .iter()
-                            .all(|line| outside(line.rect.translate(text.origin.to_vector())))
-                    })
+                let hidden = |text: &sui_text::ShapedText| {
+                    outside(text.translated_bounds())
+                        && text.resolve(self.layouts).is_some_and(|layout| {
+                            layout
+                                .lines()
+                                .iter()
+                                .all(|line| outside(line.rect.translate(text.origin.to_vector())))
+                        })
+                };
+                if !hidden(text) {
+                    return false;
+                }
+                // Plain labels don't affect traversal state. Keep the
+                // same clip while skipping adjacent hidden rows, stopping
+                // before the first visible or unresolved command.
+                while let Some(SceneCommand::DrawShapedText(next)) = remaining.as_slice().first() {
+                    if !hidden(next) {
+                        break;
+                    }
+                    remaining.next();
+                }
+                true
             }
             SceneCommand::PushClip { rect } if outside(*rect) => {
                 // A balanced run of clipped text has no effect on later
@@ -841,11 +882,11 @@ impl<'a> RootViewport<'a> {
 #[derive(Debug)]
 pub(crate) struct RetainedCompositorState {
     pub(crate) root: RetainedRootNode,
-    pub(crate) layers: HashMap<SceneLayerId, RetainedLayer>,
-    pub(crate) packets: HashMap<RetainedPacketId, RetainedDirectPacket>,
-    pub(crate) transforms: HashMap<TransformNodeId, TransformNode>,
-    pub(crate) clips: HashMap<ClipNodeId, ClipNode>,
-    pub(crate) effects: HashMap<EffectNodeId, EffectNode>,
+    pub(crate) layers: FxHashMap<SceneLayerId, RetainedLayer>,
+    pub(crate) packets: FxHashMap<RetainedPacketId, RetainedDirectPacket>,
+    pub(crate) transforms: FxHashMap<TransformNodeId, TransformNode>,
+    pub(crate) clips: FxHashMap<ClipNodeId, ClipNode>,
+    pub(crate) effects: FxHashMap<EffectNodeId, EffectNode>,
     pub(crate) next_transform_node: u64,
     pub(crate) next_clip_node: u64,
     pub(crate) next_effect_node: u64,
@@ -861,7 +902,7 @@ pub(crate) struct RetainedCompositorState {
     // packets also carry transform stacks; layer-local transforms stay balanced
     // so normalization can remove the inherited transform without inversion.
     pub(crate) packet_draw_limit: usize,
-    snapshot_spans: HashMap<(CompositionContainerId, usize), CachedSnapshotSpan>,
+    snapshot_spans: FxHashMap<(CompositionContainerId, usize), CachedSnapshotSpan>,
     snapshot_epoch: u64,
     pub(crate) snapshot_commands_replayed: usize,
     pub(crate) snapshot_commands_reused: usize,
@@ -873,11 +914,11 @@ impl Default for RetainedCompositorState {
     fn default() -> Self {
         Self {
             root: RetainedRootNode::default(),
-            layers: HashMap::new(),
-            packets: HashMap::new(),
-            transforms: HashMap::new(),
-            clips: HashMap::new(),
-            effects: HashMap::new(),
+            layers: FxHashMap::default(),
+            packets: FxHashMap::default(),
+            transforms: FxHashMap::default(),
+            clips: FxHashMap::default(),
+            effects: FxHashMap::default(),
             next_transform_node: 0,
             next_clip_node: 0,
             next_effect_node: 0,
@@ -889,7 +930,7 @@ impl Default for RetainedCompositorState {
             diagnostics_enabled: true,
             path_cache: PathMeshCache::default(),
             packet_draw_limit: 16,
-            snapshot_spans: HashMap::new(),
+            snapshot_spans: FxHashMap::default(),
             snapshot_epoch: 0,
             snapshot_commands_replayed: 0,
             snapshot_commands_reused: 0,
@@ -960,9 +1001,6 @@ impl RetainedCompositorState {
         text_engine: &mut TextEngine,
         feather_width: f32,
     ) -> Result<RetainedCompositorFrameStats> {
-        let viewport_changed = self.viewport != frame.viewport;
-        let surface_size_changed = self.surface_size != frame.surface_size;
-        let feather_changed = self.feather_width_bits != feather_width.to_bits();
         self.frame_index = self.frame_index.wrapping_add(1);
         self.path_cache.begin_frame(self.frame_index);
         let mut frame_stats = RetainedCompositorFrameStats::default();
@@ -978,9 +1016,9 @@ impl RetainedCompositorState {
         self.apply_snapshot(
             frame,
             snapshot,
+            RasterContext::new(frame, feather_width, text_engine),
             text_engine,
             feather_width,
-            viewport_changed || surface_size_changed || feather_changed,
             &mut frame_stats,
         )?;
         if let Some(started) = state_update_started {
@@ -1150,7 +1188,7 @@ impl RetainedCompositorState {
                         *margin == viewport.margin
                             && layouts.as_ptr() == Arc::as_ptr(viewport.layouts)
                     })
-                    && cached.commands.as_ref() == span_commands
+                    && cached.commands.matches(scene, span_commands)
                 {
                     for node in &cached.transforms {
                         self.transforms.insert(node.id, node.clone());
@@ -1209,13 +1247,26 @@ impl RetainedCompositorState {
                         && state.current_transform.is_identity()
                         && view.skip(command, &mut remaining)
                     {
+                        // A skipped text command, even inside a skipped
+                        // clip, still depends on a valid layout handle.
+                        culled_text |= matches!(
+                            command,
+                            SceneCommand::DrawShapedText(_) | SceneCommand::PushClip { .. }
+                        );
                         continue;
                     }
                     // A layer can move into view, but a clip pushed inside
                     // that layer moves with the text. Never use an inherited
                     // clip or the root viewport to discard a layer's content.
+                    // A document often clips each paragraph again. Test
+                    // that clip against the enclosing local clip before it
+                    // becomes the innermost one. Only a balanced run of
+                    // resolved text can be skipped as a unit.
                     if layer_is_untransformed
-                        && matches!(command, SceneCommand::DrawShapedText(_))
+                        && matches!(
+                            command,
+                            SceneCommand::DrawShapedText(_) | SceneCommand::PushClip { .. }
+                        )
                         && state.clip_stack.len() > inherited_clip_count
                         && state.current_transform.is_identity()
                         && local_clips_untransformed.last() == Some(&true)
@@ -1235,28 +1286,30 @@ impl RetainedCompositorState {
                         segment_start = Some(state.resolved_state());
                     }
                     segment.push(command);
-                    let clip = state
-                        .clip_stack
-                        .iter()
-                        .map(|(clip, _)| match clip {
-                            ResolvedClipPrimitive::Rect(rect) => *rect,
-                            ResolvedClipPrimitive::Path { bounds, .. } => *bounds,
-                        })
-                        .reduce(|a, b| a.intersection(b).unwrap_or(Rect::ZERO));
-                    let rectangular_clip = state
-                        .clip_stack
-                        .iter()
-                        .all(|(clip, _)| matches!(clip, ResolvedClipPrimitive::Rect(_)));
-                    state.text_background.observe(
-                        command,
-                        state
-                            .composed_layer_properties
-                            .transform()
-                            .then(state.current_transform),
-                        clip,
-                        rectangular_clip,
-                    );
-                    self.apply_command_to_traversal_state(command, &mut state);
+                    if !matches!(command, SceneCommand::DrawShapedText(_)) {
+                        let clip = state
+                            .clip_stack
+                            .iter()
+                            .map(|(clip, _)| match clip {
+                                ResolvedClipPrimitive::Rect(rect) => *rect,
+                                ResolvedClipPrimitive::Path { bounds, .. } => *bounds,
+                            })
+                            .reduce(|a, b| a.intersection(b).unwrap_or(Rect::ZERO));
+                        let rectangular_clip = state
+                            .clip_stack
+                            .iter()
+                            .all(|(clip, _)| matches!(clip, ResolvedClipPrimitive::Rect(_)));
+                        state.text_background.observe(
+                            command,
+                            state
+                                .composed_layer_properties
+                                .transform()
+                                .then(state.current_transform),
+                            clip,
+                            rectangular_clip,
+                        );
+                        self.apply_command_to_traversal_state(command, &mut state);
+                    }
                     match command {
                         SceneCommand::PushTransform { .. } => scopes[0] += 1,
                         SceneCommand::PopTransform => scopes[0] = scopes[0].saturating_sub(1),
@@ -1313,7 +1366,11 @@ impl RetainedCompositorState {
                     self.snapshot_spans.insert(
                         cache_id,
                         CachedSnapshotSpan {
-                            commands: Arc::from(span_commands),
+                            commands: if span_commands.len() == commands.len() {
+                                SpanCommands::Flat(Box::new(scene.clone()))
+                            } else {
+                                SpanCommands::Slice(Arc::from(span_commands))
+                            },
                             culled_text: culled_text
                                 .then(|| (viewport.margin, Arc::downgrade(viewport.layouts))),
                             input,
@@ -1394,7 +1451,7 @@ impl RetainedCompositorState {
                 initial_state: state.clone(),
                 inherited_clip_count: state.clip_stack.len(),
                 commands_are_local: true,
-                normalized_in_ms: None,
+                rebuild: None,
             });
         }
         Some(result)
@@ -1538,56 +1595,38 @@ impl RetainedCompositorState {
         }
     }
 
-    pub(crate) fn apply_snapshot(
+    fn apply_snapshot(
         &mut self,
         frame: &SceneFrame,
-        snapshot: CompositorSnapshot,
+        mut snapshot: CompositorSnapshot,
+        context: RasterContext,
         text_engine: &mut TextEngine,
         feather_width: f32,
-        global_rebuild: bool,
         frame_stats: &mut RetainedCompositorFrameStats,
     ) -> Result<()> {
-        let mut snapshot = snapshot;
-        for packet in &snapshot.root.packets {
-            self.protect_reused_packet_pages(
-                frame,
-                packet,
-                PacketCoordinateSpace::World,
-                text_engine,
-                feather_width,
-            );
-        }
+        // All reusable glyph pages must be marked live before rebuilding
+        // even the first packet. Normalize and decide while walking them,
+        // so the build pass has no second scene or atlas comparison.
+        self.prepare_packets(
+            &mut snapshot.root.packets,
+            PacketCoordinateSpace::World,
+            Vector::ZERO,
+            Vector::ZERO,
+            frame.scale_factor,
+            context,
+            text_engine,
+        );
         for layer in snapshot.layers.values_mut() {
             let (origin, pixel_origin) = self.layer_packet_origins(layer);
-            for packet in &mut layer.packets {
-                // Only retained text can hold atlas pages alive. Avoid
-                // normalizing every geometry packet for this prepass.
-                if self
-                    .packets
-                    .get(&packet.id)
-                    .is_none_or(|cached| cached.text_pages == 0)
-                {
-                    continue;
-                }
-                // The packet stays normalized for the update below.
-                let started = self.diagnostics_enabled.then(Instant::now);
-                normalize_packet_snapshot_in_place(
-                    packet,
-                    PacketCoordinateSpace::LayerLocal,
-                    origin,
-                    pixel_origin,
-                    frame.scale_factor,
-                );
-                packet.normalized_in_ms =
-                    Some(started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0));
-                self.protect_reused_packet_pages(
-                    frame,
-                    packet,
-                    PacketCoordinateSpace::LayerLocal,
-                    text_engine,
-                    feather_width,
-                );
-            }
+            self.prepare_packets(
+                &mut layer.packets,
+                PacketCoordinateSpace::LayerLocal,
+                origin,
+                pixel_origin,
+                frame.scale_factor,
+                context,
+                text_engine,
+            );
         }
         let layer_translation_deltas = snapshot
             .layers
@@ -1598,13 +1637,11 @@ impl RetainedCompositorState {
                         .map(|delta| (*layer_id, delta))
                 })
             })
-            .collect::<HashMap<_, _>>();
-        let mut packet_dirty_layers = HashSet::new();
-        let mut root_dirty = global_rebuild;
+            .collect::<FxHashMap<_, _>>();
+        let mut packet_dirty_layers = FxHashSet::default();
 
         for update in &frame.layer_updates {
             if !snapshot.layers.contains_key(&update.layer_id) {
-                root_dirty = true;
                 continue;
             }
 
@@ -1625,12 +1662,6 @@ impl RetainedCompositorState {
             }
         }
 
-        let mut valid_packets = HashSet::new();
-        valid_packets.extend(snapshot.root.packet_ids.iter().copied());
-        for layer in snapshot.layers.values() {
-            valid_packets.extend(layer.packet_ids.iter().copied());
-        }
-
         if self.root.items != snapshot.root.items
             || self.root.packet_ids != snapshot.root.packet_ids
         {
@@ -1643,11 +1674,8 @@ impl RetainedCompositorState {
             self.upsert_packet(
                 frame,
                 packet,
-                root_dirty,
                 PacketCoordinateSpace::World,
-                Vector::ZERO,
-                Vector::ZERO,
-                frame.scale_factor,
+                context,
                 text_engine,
                 feather_width,
                 frame_stats,
@@ -1684,8 +1712,6 @@ impl RetainedCompositorState {
             let content_version = previous
                 .map_or(0, |old| old.content_version)
                 .wrapping_add(u64::from(content_changed));
-            let (normalization_origin, pixel_snap_origin) =
-                self.layer_packet_origins(&layer_snapshot);
             self.layers.insert(
                 layer_id,
                 RetainedLayer {
@@ -1704,18 +1730,12 @@ impl RetainedCompositorState {
                 },
             );
 
-            let packet_dirty =
-                global_rebuild || structure_changed || packet_dirty_layers.contains(&layer_id);
-            let coordinate_space = PacketCoordinateSpace::LayerLocal;
             for packet in layer_snapshot.packets {
                 self.upsert_packet(
                     frame,
                     packet,
-                    packet_dirty,
-                    coordinate_space,
-                    normalization_origin,
-                    pixel_snap_origin,
-                    frame.scale_factor,
+                    PacketCoordinateSpace::LayerLocal,
+                    context,
                     text_engine,
                     feather_width,
                     frame_stats,
@@ -1723,8 +1743,28 @@ impl RetainedCompositorState {
             }
         }
 
-        self.packets
-            .retain(|packet_id, _| valid_packets.contains(packet_id));
+        // Packet IDs are dense per container. At this point all new
+        // packets are installed, so only a surplus can contain stale IDs.
+        let count = self.root.packet_ids.len()
+            + self
+                .layers
+                .values()
+                .map(|layer| layer.packet_ids.len())
+                .sum::<usize>();
+        if self.packets.len() != count {
+            self.packets.retain(|id, _| {
+                let ids = match id.container {
+                    CompositionContainerId::Root => &self.root.packet_ids,
+                    CompositionContainerId::Layer(layer) => {
+                        let Some(layer) = self.layers.get(&layer) else {
+                            return false;
+                        };
+                        &layer.packet_ids
+                    }
+                };
+                ids.get(id.segment_index as usize) == Some(id)
+            });
+        }
         Ok(())
     }
 
@@ -1740,105 +1780,47 @@ impl RetainedCompositorState {
         (origin, transform.transform_point(local_origin).to_vector())
     }
 
-    fn protect_reused_packet_pages(
-        &self,
-        frame: &SceneFrame,
-        snapshot: &PacketSnapshot,
-        space: PacketCoordinateSpace,
+    fn prepare_packets(
+        &mut self,
+        packets: &mut [PacketSnapshot],
+        coordinate_space: PacketCoordinateSpace,
+        origin: Vector,
+        pixel_origin: Vector,
+        scale: f32,
+        context: RasterContext,
         engine: &mut TextEngine,
-        feather_width: f32,
     ) {
-        let Some(packet) = self.packets.get(&snapshot.id) else {
-            return;
-        };
-        if packet.text_pages == 0
-            || packet
-                .reuse_offset(
-                    snapshot,
-                    space,
-                    RasterContext::new(frame, feather_width, engine),
-                    engine,
-                    frame.scale_factor,
-                )
-                .is_none()
-        {
-            return;
-        }
-        for slot in 0..crate::text::TEXT_ATLAS_PAGE_SLOTS {
-            if packet.text_pages & (1 << slot) != 0 {
-                engine.atlas.touch_slot(slot, engine.frame_counter);
-            }
+        for packet in packets {
+            let started = self.diagnostics_enabled.then(Instant::now);
+            normalize_packet_snapshot_in_place(
+                packet,
+                coordinate_space,
+                origin,
+                pixel_origin,
+                scale,
+            );
+            let ms = started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            let reason = match self.packets.get_mut(&packet.id) {
+                Some(old) => old
+                    .reuse(packet, coordinate_space, context, engine, scale)
+                    .err(),
+                None => Some(PacketRebuildReason::NewPacket),
+            };
+            packet.rebuild = reason.map(|reason| (reason, ms));
         }
     }
 
-    pub(crate) fn upsert_packet(
+    fn upsert_packet(
         &mut self,
         frame: &SceneFrame,
         snapshot: PacketSnapshot,
-        _forced_dirty: bool,
         coordinate_space: PacketCoordinateSpace,
-        normalization_origin: Vector,
-        pixel_snap_origin: Vector,
-        raster_scale_factor: f32,
+        raster_context: RasterContext,
         text_engine: &mut TextEngine,
         feather_width: f32,
         stats: &mut RetainedCompositorFrameStats,
     ) -> Result<()> {
-        let (snapshot, normalize_time_ms) = match snapshot.normalized_in_ms {
-            Some(normalize_time_ms) => (snapshot, normalize_time_ms),
-            None => {
-                let normalize_started = self.diagnostics_enabled.then(Instant::now);
-                let snapshot = normalize_packet_snapshot(
-                    snapshot,
-                    coordinate_space,
-                    normalization_origin,
-                    pixel_snap_origin,
-                    raster_scale_factor,
-                );
-                let normalize_time_ms = normalize_started
-                    .map(|started| started.elapsed().as_secs_f64() * 1000.0)
-                    .unwrap_or(0.0);
-                (snapshot, normalize_time_ms)
-            }
-        };
-        let raster_context = RasterContext::new(frame, feather_width, text_engine);
-        // Reuse the immutable packet generation for the content it was built
-        // from, and for that content moved by whole pixels.
-        if let Some(packet) = self.packets.get_mut(&snapshot.id)
-            && let Some(offset) = packet.reuse_offset(
-                &snapshot,
-                coordinate_space,
-                raster_context,
-                text_engine,
-                raster_scale_factor,
-            )
-        {
-            packet.content_offset = offset;
-            return Ok(());
-        }
-        // Compare rather than hash: the raster context covers the viewport,
-        // surface, and feathering, and equality short-circuits where a
-        // signature would hash all of a changed packet just before rebuilding.
-        let rebuild_reason = match self.packets.get(&snapshot.id) {
-            None => Some(PacketRebuildReason::NewPacket),
-            Some(packet) if packet.coordinate_space != coordinate_space => {
-                Some(PacketRebuildReason::CoordinateSpace)
-            }
-            // Another window can recycle a page used by this retained packet.
-            Some(packet) if !packet.atlas_is_current(text_engine) => {
-                Some(PacketRebuildReason::State)
-            }
-            Some(packet) if packet.raster_context != raster_context => {
-                Some(PacketRebuildReason::State)
-            }
-            Some(packet) if packet.scene != snapshot.scene => Some(PacketRebuildReason::Scene),
-            Some(packet) if packet.initial_state != snapshot.initial_state => {
-                Some(PacketRebuildReason::State)
-            }
-            Some(_) => None,
-        };
-
-        if let Some(reason) = rebuild_reason {
+        if let Some((reason, normalize_time_ms)) = snapshot.rebuild {
             let packet_build_started = self.diagnostics_enabled.then(Instant::now);
             let (draw_ops, diagnostics) = build_direct_packet_with_diagnostics(
                 frame,
@@ -2172,7 +2154,7 @@ pub(crate) fn push_composition_item(
 }
 
 fn flush_container_segment(
-    previous: &HashMap<RetainedPacketId, RetainedDirectPacket>,
+    previous: &FxHashMap<RetainedPacketId, RetainedDirectPacket>,
     container: CompositionContainerId,
     result: &mut RootSnapshot,
     normal_items: &mut Vec<CompositionItem>,
@@ -2216,13 +2198,13 @@ fn flush_container_segment(
         initial_state,
         inherited_clip_count,
         commands_are_local: false,
-        normalized_in_ms: None,
+        rebuild: None,
     });
 }
 
 pub(crate) fn composition_phase_for_effect_node(
     mut effect_node: EffectNodeId,
-    effects: &HashMap<EffectNodeId, EffectNode>,
+    effects: &FxHashMap<EffectNodeId, EffectNode>,
 ) -> CompositionPhase {
     let mut phase = CompositionPhase::Normal;
 
@@ -2260,7 +2242,7 @@ pub(crate) fn composition_phase_for_mode(
 
 pub(crate) fn resolved_clip_primitives(
     mut clip_node: ClipNodeId,
-    clips: &HashMap<ClipNodeId, ClipNode>,
+    clips: &FxHashMap<ClipNodeId, ClipNode>,
 ) -> Vec<ResolvedClipPrimitive> {
     let mut primitives = Vec::new();
     while clip_node != ClipNodeId::ROOT {
@@ -2387,23 +2369,6 @@ fn command_has_draw_content(command: &SceneCommand) -> bool {
     )
 }
 
-pub(crate) fn normalize_packet_snapshot(
-    mut snapshot: PacketSnapshot,
-    coordinate_space: PacketCoordinateSpace,
-    normalization_origin: Vector,
-    pixel_snap_origin: Vector,
-    raster_scale_factor: f32,
-) -> PacketSnapshot {
-    normalize_packet_snapshot_in_place(
-        &mut snapshot,
-        coordinate_space,
-        normalization_origin,
-        pixel_snap_origin,
-        raster_scale_factor,
-    );
-    snapshot
-}
-
 pub(crate) fn normalize_packet_snapshot_in_place(
     snapshot: &mut PacketSnapshot,
     coordinate_space: PacketCoordinateSpace,
@@ -2443,19 +2408,23 @@ pub(crate) fn normalize_packet_snapshot_in_place(
                 -presented_origin.y,
             )));
     }
-    if coordinate_space == PacketCoordinateSpace::LayerLocal && normalization_origin != Vector::ZERO
-    {
-        let delta = Vector::new(-normalization_origin.x, -normalization_origin.y);
-        if !snapshot.commands_are_local {
-            snapshot.scene.translate(delta);
-        }
-        snapshot.initial_state = translate_resolved_raster_state(&snapshot.initial_state, delta);
-    }
     if coordinate_space == PacketCoordinateSpace::LayerLocal {
-        let strip_count = snapshot
-            .inherited_clip_count
-            .min(snapshot.initial_state.clip_stack.len());
-        snapshot.initial_state.clip_stack.drain(0..strip_count);
+        // Inherited clips are applied when composing the layer. Remove
+        // them before translating local clips, avoiding a state clone.
+        let clips = &mut snapshot.initial_state.clip_stack;
+        clips.drain(0..snapshot.inherited_clip_count.min(clips.len()));
+        if normalization_origin != Vector::ZERO {
+            let delta = Vector::new(-normalization_origin.x, -normalization_origin.y);
+            if !snapshot.commands_are_local {
+                snapshot.scene.translate(delta);
+            }
+            if !clips.is_empty() {
+                *clips = std::mem::take(clips)
+                    .into_iter()
+                    .map(|clip| translate_resolved_clip_primitive(clip, delta))
+                    .collect();
+            }
+        }
         snapshot.initial_state.clip_node = ClipNodeId::ROOT;
         let inherited = snapshot.initial_state.current_transform;
         snapshot.initial_state.text_raster_transform = Transform::new(
@@ -2523,19 +2492,6 @@ pub(crate) fn packet_text_sample(scene: &Scene) -> Option<String> {
         }
     }
     None
-}
-
-pub(crate) fn translate_resolved_raster_state(
-    state: &ResolvedRasterState,
-    delta: Vector,
-) -> ResolvedRasterState {
-    let mut translated = state.clone();
-    translated.clip_stack = translated
-        .clip_stack
-        .into_iter()
-        .map(|clip| translate_resolved_clip_primitive(clip, delta))
-        .collect();
-    translated
 }
 
 /// `primitive` mapped by `transform`. Rect clips stay rects, which is exact
@@ -3068,6 +3024,140 @@ pub(crate) mod tests {
             packets[1].scene.paint_bounds(),
             Some(Rect::new(1.0, 20.0, 20.0, 8.0))
         );
+    }
+
+    #[test]
+    fn hidden_label_runs_stop_before_visible_and_unresolved_commands() {
+        use sui_text::{ShapedText, TextSystem};
+        let system = TextSystem::new();
+        let layout = system
+            .layout_label_persistent("moving row", &TextStyle::default(), &FontRegistry::new())
+            .unwrap();
+        let mut frame = SceneFrame::new(WindowId::new(94), Size::new(120.0, 50.0));
+        frame.text_layout_registry = system.text_layout_registry();
+        let label = |y| SceneCommand::DrawShapedText(ShapedText::new(Point::new(0.0, y), &layout));
+        frame
+            .scene
+            .extend([label(-80.0), label(-100.0), label(2.0), label(90.0)]);
+        let mut compositor = RetainedCompositorState::default();
+        for _ in 0..2 {
+            let snapshot = compositor
+                .build_snapshot(&frame, DEFAULT_FEATHER_WIDTH, false)
+                .unwrap();
+            assert_eq!(snapshot.root.packets.len(), 1);
+            assert_eq!(snapshot.root.packets[0].scene.commands(), &[label(2.0)]);
+        }
+        assert_eq!(compositor.snapshot_commands_reused, 4);
+        let mut missing = ShapedText::new(Point::new(0.0, 200.0), &layout);
+        missing.layout_handle = sui_text::TextLayoutHandle::new(missing.layout_handle.get() ^ 1);
+        frame.scene.push(SceneCommand::DrawShapedText(missing));
+        let mut engine = TextEngine::new().unwrap();
+        let error = compositor
+            .prepare_frame(&frame, &mut engine, DEFAULT_FEATHER_WIDTH)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("is not available in the frame registry")
+        );
+    }
+
+    #[test]
+    fn hidden_nested_text_respects_the_local_viewport_and_the_live_registry() {
+        use sui_text::{ShapedText, TextSystem};
+        let text = TextSystem::new();
+        let layout = text
+            .layout_label_persistent(
+                "a clipped paragraph",
+                &TextStyle::default(),
+                &FontRegistry::new(),
+            )
+            .unwrap();
+        let bounds = Rect::new(0.0, 0.0, 200.0, 80.0);
+        let paragraph = Rect::new(0.0, 240.0, 180.0, 40.0);
+        for layered in [false, true] {
+            let mut frame = SceneFrame::new(WindowId::new(95), bounds.size);
+            frame.text_layout_registry = text.text_layout_registry();
+            let mut content = Scene::new();
+            content.push(SceneCommand::PushClip { rect: bounds });
+            content.push(SceneCommand::PushClip { rect: paragraph });
+            content.push(SceneCommand::DrawShapedText(ShapedText::new(
+                paragraph.origin,
+                &layout,
+            )));
+            content.push(SceneCommand::PopClip);
+            content.push(SceneCommand::PopClip);
+            if layered {
+                frame.scene.push(SceneCommand::Layer(SceneLayer::new(
+                    WidgetId::new(8),
+                    bounds,
+                    content,
+                )));
+            } else {
+                frame.scene = content;
+            }
+            let mut compositor = RetainedCompositorState::default();
+            let mut count = |frame: &SceneFrame| {
+                let snapshot = compositor
+                    .build_snapshot(frame, DEFAULT_FEATHER_WIDTH, false)
+                    .unwrap();
+                snapshot.root.packets.len()
+                    + snapshot
+                        .layers
+                        .values()
+                        .map(|layer| layer.packets.len())
+                        .sum::<usize>()
+            };
+            assert_eq!(count(&frame), 0);
+            assert_eq!(count(&frame), 0);
+            // Missing handles must reach ordinary validation, even on a
+            // hit in the snapshot cache for otherwise identical commands.
+            frame.text_layout_registry = Arc::default();
+            assert_eq!(count(&frame), 1);
+        }
+    }
+
+    #[test]
+    fn packet_pruning_follows_container_membership_across_replacements() {
+        let mut compositor = RetainedCompositorState {
+            packet_draw_limit: 1,
+            ..Default::default()
+        };
+        let mut engine = TextEngine::new().unwrap();
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        for (root_count, layer_count, owner) in
+            [(3, 1, 4), (1, 3, 4), (1, 3, 5), (0, 0, 5), (2, 0, 5)]
+        {
+            let mut frame = SceneFrame::new(WindowId::new(92), bounds.size);
+            let mut layer = Scene::new();
+            for (target, count) in [(&mut frame.scene, root_count), (&mut layer, layer_count)] {
+                for _ in 0..count {
+                    target.push(SceneCommand::FillRect {
+                        rect: bounds,
+                        brush: Color::BLACK.into(),
+                    });
+                }
+            }
+            if layer_count > 0 {
+                frame.scene.push(SceneCommand::Layer(SceneLayer::new(
+                    WidgetId::new(owner),
+                    bounds,
+                    layer,
+                )));
+            }
+            compositor
+                .prepare_frame(&frame, &mut engine, DEFAULT_FEATHER_WIDTH)
+                .unwrap();
+            assert_eq!(compositor.packets.len(), root_count + layer_count);
+            for id in compositor.root.packet_ids.iter().chain(
+                compositor
+                    .layers
+                    .values()
+                    .flat_map(|layer| &layer.packet_ids),
+            ) {
+                assert!(compositor.packets.contains_key(id));
+            }
+        }
     }
 
     #[test]

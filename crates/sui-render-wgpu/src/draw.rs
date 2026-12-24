@@ -473,17 +473,22 @@ pub(crate) fn push_image_draw_op(
 
 pub(crate) fn push_text_draw_op(
     draw_ops: &mut DrawOpArena,
-    instances: &[TextAtlasInstance],
+    start: usize,
     state: &SceneRasterState,
 ) {
-    if instances.is_empty() {
+    let len = draw_ops.text_instances.len() - start;
+    if len == 0 {
         return;
     }
 
-    let instance_span = draw_ops.push_text_instances(instances);
+    // The text engine appends directly to the packet. Record only the
+    // resulting span, so labels need no intermediate instance buffer.
     draw_ops.draw_ops.push(DrawOp {
         kind: DrawOpKind::TextAtlas,
-        vertices: instance_span,
+        vertices: PreparedVertices {
+            start: start as u32,
+            len: len as u32,
+        },
         clip_rect: state.current_clip_bounds(),
         clip_state_index: state.clip_state_index,
         image: None,
@@ -808,18 +813,6 @@ impl DrawOpArena {
         PreparedVertices {
             start,
             len: vertices.len() as u32,
-        }
-    }
-
-    pub(crate) fn push_text_instances(
-        &mut self,
-        instances: &[TextAtlasInstance],
-    ) -> PreparedVertices {
-        let start = self.text_instances.len() as u32;
-        self.text_instances.extend_from_slice(instances);
-        PreparedVertices {
-            start,
-            len: instances.len() as u32,
         }
     }
 

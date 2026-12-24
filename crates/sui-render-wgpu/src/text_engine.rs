@@ -370,6 +370,7 @@ impl TextEngine {
             layout,
             state,
             origin,
+            bounds,
             viewport,
             raster_scale_factor,
             policy,
@@ -386,7 +387,7 @@ impl TextEngine {
                 }
                 return Ok(());
             }
-            recording = Some(LabelInstances::new(layout, placement));
+            recording = Some(LabelInstances::new(layout, placement, origin.y));
         }
         self.append_layout_glyphs(
             atlas_instances,

@@ -454,6 +454,78 @@ where
     )
 }
 
+/// Measure the main extent of a flex without laying out its children.
+/// The callback only needs to return the child's extent along the main axis.
+/// The resolved item sizes, any baselines and cross-axis alignment cannot
+/// affect the length the container asks for.
+pub fn flex_main_size(
+    style: FlexStyle,
+    items: &[FlexItem],
+    constraints: Constraints,
+    mut measure_child: impl FnMut(usize, Constraints) -> f32,
+) -> f32 {
+    let axis = style.axis;
+    if items.is_empty() {
+        return axis_main(axis, constraints.clamp(Size::ZERO));
+    }
+    let line_depth = initial_line_depth(style, constraints);
+    let (resolved, lines) = resolve_flex_lines(style, items, constraints, |index| {
+        let (_, probe) = probe_flex_item(style, items[index], constraints, line_depth, |c| {
+            FlexItemMeasure::new(axis_size(axis, measure_child(index, c), 0.0))
+        });
+        probe.size
+    });
+    natural_flex_main(style, items, constraints, &resolved, &lines)
+}
+
+fn initial_line_depth(style: FlexStyle, constraints: Constraints) -> Option<f32> {
+    // A flex that does not wrap is one line, as deep as the flex. Where that
+    // depth is set, an item that stretches is that deep from the start.
+    match style.wrap {
+        FlexWrap::NoWrap => set_cross_size(style.axis, constraints),
+        FlexWrap::Wrap => None,
+    }
+}
+
+fn probe_flex_item(
+    style: FlexStyle,
+    item: FlexItem,
+    constraints: Constraints,
+    line_depth: Option<f32>,
+    mut measure_child: impl FnMut(Constraints) -> FlexItemMeasure,
+) -> (Constraints, FlexItemMeasure) {
+    let axis = style.axis;
+    // A flex whose main size is free takes it from its items. It asks an
+    // item that grows from a set basis what its content needs, not what fits
+    // in the basis, so that it can make room for that content.
+    let sized_by_items = axis_main(axis, constraints.min) < axis_main(axis, constraints.max);
+    let child_constraints =
+        flex_probe_constraints(style, item, constraints, sized_by_items, line_depth);
+    let measure = measure_child(child_constraints);
+    // An item sized by its content that reaches the length of the
+    // flex may need more. Its basis is its max-content size, as in
+    // CSS, so it is asked again with no limit on its length.
+    let limit = axis_main(axis, child_constraints.max);
+    if !(probes_content(item, sized_by_items)
+        && limit.is_finite()
+        && axis_main(axis, measure.size) >= limit - FLEX_EPSILON)
+    {
+        return (child_constraints, measure);
+    }
+    let unbounded = with_main_max(axis, child_constraints, f32::INFINITY);
+    let max_content = measure_child(unbounded);
+    // A child that takes all the room it is offered has no size of
+    // its own to ask for: unbounded, it reports no length, a stand-in
+    // length, or one past what f32 holds to the pixel. Its basis
+    // stays the room the flex may take, which is what it fills.
+    let main = axis_main(axis, max_content.size);
+    if main.is_finite() && main <= MAX_CONTENT_MAIN && main > axis_main(axis, measure.size) {
+        (unbounded, max_content)
+    } else {
+        (child_constraints, measure)
+    }
+}
+
 fn flex_layout_impl<F>(
     style: FlexStyle,
     items: &[FlexItem],
@@ -468,54 +540,17 @@ where
         return FlexLayout::empty(constraints.clamp(Size::ZERO));
     }
     let axis = style.axis;
-    // A flex whose main size is free takes it from its items. It asks an
-    // item that grows from a set basis what its content needs, not what fits
-    // in the basis, so that it can make room for that content.
-    let sized_by_items = axis_main(axis, constraints.min) < axis_main(axis, constraints.max);
-    // A flex that does not wrap is one line, as deep as the flex. Where that
-    // depth is set, an item that stretches is that deep from the start.
-    let line_depth = match style.wrap {
-        FlexWrap::NoWrap => set_cross_size(axis, constraints),
-        FlexWrap::Wrap => None,
-    };
-
-    let probes = items
+    let line_depth = initial_line_depth(style, constraints);
+    let mut measured: Vec<_> = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let child_constraints =
-                flex_probe_constraints(style, *item, constraints, sized_by_items, line_depth);
-            let measure = measure_child(index, child_constraints, FlexMeasurePhase::Probe);
-            // An item sized by its content that reaches the length of the
-            // flex may need more. Its basis is its max-content size, as in
-            // CSS, so it is asked again with no limit on its length.
-            let limit = axis_main(axis, child_constraints.max);
-            if !(probes_content(*item, sized_by_items)
-                && limit.is_finite()
-                && axis_main(axis, measure.size) >= limit - FLEX_EPSILON)
-            {
-                return (child_constraints, measure);
-            }
-            let unbounded = with_main_max(axis, child_constraints, f32::INFINITY);
-            let max_content = measure_child(index, unbounded, FlexMeasurePhase::Probe);
-            // A child that takes all the room it is offered has no size of
-            // its own to ask for: unbounded, it reports no length, a stand-in
-            // length, or one past what f32 holds to the pixel. Its basis
-            // stays the room the flex may take, which is what it fills.
-            let main = axis_main(axis, max_content.size);
-            if main.is_finite() && main <= MAX_CONTENT_MAIN && main > axis_main(axis, measure.size)
-            {
-                (unbounded, max_content)
-            } else {
-                (child_constraints, measure)
-            }
+            probe_flex_item(style, *item, constraints, line_depth, |c| {
+                measure_child(index, c, FlexMeasurePhase::Probe)
+            })
         })
-        .collect::<Vec<_>>();
-    let probe_sizes = probes
-        .iter()
-        .map(|(_, measure)| measure.size)
-        .collect::<Vec<_>>();
-    let main_layout = resolve_flex_main(style, items, constraints, &probe_sizes);
+        .collect();
+    let main_layout = resolve_flex_main(style, items, constraints, |i| measured[i].1.size);
 
     // Flex basis and grow/shrink resolution can assign a child a very different
     // main-axis extent from the one used for its intrinsic measurement. Text is
@@ -524,7 +559,7 @@ where
     // item is then grown across the row. Measure again at the resolved allocation
     // so width-dependent children can rebuild wrapping and report the resulting
     // cross-axis size before the lines are placed.
-    let mut measured = Vec::with_capacity(items.len());
+    // The resolved measures replace the provisional ones in place.
     for (index, item) in items.iter().enumerate() {
         let child_constraints = flex_item_constraints(
             style,
@@ -533,19 +568,15 @@ where
             main_layout.item_mains[index],
             line_depth,
         );
-        let (probe_constraints, probe_measure) = probes[index];
+        let (probe_constraints, probe_measure) = measured[index];
         let measure = if !commit_unchanged && child_constraints == probe_constraints {
             probe_measure
         } else {
             measure_child(index, child_constraints, FlexMeasurePhase::Commit)
         };
-        measured.push((child_constraints, measure));
+        measured[index] = (child_constraints, measure);
     }
-    let measures = measured
-        .iter()
-        .map(|(_, measure)| *measure)
-        .collect::<Vec<_>>();
-    let mut layout = place_flex(style, items, constraints, &main_layout, &measures);
+    let mut layout = place_flex(style, items, constraints, &main_layout, |i| measured[i].1);
 
     // An item that stretches was measured at the depth its content asks for
     // where the depth of its line was not yet known. Where the line turned
@@ -913,23 +944,22 @@ fn flex_layout_from_measured(
         return FlexLayout::empty(constraints.clamp(Size::ZERO));
     }
 
-    let measured_sizes = measures
-        .iter()
-        .map(|measure| measure.size)
-        .collect::<Vec<_>>();
-    let main_layout = resolve_flex_main(style, items, constraints, &measured_sizes);
-    place_flex(style, items, constraints, &main_layout, measures)
+    let main_layout = resolve_flex_main(style, items, constraints, |i| {
+        measures.get(i).map_or(Size::ZERO, |m| m.size)
+    });
+    place_flex(style, items, constraints, &main_layout, |i| {
+        measures.get(i).copied().unwrap_or_default()
+    })
 }
 
-fn resolve_flex_main(
+fn natural_flex_main(
     style: FlexStyle,
     items: &[FlexItem],
     constraints: Constraints,
-    measured_sizes: &[Size],
-) -> FlexMainLayout {
+    asked: &[ResolvedFlexItem],
+    asked_lines: &[FlexLine],
+) -> f32 {
     let axis = style.axis;
-    // First in the room the flex may take, to find how long it asks to be.
-    let (asked, asked_lines) = resolve_flex_lines(style, items, constraints, measured_sizes);
     let natural = asked_lines
         .iter()
         .map(|line| {
@@ -940,7 +970,19 @@ fn resolve_flex_main(
             )
         })
         .fold(0.0_f32, f32::max);
-    let main = axis_main(axis, constraints.clamp(axis_size(axis, natural, 0.0)));
+    axis_main(axis, constraints.clamp(axis_size(axis, natural, 0.0)))
+}
+
+fn resolve_flex_main(
+    style: FlexStyle,
+    items: &[FlexItem],
+    constraints: Constraints,
+    mut measured_size: impl FnMut(usize) -> Size,
+) -> FlexMainLayout {
+    let axis = style.axis;
+    // First in the room the flex may take, to find how long it asks to be.
+    let (asked, asked_lines) = resolve_flex_lines(style, items, constraints, &mut measured_size);
+    let main = natural_flex_main(style, items, constraints, &asked, &asked_lines);
 
     // Then at that length, which is what line breaks and bases that are a
     // share of the flex go by.
@@ -954,16 +996,28 @@ fn resolve_flex_main(
             Size::new(constraints.max.width, main),
         ),
     };
-    let (resolved, lines) = resolve_flex_lines(style, items, set, measured_sizes);
-    let mut item_mains = Vec::with_capacity(items.len());
+    // With a fixed line length or a single line and no relative bases
+    // the inputs to line breaking and flexing are already resolved.
+    let (resolved, lines) = if main == axis_main(axis, constraints.max)
+        || (style.wrap == FlexWrap::NoWrap
+            && items
+                .iter()
+                .all(|item| matches!(item.basis, FlexBasis::Auto | FlexBasis::Points(_))))
+    {
+        (asked, asked_lines)
+    } else {
+        resolve_flex_lines(style, items, set, measured_size)
+    };
+    let mut item_mains: Vec<_> = resolved.iter().map(|r| r.hypothetical_main).collect();
     for line in &lines {
-        item_mains.extend(flex_line_main_sizes(
+        flex_line_main_sizes(
             axis,
             &items[line.start..line.end],
             &resolved[line.start..line.end],
             main,
             style.main_gap,
-        ));
+            &mut item_mains[line.start..line.end],
+        );
     }
 
     FlexMainLayout {
@@ -977,11 +1031,11 @@ fn resolve_flex_lines(
     style: FlexStyle,
     items: &[FlexItem],
     constraints: Constraints,
-    measured_sizes: &[Size],
+    mut measured_size: impl FnMut(usize) -> Size,
 ) -> (Vec<ResolvedFlexItem>, Vec<FlexLine>) {
     let main_gap = finite_non_negative(style.main_gap);
     let available_main = axis_main(style.axis, constraints.max);
-    let wrap_limit = if style.wrap == FlexWrap::Wrap && available_main.is_finite() {
+    let wrap_limit = if available_main.is_finite() {
         available_main.max(0.0)
     } else {
         f32::INFINITY
@@ -991,11 +1045,20 @@ fn resolve_flex_lines(
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let measured = measured_sizes.get(index).copied().unwrap_or(Size::ZERO);
+            let measured = measured_size(index);
             resolve_flex_item(style.axis, style.main_gap, *item, constraints, measured)
         })
         .collect::<Vec<_>>();
 
+    if style.wrap == FlexWrap::NoWrap {
+        return (
+            resolved,
+            vec![FlexLine {
+                start: 0,
+                end: items.len(),
+            }],
+        );
+    }
     let mut lines = Vec::new();
     let mut start = 0usize;
     let mut main = 0.0f32;
@@ -1004,10 +1067,7 @@ fn resolve_flex_lines(
         let item_main = item.hypothetical_main;
         let spacing_before = if index == start { 0.0 } else { main_gap };
 
-        if style.wrap == FlexWrap::Wrap
-            && index > start
-            && main + spacing_before + item_main > wrap_limit + FLEX_EPSILON
-        {
+        if index > start && main + spacing_before + item_main > wrap_limit + FLEX_EPSILON {
             lines.push(FlexLine { start, end: index });
             start = index;
             main = item_main;
@@ -1086,7 +1146,7 @@ fn place_flex(
     items: &[FlexItem],
     constraints: Constraints,
     main_layout: &FlexMainLayout,
-    measures: &[FlexItemMeasure],
+    measure: impl Fn(usize) -> FlexItemMeasure,
 ) -> FlexLayout {
     let axis = style.axis;
     let main_gap = finite_non_negative(style.main_gap);
@@ -1094,14 +1154,7 @@ fn place_flex(
     let measured = items
         .iter()
         .enumerate()
-        .map(|(index, item)| {
-            clamp_item_size(
-                *item,
-                measures
-                    .get(index)
-                    .map_or(Size::ZERO, |measure| measure.size),
-            )
-        })
+        .map(|(index, item)| clamp_item_size(*item, measure(index).size))
         .collect::<Vec<_>>();
     // Where the first baseline of each item aligned by baseline lies below
     // its top. One that reports none has one synthesized at its bottom
@@ -1114,9 +1167,8 @@ fn place_flex(
             (axis == Axis::Horizontal
                 && item.align_self.unwrap_or(style.align_items) == Alignment::Baseline)
                 .then(|| {
-                    measures
-                        .get(index)
-                        .and_then(|measure| measure.baseline)
+                    measure(index)
+                        .baseline
                         .filter(|baseline| baseline.is_finite())
                         .unwrap_or(axis_cross(axis, measured[index]))
                 })
@@ -1245,18 +1297,15 @@ fn flex_line_main_sizes(
     line_items: &[ResolvedFlexItem],
     container_main: f32,
     main_gap: f32,
-) -> Vec<f32> {
-    let hypothetical = line_items
-        .iter()
-        .map(|item| item.hypothetical_main)
-        .collect::<Vec<_>>();
+    sizes: &mut [f32],
+) {
     if !container_main.is_finite() {
-        return hypothetical;
+        return;
     }
-    let count = hypothetical.len();
+    let count = sizes.len();
     let gap_total = finite_non_negative(main_gap) * count.saturating_sub(1) as f32;
     let available = (container_main - gap_total).max(0.0);
-    let growing = hypothetical.iter().sum::<f32>() < available;
+    let growing = sizes.iter().sum::<f32>() < available;
     let base = |index: usize| line_items[index].base_main;
     let factor = |index: usize| {
         let item = &items[index];
@@ -1272,55 +1321,50 @@ fn flex_line_main_sizes(
         }
     };
 
-    let mut sizes = hypothetical.clone();
     // An item that does not flex this way keeps the room it takes up. So does
     // one that a limit already holds past where flexing would start: at a
     // maximum below its base when the line grows, or at a minimum above it
     // when the line shrinks.
-    let mut frozen = (0..count)
+    // One work slot per item stores the last clamp adjustment, or None
+    // for a frozen item. Keep it across rounds of redistribution.
+    let mut moves = (0..count)
         .map(|index| {
-            factor(index) <= 0.0
-                || if growing {
-                    base(index) > hypothetical[index]
-                } else {
-                    base(index) < hypothetical[index]
-                }
+            let restricted = if growing {
+                base(index) > sizes[index]
+            } else {
+                base(index) < sizes[index]
+            };
+            (factor(index) > 0.0 && !restricted).then_some(0.0)
         })
         .collect::<Vec<_>>();
     loop {
-        let unfrozen = (0..count)
-            .filter(|index| !frozen[*index])
-            .collect::<Vec<_>>();
-        let factor_sum = unfrozen.iter().map(|index| factor(*index)).sum::<f32>();
-        let weight_sum = unfrozen.iter().map(|index| weight(*index)).sum::<f32>();
+        let mut factor_sum = 0.0;
+        let mut weight_sum = 0.0;
+        let mut taken = 0.0;
+        for (index, slot) in moves.iter().enumerate() {
+            if slot.is_some() {
+                factor_sum += factor(index);
+                weight_sum += weight(index);
+                taken += base(index);
+            } else {
+                taken += sizes[index];
+            }
+        }
         if factor_sum <= FLEX_EPSILON || weight_sum <= FLEX_EPSILON {
             break;
         }
-        // What there is to share once frozen items have their sizes and the
-        // rest their base sizes.
-        let taken = (0..count)
-            .map(|index| {
-                if frozen[index] {
-                    sizes[index]
-                } else {
-                    base(index)
-                }
-            })
-            .sum::<f32>();
         let free = available - taken;
-
         let mut violation = 0.0_f32;
-        let mut moved = vec![0.0_f32; count];
-        for index in &unfrozen {
-            let index = *index;
+        for (index, slot) in moves.iter_mut().enumerate() {
+            let Some(moved) = slot else { continue };
             let target = base(index) + free * weight(index) / weight_sum;
             let clamped = target.clamp(
                 item_min_main(axis, items[index]),
                 item_max_main(axis, items[index]),
             );
             sizes[index] = clamped;
-            moved[index] = clamped - target;
-            violation += moved[index];
+            *moved = clamped - target;
+            violation += *moved;
         }
         if violation.abs() <= FLEX_EPSILON {
             break;
@@ -1329,9 +1373,11 @@ fn flex_line_main_sizes(
         // held at a maximum less. Whichever outweighs the other stays put,
         // and the rest are shared out again.
         let mut any_frozen = false;
-        for index in unfrozen {
-            if (violation > 0.0 && moved[index] > 0.0) || (violation < 0.0 && moved[index] < 0.0) {
-                frozen[index] = true;
+        for slot in &mut moves {
+            if slot.is_some_and(|moved| {
+                (violation > 0.0 && moved > 0.0) || (violation < 0.0 && moved < 0.0)
+            }) {
+                *slot = None;
                 any_frozen = true;
             }
         }
@@ -1339,8 +1385,6 @@ fn flex_line_main_sizes(
             break;
         }
     }
-
-    sizes
 }
 
 /// The depth of a flex whose constraints leave it no choice of one.
@@ -1753,6 +1797,19 @@ mod tests {
             layout.image_size(ImageHandle::new(7)),
             Some(Size::new(4.0, 2.0))
         );
+    }
+
+    #[test]
+    fn main_axis_query_stops_after_the_basis_and_overflow_probes() {
+        let items = [FlexItem::new(), FlexItem::new()];
+        let limits = Constraints::new(Size::ZERO, Size::new(80.0, 40.0));
+        let mut calls = Vec::new();
+        let main = super::flex_main_size(FlexStyle::horizontal(), &items, limits, |i, c| {
+            calls.push((i, c.max.width));
+            c.clamp(Size::new([20.0, 120.0][i], 10.0)).width
+        });
+        assert_eq!(main, 80.0);
+        assert_eq!(calls, [(0, 80.0), (1, 80.0), (1, f32::INFINITY)]);
     }
 
     #[test]

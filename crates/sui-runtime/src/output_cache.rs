@@ -45,11 +45,63 @@ impl OutputScope {
     ) {
         self.current(|cache| cache.put_paint(id, key, scene, bounds, ime));
     }
-    pub fn semantics(&self, id: WidgetId, key: GeometryKey) -> Option<Rc<[SemanticsNode]>> {
-        self.current(|cache| cache.semantics(id, key)).flatten()
+    pub fn semantics_for(
+        &self,
+        id: WidgetId,
+        key: GeometryKey,
+        moves_with_widget: bool,
+    ) -> Option<(SemanticFragment, bool)> {
+        self.current(|cache| {
+            let (stored, fragment) = cache.semantics.lookup(id)?;
+            if stored == key {
+                return Some((fragment.clone(), false));
+            }
+            if moves_with_widget
+                && stored.transform == key.transform
+                && stored.bounds.size == key.bounds.size
+                && fragment.anchored(id, stored.bounds)
+            {
+                return Some((fragment.clone(), true));
+            }
+            cache.semantics.remove(id);
+            None
+        })
+        .flatten()
     }
-    pub fn put_semantics(&self, id: WidgetId, key: GeometryKey, nodes: &[SemanticsNode]) {
-        self.current(|cache| cache.put_semantics(id, key, nodes));
+    pub fn put_semantics(
+        &self,
+        id: WidgetId,
+        key: GeometryKey,
+        nodes: &[SemanticsNode],
+        anchored: bool,
+    ) {
+        self.current(|cache| cache.put_semantics(id, key, nodes, anchored));
+    }
+
+    /// Walk a continuous run of already validated flat children under a
+    /// single cache borrow. Nothing in this loop calls widget code.
+    pub fn replay_names(
+        &self,
+        children: &[crate::WidgetPod],
+        mut emit: impl FnMut(WidgetId, Rect, sui_core::SemanticsRole, &str),
+    ) -> usize {
+        self.current(|cache| {
+            for (i, child) in children.iter().enumerate() {
+                let id = child.id();
+                let Some((key, SemanticFragment::Named(role, name), _)) =
+                    cache.semantics.lru.peek(&id)
+                else {
+                    return i;
+                };
+                let bounds = child.bounds();
+                if key.bounds.size != bounds.size || !key.transform.is_identity() {
+                    return i;
+                }
+                emit(id, bounds, role.clone(), name);
+            }
+            children.len()
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -165,6 +217,44 @@ impl PaintFragment {
     }
 }
 
+/// Labels and prose are common in large scrolling subtrees. A name and
+/// role are enough to reproduce the node at its current bounds. Other
+/// widgets keep their complete immutable subtree.
+#[derive(Debug, Clone)]
+pub(crate) enum SemanticFragment {
+    Named(sui_core::SemanticsRole, Rc<str>),
+    Nodes(Rc<[SemanticsNode]>),
+}
+
+impl SemanticFragment {
+    fn anchored(&self, id: WidgetId, bounds: Rect) -> bool {
+        match self {
+            Self::Named(..) => true,
+            Self::Nodes(nodes) => matches!(&**nodes, [n] if n.id==id && n.bounds==bounds),
+        }
+    }
+
+    fn plain_name(node: &SemanticsNode, id: WidgetId, bounds: Rect) -> Option<&str> {
+        let name = node.name.as_deref()?;
+        if node.id != id
+            || node.bounds != bounds
+            || node.parent.is_some()
+            || node.description.is_some()
+            || node.value.is_some()
+            || node.numeric_step.is_some()
+            || !node.actions.is_empty()
+            || node.editable_text.is_some()
+            || node.relations != Default::default()
+            || node.state != Default::default()
+            || node.popup.is_some()
+            || node.live_region.is_some()
+        {
+            return None;
+        }
+        Some(name)
+    }
+}
+
 pub(crate) fn semantics_charge(nodes: &[SemanticsNode]) -> usize {
     let mut bytes = 512 + std::mem::size_of_val(nodes);
     for n in nodes {
@@ -211,6 +301,7 @@ impl<T: Clone, K: Copy + Eq + std::hash::Hash> Entries<T, K> {
     fn lookup(&mut self, id: K) -> Option<(GeometryKey, &T)> {
         self.lru.get(&id).map(|(key, value, _)| (*key, value))
     }
+    #[cfg(test)]
     fn get(&mut self, id: K, key: GeometryKey) -> Option<T> {
         let (stored, value) = self.lookup(id)?;
         if stored != key {
@@ -294,9 +385,10 @@ pub(crate) struct OutputCache {
     pub active: bool,
     paint_active: bool,
     semantics_active: bool,
+    moving: bool,
     generation: u64,
     paints: Entries<PaintEntry, (WidgetId, usize)>,
-    semantics: Entries<Rc<[SemanticsNode]>>,
+    semantics: Entries<SemanticFragment>,
     grouped: FxHashSet<WidgetId>,
     // Removed groups supply storage for replacements in this traversal.
     // Their old IDs are no longer addressable. Charge their capacity until
@@ -311,6 +403,7 @@ impl Default for OutputCache {
             active: true,
             paint_active: true,
             semantics_active: true,
+            moving: false,
             generation: 0,
             paints: Entries::new(8 * 1024 * 1024),
             semantics: Entries::new(4 * 1024 * 1024),
@@ -329,6 +422,13 @@ impl OutputCache {
         self.active = true;
         self.paint_active = true;
         self.semantics_active = true;
+        self.moving = false;
+    }
+
+    /// A large translation would immediately invalidate any new fragment
+    /// that depends on its old position. Still allow matching cache hits.
+    pub fn keep_movable_semantics(&mut self) {
+        self.moving = true;
     }
     pub fn group_new_descendants(&mut self, descendants: impl Iterator<Item = WidgetId>) {
         self.grouped.extend(descendants);
@@ -406,6 +506,26 @@ impl OutputCache {
         self.spare_nodes.clear();
         self.spare_bytes = 0;
     }
+    /// No IDs entered or left the graph. Drop just the dirty fragments
+    /// instead of visiting both complete caches on every scroll.
+    pub fn invalidate_known(
+        &mut self,
+        paint: &FxHashSet<WidgetId>,
+        semantics: &FxHashSet<WidgetId>,
+    ) {
+        for &id in paint {
+            // Replay requires block zero. Subsequent blocks may already
+            // have been evicted independently under memory pressure.
+            if let Some((PaintEntry::Text(first), _)) = self.paints.remove((id, 0)) {
+                for block in 1..first.count.div_ceil(TEXT_BLOCK) {
+                    self.paints.remove((id, block));
+                }
+            }
+        }
+        for &id in semantics {
+            self.semantics.remove(id);
+        }
+    }
     pub fn retain(
         &mut self,
         paint: impl Fn(WidgetId) -> bool,
@@ -413,7 +533,9 @@ impl OutputCache {
     ) {
         self.paints.retain(|(id, _)| paint(id), |_, _| {});
         self.semantics.retain(semantics, |nodes, bytes| {
-            if !self.grouped.is_empty() {
+            if !self.grouped.is_empty()
+                && let SemanticFragment::Nodes(nodes) = nodes
+            {
                 self.spare_nodes.push((nodes, bytes));
                 self.spare_bytes += bytes;
             }
@@ -580,18 +702,58 @@ impl OutputCache {
             self.put_text_run(id, key, scene, bounds);
         }
     }
-    pub fn semantics(&mut self, id: WidgetId, key: GeometryKey) -> Option<Rc<[SemanticsNode]>> {
-        self.semantics_active
-            .then(|| self.semantics.get(id, key))
-            .flatten()
+    #[cfg(test)]
+    fn semantics(&mut self, id: WidgetId, key: GeometryKey) -> Option<Rc<[SemanticsNode]>> {
+        match self.semantics.get(id, key)? {
+            SemanticFragment::Nodes(nodes) => Some(nodes),
+            SemanticFragment::Named(..) => unreachable!(),
+        }
     }
-    pub fn put_semantics(&mut self, id: WidgetId, key: GeometryKey, nodes: &[SemanticsNode]) {
+    fn put_semantics(
+        &mut self,
+        id: WidgetId,
+        key: GeometryKey,
+        nodes: &[SemanticsNode],
+        anchored: bool,
+    ) {
         if !self.semantics_active || self.grouped.contains(&id) {
             return;
         }
-        let mut bytes = semantics_charge(nodes);
+        if self.moving
+            && !(anchored && matches!(nodes, [n] if n.id == id && n.bounds == key.bounds))
+        {
+            return;
+        }
         let limit = self.semantics.budget.min(MAX_FRAGMENT_BYTES);
-        if bytes > limit {
+        if anchored
+            && let [node] = nodes
+            && let Some(name) = SemanticFragment::plain_name(node, id, key.bounds)
+        {
+            // Allow for the LRU node, index bucket, Rc and allocation
+            // overhead. The compact form owns only the name and role.
+            let bytes = 256 + 2 * name.len();
+            // Traversal is in document order. Once full, admitting every
+            // subsequent row would evict the next frame's entire prefix.
+            // Leave one fragment of headroom for other widgets.
+            let reserve = MAX_FRAGMENT_BYTES.min(self.semantics.budget / 8);
+            if bytes <= limit && self.semantics.bytes + bytes + reserve <= self.semantics.budget {
+                if self.spare_bytes + self.semantics.bytes + bytes > self.semantics.budget {
+                    self.release_spares();
+                }
+                self.semantics.put(
+                    id,
+                    key,
+                    SemanticFragment::Named(node.role.clone(), name.into()),
+                    bytes,
+                );
+            }
+            return;
+        }
+        if std::mem::size_of_val(nodes) > limit / 2 {
+            return;
+        }
+        let mut bytes = semantics_charge(nodes);
+        if bytes > limit || (self.moving && self.semantics.bytes + bytes > self.semantics.budget) {
             return;
         }
         let stored = if let Some((mut slot, old_bytes)) = self.spare_nodes.pop() {
@@ -605,12 +767,12 @@ impl OutputCache {
                 if bytes > limit {
                     return;
                 }
-                slot
+                SemanticFragment::Nodes(slot)
             } else {
-                Rc::from(nodes)
+                SemanticFragment::Nodes(Rc::from(nodes))
             }
         } else {
-            Rc::from(nodes)
+            SemanticFragment::Nodes(Rc::from(nodes))
         };
         if self.spare_bytes + self.semantics.bytes + bytes > self.semantics.budget {
             self.release_spares();
@@ -644,17 +806,17 @@ mod tests {
             bounds: Rect::ZERO,
             transform: Transform::IDENTITY,
         };
-        old.put_semantics(id, key, &[]);
+        old.put_semantics(id, key, &[], false);
         shared.borrow_mut().next_frame();
-        assert!(old.semantics(id, key).is_none());
+        assert!(old.semantics_for(id, key, false).is_none());
         shared.borrow_mut().clear();
-        old.put_semantics(id, key, &[]);
+        old.put_semantics(id, key, &[], false);
         assert_eq!(shared.borrow().semantics.bytes, 0);
         let current = OutputCache::semantics_scope(&shared).unwrap();
-        current.put_semantics(id, key, &[]);
+        current.put_semantics(id, key, &[], false);
         assert!(shared.borrow().semantics.bytes > 0);
         shared.borrow_mut().close();
-        current.put_semantics(id, key, &[]);
+        current.put_semantics(id, key, &[], false);
         assert_eq!(shared.borrow().semantics.bytes, 0);
     }
 
@@ -744,6 +906,75 @@ mod tests {
     }
 
     #[test]
+    fn broad_translation_avoids_reinserting_fixed_rows_and_eviction_cycles() {
+        let shared = OutputCache::shared();
+        let key = GeometryKey {
+            bounds: Rect::new(0., 0., 50., 12.),
+            transform: Transform::IDENTITY,
+        };
+        let fixed = WidgetId::new(53);
+        let row = |id| {
+            let mut node = SemanticsNode::new(id, sui_core::SemanticsRole::Button, key.bounds);
+            node.actions.push(SemanticsAction::Activate);
+            node
+        };
+        let mut cache = shared.borrow_mut();
+        cache.semantics.budget = 2 * semantics_charge(&[row(fixed)]);
+        cache.keep_movable_semantics();
+        cache.put_semantics(fixed, key, &[row(fixed)], false);
+        assert_eq!(cache.semantics.bytes, 0);
+        for i in 1..=32 {
+            let id = WidgetId::new(i);
+            cache.put_semantics(id, key, &[row(id)], true);
+        }
+        assert_eq!(cache.semantics.lru.len(), 2);
+        assert!(cache.semantics.lru.contains(&WidgetId::new(1)));
+        assert!(cache.semantics.lru.contains(&WidgetId::new(2)));
+        cache.next_frame();
+        cache.put_semantics(fixed, key, &[row(fixed)], false);
+        assert!(cache.semantics(fixed, key).is_some());
+    }
+
+    #[test]
+    fn an_oversized_list_keeps_its_cached_prefix_across_scans() {
+        let scope = OutputCache::shared();
+        scope.borrow_mut().semantics.budget = 4096;
+        let geometry = GeometryKey {
+            bounds: Rect::new(0., 0., 50., 12.),
+            transform: Transform::IDENTITY,
+        };
+        let mut previous = 0;
+        for pass in 0..3 {
+            scope.borrow_mut().next_frame();
+            let cache = OutputCache::semantics_scope(&scope).unwrap();
+            let mut hits = 0;
+            for i in 1..=48 {
+                let id = WidgetId::new(i);
+                if let Some((SemanticFragment::Named(_, name), _)) =
+                    cache.semantics_for(id, geometry, true)
+                {
+                    assert_eq!(&*name, i.to_string());
+                    hits += 1;
+                    continue;
+                }
+                let mut node =
+                    SemanticsNode::new(id, sui_core::SemanticsRole::Text, geometry.bounds);
+                node.name = Some(i.to_string());
+                cache.put_semantics(id, geometry, &[node], true);
+            }
+            let current = scope.borrow();
+            assert!(current.semantics.bytes <= current.semantics.budget);
+            let count = current.semantics.lru.len();
+            assert!((8..48).contains(&count));
+            assert!(current.semantics.lru.contains(&WidgetId::new(1)));
+            if pass > 0 {
+                assert_eq!(hits, previous);
+            }
+            previous = count;
+        }
+    }
+
+    #[test]
     fn replacement_groups_recycle_only_exclusive_nodes_and_recharge_capacity() {
         let mut cache = OutputCache::default();
         let key = GeometryKey {
@@ -756,27 +987,27 @@ mod tests {
             node
         };
         let [old, new, child] = [1, 2, 3].map(WidgetId::new);
-        cache.put_semantics(old, key, &[make(old, &"x".repeat(512))]);
+        cache.put_semantics(old, key, &[make(old, &"x".repeat(512))], false);
         let original = cache.semantics(old, key).unwrap().as_ptr();
         let charge = cache.semantics.bytes;
         cache.group_new_descendants([child].into_iter());
         cache.retain(|_| false, |_| false);
         assert_eq!(cache.spare_bytes, charge);
         assert!(cache.semantics(old, key).is_none());
-        cache.put_semantics(child, key, &[make(child, "leaf")]);
+        cache.put_semantics(child, key, &[make(child, "leaf")], false);
         assert!(cache.semantics(child, key).is_none());
-        cache.put_semantics(new, key, &[make(new, "new")]);
+        cache.put_semantics(new, key, &[make(new, "new")], false);
         let held = cache.semantics(new, key).unwrap();
         assert_eq!(held.as_ptr(), original);
         assert_eq!(cache.spare_bytes, 0);
         assert_eq!(cache.semantics.bytes, semantics_charge(&held));
         cache.retain(|_| false, |_| false);
-        cache.put_semantics(old, key, &[make(old, "another")]);
+        cache.put_semantics(old, key, &[make(old, "another")], false);
         assert_eq!(&*held, &[make(new, "new")]);
         cache.retain(|_| false, |_| false);
         cache.next_frame();
         assert_eq!(cache.spare_bytes, 0);
-        cache.put_semantics(child, key, &[make(child, "leaf")]);
+        cache.put_semantics(child, key, &[make(child, "leaf")], false);
         assert!(cache.semantics(child, key).is_some());
     }
 
@@ -1206,6 +1437,7 @@ mod tests {
                 sui_core::SemanticsRole::Text,
                 Rect::ZERO,
             )],
+            false,
         );
         assert!(cache.semantics(id, key).is_some());
         cache.context(
@@ -1216,7 +1448,7 @@ mod tests {
             Some(crate::WindowRenderOptions::new(false, 1.0)),
         );
         assert!(cache.semantics(id, key).is_none());
-        cache.put_semantics(id, key, &[]);
+        cache.put_semantics(id, key, &[], false);
         cache.context(
             DpiInfo::default(),
             Some(id),
@@ -1335,6 +1567,190 @@ mod scope_tests {
                 v.visit(child);
             }
         }
+    }
+
+    #[test]
+    fn named_children_replay_stops_at_a_miss_and_keeps_per_row_bounds() {
+        struct Name(usize, Rc<Cell<usize>>);
+        impl Widget for Name {
+            fn semantics_reuse(&self) -> crate::SemanticsReuse {
+                crate::SemanticsReuse::WidgetBounds
+            }
+            fn semantics(&self, c: &mut SemanticsCtx) {
+                self.1.set(self.1.get() + 1);
+                c.push_named(SemanticsRole::Text, &self.0.to_string(), &[]);
+            }
+        }
+        let count = Rc::new(Cell::new(0));
+        let mut children = crate::WidgetChildren::new();
+        for i in 0..32 {
+            children.push(Name(i, count.clone()));
+        }
+        let cache = OutputCache::shared();
+        let owner = WidgetId::new(2);
+        let emit = |children: &crate::WidgetChildren| {
+            let mut ctx =
+                SemanticsCtx::new(sui_core::WindowId::new(791), owner, owner, Rect::ZERO, None);
+            ctx.output_cache = OutputCache::semantics_scope(&cache);
+            children.semantics(&mut ctx);
+            ctx.into_nodes()
+        };
+        for (i, child) in children.as_mut_slice().iter_mut().enumerate() {
+            child.set_bounds(Rect::new(0., i as f32 * 12., 100., 12.));
+        }
+        let first = emit(&children);
+        assert_eq!(count.get(), 32);
+        cache.borrow_mut().next_frame();
+        cache
+            .borrow_mut()
+            .invalidate_known(&FxHashSet::default(), &[first[19].id].into_iter().collect());
+        for (i, child) in children.as_mut_slice().iter_mut().enumerate() {
+            child.set_bounds(Rect::new(
+                0.,
+                i as f32 * 12. - 1.25,
+                if i == 25 { 110. } else { 100. },
+                12.,
+            ));
+        }
+        let moved = emit(&children);
+        assert_eq!(count.get(), 34);
+        for ((old, current), child) in first.iter().zip(&moved).zip(children.as_slice()) {
+            assert_eq!(old.name, current.name);
+            assert_eq!(current.bounds, child.bounds());
+        }
+        children.as_mut_slice()[17].set_inert(true);
+        let next = emit(&children);
+        assert_eq!(next.len(), 31);
+        assert!(!next.iter().any(|n| n.id == first[17].id));
+    }
+
+    #[test]
+    fn scroll_replays_only_anchored_nodes_and_preserves_live_invalidations() {
+        use crate::{LayerOptions, SemanticsReuse};
+        struct Row {
+            index: usize,
+            calls: Rc<Cell<usize>>,
+            value: Signal<usize>,
+        }
+        impl Widget for Row {
+            fn semantics_reuse(&self) -> SemanticsReuse {
+                if self.index == 2 {
+                    SemanticsReuse::Exact
+                } else {
+                    SemanticsReuse::WidgetBounds
+                }
+            }
+            fn semantics(&self, ctx: &mut SemanticsCtx) {
+                self.calls.set(self.calls.get() + 1);
+                let bounds = ctx.bounds();
+                let name = match self.index {
+                    0 => ctx.observe(&self.value).to_string(),
+                    2 => format!("y={}", bounds.y()),
+                    _ => self.index.to_string(),
+                };
+                let node = ctx.push_named(SemanticsRole::Text, &name, &[]);
+                if self.index == 1 {
+                    node.state.disabled = true;
+                    node.actions.push(SemanticsAction::Copy);
+                }
+                if self.index == 3 {
+                    node.bounds = bounds.translate(Vector::new(1., 0.));
+                }
+            }
+        }
+        struct View {
+            rows: Vec<WidgetPod>,
+            offset: Signal<f32>,
+            explicit: Rc<Cell<bool>>,
+        }
+        impl Widget for View {
+            fn supports_output_reuse(&self) -> bool {
+                true
+            }
+            fn layer_options(&self) -> LayerOptions {
+                LayerOptions {
+                    composition_mode: sui_scene::LayerCompositionMode::Scroll,
+                    ..Default::default()
+                }
+            }
+            fn arrange(&mut self, ctx: &mut ArrangeCtx, _: Rect) {
+                let offset = ctx.observe(&self.offset);
+                for (i, row) in self.rows.iter_mut().enumerate() {
+                    row.arrange(ctx, Rect::new(0., i as f32 * 10. - offset, 30., 10.));
+                }
+                if self.explicit.get() {
+                    ctx.request_semantics();
+                }
+            }
+            fn semantics(&self, ctx: &mut SemanticsCtx) {
+                for row in &self.rows {
+                    row.semantics(ctx);
+                }
+            }
+            fn visit_children(&self, v: &mut dyn WidgetPodVisitor) {
+                for row in &self.rows {
+                    v.visit(row);
+                }
+            }
+            fn visit_children_mut(&mut self, v: &mut dyn WidgetPodMutVisitor) {
+                for row in &mut self.rows {
+                    v.visit(row);
+                }
+            }
+        }
+        let offset = Signal::new(0.0);
+        let value = Signal::new(0);
+        let explicit = Rc::new(Cell::new(false));
+        let calls: Vec<_> = (0..8).map(|_| Rc::new(Cell::new(0))).collect();
+        let view = View {
+            rows: calls
+                .iter()
+                .enumerate()
+                .map(|(index, calls)| {
+                    WidgetPod::new(Row {
+                        index,
+                        calls: calls.clone(),
+                        value: value.clone(),
+                    })
+                })
+                .collect(),
+            offset: offset.clone(),
+            explicit: explicit.clone(),
+        };
+        let mut rt = Application::new()
+            .window(WindowBuilder::new().root(view))
+            .build()
+            .unwrap();
+        let w = rt.window_ids()[0];
+        let held = rt.render_shared(w).unwrap();
+        for y in [2.25, -4.5, 1.125] {
+            offset.set(y);
+            let updated = rt.render_shared(w).unwrap();
+            for (i, n) in updated.semantics.iter().enumerate() {
+                assert_eq!(n.bounds.y(), i as f32 * 10. - y);
+            }
+            assert_eq!(updated.semantics[2].name, Some(format!("y={}", 20. - y)));
+            assert_eq!(updated.semantics[3].bounds.x(), 1.);
+            assert!(updated.semantics[1].state.disabled);
+            assert_eq!(updated.semantics[1].actions, [SemanticsAction::Copy]);
+        }
+        assert_eq!(
+            calls.iter().map(|c| c.get()).collect::<Vec<_>>(),
+            [1, 1, 4, 4, 1, 1, 1, 1]
+        );
+        value.set(42);
+        offset.set(2.0);
+        let changed = rt.render_shared(w).unwrap();
+        assert_eq!(changed.semantics[0].name.as_deref(), Some("42"));
+        assert_eq!(calls[0].get(), 2);
+        assert_eq!(calls[1].get(), 1);
+        explicit.set(true);
+        offset.set(3.0);
+        rt.render_shared(w).unwrap();
+        assert_eq!(calls[0].get(), 3);
+        assert_eq!(calls[1].get(), 2);
+        assert_eq!(held.semantics[0].name.as_deref(), Some("0"));
+        assert_eq!(held.semantics[0].bounds.y(), 0.);
     }
 
     #[test]

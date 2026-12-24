@@ -9,6 +9,7 @@ struct VsOut {
     @location(5) @interpolate(flat) uv_max: vec2<f32>,
     @location(6) @interpolate(flat) atlas_kind: u32,
     @location(7) @interpolate(flat) clip: vec4<f32>,
+    @location(8) @interpolate(flat) curve: vec4<f32>,
 };
 
 @group(1) @binding(0)
@@ -51,6 +52,18 @@ fn vs_main(
     out.uv_min = uv_min;
     out.uv_max = uv_max;
     out.atlas_kind = coverage_flags.w;
+    // Perceptual endpoints are constant across a glyph. Unpack and
+    // linearize them here instead of at every covered fragment.
+    if coverage_flags.z == 4u {
+        let foreground = floor(coverage_parameter / 4096.0) / 4095.0;
+        let background = (coverage_parameter % 4096.0) / 4095.0;
+        let endpoints = srgb_to_linear(vec3<f32>(foreground, background, 0.0));
+        out.curve = vec4<f32>(
+            pow(foreground, TEXT_PERCEPTUAL_GAMMA),
+            pow(background, TEXT_PERCEPTUAL_GAMMA),
+            endpoints.xy,
+        );
+    }
     return out;
 }
 
@@ -60,7 +73,7 @@ fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
     return select(high, low, color <= vec3<f32>(0.04045));
 }
 
-fn apply_text_coverage(coverage: f32, policy: f32, parameter: f32) -> f32 {
+fn apply_text_coverage(coverage: f32, policy: f32, parameter: f32, curve: vec4<f32>) -> f32 {
     let c = clamp(coverage, 0.0, 1.0);
     if policy < 0.5 {
         return c;
@@ -76,17 +89,12 @@ fn apply_text_coverage(coverage: f32, policy: f32, parameter: f32) -> f32 {
         return (2.0 * c) - (c * c);
     }
     if policy < 4.5 {
-        // Skia-style perceptual gamma/contrast, expressed as coverage for a
-        // linear-light blend target. Two UNORM12 luminances share one exact
-        // f32 integer; flat interpolation preserves the packed value.
+        // Skia-style perceptual gamma/contrast for a linear-light target.
         if c <= 0.0 || c >= 1.0 { return c; }
-        let foreground = floor(parameter / 4096.0) / 4095.0;
-        let background = (parameter % 4096.0) / 4095.0;
-        let gamma = TEXT_PERCEPTUAL_GAMMA;
-        let a = c + c * (1.0 - c) * TEXT_PERCEPTUAL_CONTRAST * pow(background, gamma);
-        let endpoints = srgb_to_linear(vec3<f32>(foreground, background, 0.0));
+        let a = c + c * (1.0 - c) * TEXT_PERCEPTUAL_CONTRAST * curve.y;
+        let endpoints = curve.zw;
         if abs(endpoints.x - endpoints.y) < 1e-4 { return a; }
-        let value = pow(pow(foreground, gamma) * a + pow(background, gamma) * (1.0 - a), 1.0 / gamma);
+        let value = pow(curve.x * a + curve.y * (1.0 - a), 1.0 / TEXT_PERCEPTUAL_GAMMA);
         let linear = srgb_to_linear(vec3<f32>(value)).x;
         return clamp((linear - endpoints.y) / (endpoints.x - endpoints.y), 0.0, 1.0);
     }
@@ -136,12 +144,13 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
             (sampled.r + sampled.g + sampled.b) / 3.0,
             in.metadata.z,
             in.metadata.w,
+            in.curve,
         );
         let alpha = in.color.a * coverage;
         return vec4<f32>(in.color.rgb * alpha, alpha);
     }
 
-    let coverage = apply_text_coverage(sampled.a, in.metadata.z, in.metadata.w);
+    let coverage = apply_text_coverage(sampled.a, in.metadata.z, in.metadata.w, in.curve);
     let alpha = in.color.a * coverage;
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }

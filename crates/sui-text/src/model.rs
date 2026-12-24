@@ -744,7 +744,10 @@ impl TextLayoutRegistry {
         }
     }
 
-    pub(crate) fn retain_handles(&mut self, handles: &HashSet<TextLayoutHandle>) {
+    pub(crate) fn retain_handles<S: std::hash::BuildHasher>(
+        &mut self,
+        handles: &HashSet<TextLayoutHandle, S>,
+    ) {
         for shard in &mut self.shards {
             let Some(map) = shard else { continue };
             if Arc::strong_count(map) > 1 && map.keys().all(|key| handles.contains(key)) {

@@ -666,6 +666,48 @@ mod tests {
 
     #[test]
     #[cfg(feature = "diagnostics")]
+    fn clipped_rebuilds_skip_only_paint_work() {
+        let sample = |viewport_paint| {
+            let result = run(
+                &Config {
+                    fixture: "controls-grid".into(),
+                    mutation: "rebuild".into(),
+                    size: 96,
+                    height: 72.0,
+                    steps: 1,
+                    warmup: 1,
+                    diagnostics: true,
+                    viewport_paint,
+                    ..Default::default()
+                },
+                0,
+            );
+            assert_eq!(result.status, "ok", "{:?}", result.error);
+            result
+                .samples
+                .into_iter()
+                .find(|s| s.phase == "update")
+                .unwrap()
+                .work
+        };
+        let full = sample(false);
+        let clipped = sample(true);
+        for key in [
+            "constructed",
+            "dropped",
+            "measure_executions",
+            "semantics_executions",
+        ] {
+            assert_eq!(clipped[key], full[key], "{key}");
+        }
+        assert!(
+            clipped["paint_executions"].as_u64().unwrap()
+                < full["paint_executions"].as_u64().unwrap()
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "diagnostics")]
     fn grid_churn_tracks_the_replacement_fraction_and_reuses_retained_groups() {
         for mutation in ["local", "replace", "rebuild"] {
             let config = Config {

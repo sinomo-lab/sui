@@ -1051,7 +1051,22 @@ fn draw_op_ndc_bounds(draw_ops: &DrawOpArena, op: &DrawOp) -> [f32; 4] {
     };
     let range = op.vertices.start as usize..(op.vertices.start + op.vertices.len) as usize;
     if op.kind == DrawOpKind::TextAtlas {
-        for instance in &draw_ops.text_instances[range] {
+        let instances = &draw_ops.text_instances[range];
+        // Two opposite corners span the footprint of axis-aligned
+        // glyphs. Check once for the whole draw so the reduction stays
+        // branch-free. Rotated and sheared glyphs need all four corners.
+        if instances
+            .iter()
+            .all(|g| g.x_axis[1] == 0.0 && g.y_axis[0] == 0.0)
+        {
+            for glyph in instances {
+                let [x, y] = glyph.top_left;
+                include(x, y);
+                include(x + glyph.x_axis[0], y + glyph.y_axis[1]);
+            }
+            return bounds;
+        }
+        for instance in instances {
             let [x, y] = instance.top_left;
             let [ax, ay] = instance.x_axis;
             let [bx, by] = instance.y_axis;
@@ -2006,6 +2021,31 @@ pub(crate) fn quantize_scissor_edge(edge: f32, limit: u32) -> u32 {
 #[cfg(test)]
 pub(crate) mod transient_vertex_tests {
     use super::*;
+
+    #[test]
+    fn text_damage_bounds_cover_reflected_and_rotated_glyphs() {
+        use bytemuck::Zeroable;
+        let mut draw = DrawOpArena::default();
+        let mut glyph = TextAtlasInstance::zeroed();
+        glyph.top_left = [2.0, 1.0];
+        glyph.x_axis = [-4.0, 0.0];
+        glyph.y_axis = [0.0, -2.0];
+        draw.text_instances.push(glyph);
+        let mut op = DrawOp {
+            kind: DrawOpKind::TextAtlas,
+            vertices: PreparedVertices { start: 0, len: 1 },
+            clip_rect: None,
+            clip_state_index: 0,
+            image: None,
+        };
+        assert_eq!(draw_op_ndc_bounds(&draw, &op), [-2.0, -1.0, 2.0, 1.0]);
+        glyph.top_left = [0.0, 2.0];
+        glyph.x_axis = [3.0, -3.0];
+        glyph.y_axis = [-3.0, -3.0];
+        draw.text_instances.push(glyph);
+        op.vertices.len = 2;
+        assert_eq!(draw_op_ndc_bounds(&draw, &op), [-3.0, -4.0, 3.0, 2.0]);
+    }
 
     #[test]
     fn prepared_batches_compact_basic_vertices_and_instance_rectangle_quads() {

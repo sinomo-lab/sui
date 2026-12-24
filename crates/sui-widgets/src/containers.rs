@@ -10,7 +10,7 @@ use sui_core::{
 use sui_layout::{
     Alignment, Axis, Constraints, FlexAlignContent, FlexItem, FlexItemMeasure, FlexJustify,
     FlexLayout, FlexMeasurePhase, FlexStyle, FlexWrap, IntrinsicSize, Padding as Insets,
-    arrange_flex, flex_layout, flex_layout_with_probes,
+    arrange_flex, flex_layout_with_probes, flex_main_size,
 };
 use sui_reactive::Observable;
 use sui_runtime::{
@@ -821,11 +821,40 @@ impl Widget for SizedBox {
     }
 }
 
+/// Keep an edge fringe for pixel snapping, glyph rasterization and
+/// antialiasing. A child also accounts for its own overhang and effects.
+pub(crate) fn paint_children(children: &WidgetChildren, ctx: &mut PaintCtx, viewport_paint: bool) {
+    if viewport_paint && let Some(clip) = ctx.paint_viewport() {
+        let feather = sui_runtime::window_render_options(ctx.window_id())
+            .filter(|options| options.feathering_enabled)
+            .map_or(0.0, |options| options.feather_width);
+        let margin = (feather * 0.5).max(1.0) + ctx.dpi().physical_pixels_to_logical(2.0);
+        let viewport = clip.inflate(margin, margin);
+        for child in children.as_slice() {
+            if !child.can_skip_paint(viewport, ctx) {
+                child.paint(ctx);
+            }
+        }
+    } else {
+        children.paint(ctx);
+    }
+}
+
+// Descendants can overflow the parent, own a layer or have a custom
+// paint callback. A group may be omitted only if every child agrees.
+pub(crate) fn can_skip_children(children: &WidgetChildren, viewport: Rect, ctx: &PaintCtx) -> bool {
+    children
+        .as_slice()
+        .iter()
+        .all(|child| child.can_skip_paint(viewport, ctx))
+}
+
 pub struct Stack {
     axis: Axis,
     spacing: f32,
     alignment: Alignment,
     children: WidgetChildren,
+    viewport_paint: bool,
 }
 
 impl Stack {
@@ -835,7 +864,16 @@ impl Stack {
             spacing: 0.0,
             alignment: Alignment::Start,
             children: WidgetChildren::new(),
+            viewport_paint: false,
         }
+    }
+
+    /// Skip painting eligible offscreen children while preserving layout,
+    /// input and accessibility for the entire stack. Defaults to false.
+    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    pub fn viewport_paint(mut self, enabled: bool) -> Self {
+        self.viewport_paint = enabled;
+        self
     }
 
     pub fn horizontal() -> Self {
@@ -935,6 +973,8 @@ impl Stack {
 }
 
 impl Widget for Stack {
+    reuse_widget_boxes!(STACKS, Self::vertical());
+
     fn supports_output_reuse(&self) -> bool {
         true
     }
@@ -975,7 +1015,11 @@ impl Widget for Stack {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.children.paint(ctx);
+        paint_children(&self.children, ctx, self.viewport_paint);
+    }
+
+    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
+        can_skip_children(&self.children, viewport, ctx)
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -1659,6 +1703,7 @@ pub struct Flex {
     style: FlexStyle,
     items: Vec<FlexItem>,
     children: WidgetChildren,
+    viewport_paint: bool,
     measured: Option<MeasuredFlex>,
 }
 
@@ -1667,10 +1712,8 @@ pub struct Flex {
 struct MeasuredFlex {
     style: FlexStyle,
     items: Vec<FlexItem>,
-    child_sizes: Vec<Size>,
-    /// The first baselines of the children aligned by baseline, which only
-    /// a measure can ask for.
-    child_baselines: Vec<Option<f32>>,
+    /// The sizes and any baselines from the child measurements.
+    children: Vec<FlexItemMeasure>,
     layout: FlexLayout,
 }
 
@@ -1680,8 +1723,17 @@ impl Flex {
             style: FlexStyle::new(axis),
             items: Vec::new(),
             children: WidgetChildren::new(),
+            viewport_paint: false,
             measured: None,
         }
+    }
+
+    /// Skip painting eligible offscreen children while preserving layout,
+    /// input and accessibility for the entire flex. Defaults to false.
+    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    pub fn viewport_paint(mut self, enabled: bool) -> Self {
+        self.viewport_paint = enabled;
+        self
     }
 
     pub fn horizontal() -> Self {
@@ -1822,6 +1874,47 @@ impl Flex {
 }
 
 impl Flex {
+    // A non-wrapping column of ordinary auto items asks for their total
+    // height plus gaps. When every child declares that height only clamps
+    // its size, the widths are also known from that first query. A final
+    // measure must still allocate the heights and commit each item.
+    fn probe_auto_column(
+        &mut self,
+        ctx: &mut MeasureCtx,
+        constraints: Constraints,
+    ) -> Option<Size> {
+        if self.style.axis != Axis::Vertical
+            || self.style.wrap != FlexWrap::NoWrap
+            || constraints.min.width > constraints.max.width
+            || !self.style.main_gap.is_finite()
+            || self.style.main_gap < 0.0
+            || !self.items.iter().all(|item| *item == FlexItem::new())
+            || !self
+                .children
+                .as_slice()
+                .iter()
+                .all(WidgetPod::clamps_probe_height)
+        {
+            return None;
+        }
+        let width = constraints.max.width.max(0.0);
+        let fixed = self.style.align_items == Alignment::Stretch
+            && constraints.min.width == width
+            && width.is_finite();
+        let available = Constraints::new(
+            Size::new(if fixed { width } else { 0.0 }, 0.0),
+            Size::new(width, f32::INFINITY),
+        );
+        let mut natural = Size::ZERO;
+        for child in self.children.as_mut_slice() {
+            let size = available.clamp(child.probe_measure(ctx, available));
+            natural.width = natural.width.max(size.width);
+            natural.height += size.height;
+        }
+        natural.height += self.style.main_gap * self.items.len().saturating_sub(1) as f32;
+        Some(constraints.clamp(natural))
+    }
+
     fn measure_flex(
         &mut self,
         ctx: &mut MeasureCtx,
@@ -1835,8 +1928,16 @@ impl Flex {
             axis == Axis::Horizontal
                 && item.align_self.unwrap_or(style.align_items) == Alignment::Baseline
         };
-        let mut child_sizes = vec![Size::ZERO; self.items.len()];
-        let mut child_baselines = vec![None; self.items.len()];
+        // Probes leave the committed layout alone. Reuse its child buffers
+        // only when a new measure is about to replace it.
+        let mut old = if commit { self.measured.take() } else { None };
+        let mut children = old
+            .as_mut()
+            .map(|m| std::mem::take(&mut m.children))
+            .unwrap_or_default();
+        if commit {
+            children.resize(self.items.len(), FlexItemMeasure::default());
+        }
         let layout = flex_layout_with_probes(style, &self.items, constraints, |index, c, phase| {
             let child = &mut self.children.as_mut_slice()[index];
             let wants_baseline = aligns_by_baseline(&self.items[index]);
@@ -1856,65 +1957,56 @@ impl Flex {
                     let baseline = wants_baseline
                         .then(|| child.first_baseline(ctx, size))
                         .flatten();
-                    child_sizes[index] = size;
-                    child_baselines[index] = baseline;
-                    FlexItemMeasure::new(size).baseline(baseline)
+                    let measure = FlexItemMeasure::new(size).baseline(baseline);
+                    if commit {
+                        children[index] = measure;
+                    }
+                    measure
                 }
                 FlexMeasurePhase::Commit => FlexItemMeasure::new(child.probe_measure(ctx, c)),
             }
         });
         let size = layout.size;
         if commit {
+            let mut items = old.map(|m| m.items).unwrap_or_default();
+            items.clone_from(&self.items);
             self.measured = Some(MeasuredFlex {
                 style: self.style,
-                items: self.items.clone(),
-                child_sizes,
-                child_baselines,
+                items,
+                children,
                 layout,
             });
         }
         size
     }
 
-    /// The last committed measure, if the children are still as it left
-    /// them.
-    fn current_measure(&self) -> Option<&MeasuredFlex> {
-        let measured = self.measured.as_ref()?;
-        let children = self.children.as_slice();
-        let holds = measured.child_sizes.len() == children.len()
+    /// Borrow the committed layout when the children, style and assigned
+    /// size still match. Only the returned layout remains borrowed, so
+    /// arrange can walk the children directly without copying every rect.
+    fn layout_at<'a>(
+        measured: Option<&'a MeasuredFlex>,
+        style: FlexStyle,
+        items: &[FlexItem],
+        children: &[WidgetPod],
+        size: Size,
+    ) -> Cow<'a, FlexLayout> {
+        if let Some(measured) = measured
+            && measured.children.len() == children.len()
             && children
                 .iter()
-                .zip(&measured.child_sizes)
-                .all(|(child, size)| child.measured_size() == *size);
-        holds.then_some(measured)
-    }
-
-    /// The layout of the flex at `size`. A flex at the size its last
-    /// committed measure came to, still as that measure laid it out, keeps
-    /// that layout. Otherwise it resolves one from the sizes its children
-    /// were last measured at, with the baselines that measure found.
-    fn layout_at(&self, size: Size) -> Cow<'_, FlexLayout> {
-        let current = self.current_measure();
-        if let Some(measured) = current
-            && measured.layout.size == size
-            && measured.style == self.style
-            && measured.items == self.items
+                .zip(&measured.children)
+                .all(|(child, item)| child.measured_size() == item.size)
         {
-            return Cow::Borrowed(&measured.layout);
+            if measured.layout.size == size && measured.style == style && measured.items == items {
+                return Cow::Borrowed(&measured.layout);
+            }
+            return Cow::Owned(arrange_flex(style, items, size, &measured.children));
         }
-        let measures = self
-            .children
-            .as_slice()
+        let measures = children
             .iter()
-            .enumerate()
-            .map(|(index, child)| {
-                let baseline = current
-                    .and_then(|measured| measured.child_baselines.get(index).copied())
-                    .flatten();
-                FlexItemMeasure::new(child.measured_size()).baseline(baseline)
-            })
+            .map(WidgetPod::measured_size)
             .collect::<Vec<_>>();
-        Cow::Owned(arrange_flex(self.style, &self.items, size, &measures))
+        Cow::Owned(arrange_flex(style, items, size, &measures))
     }
 }
 
@@ -1933,21 +2025,15 @@ impl Widget for Flex {
         if axis != self.style.axis {
             return extent(self.measure_size(ctx, constraints));
         }
-        // Main-axis line allocation is independent of cross-axis extents. Keep
-        // the shared flex algorithm, projecting only the child sizes it needs.
-        extent(
-            flex_layout(self.style, &self.items, constraints, |index, c| {
-                let main = self.children.as_mut_slice()[index].probe_measure_axis(ctx, c, axis);
-                match axis {
-                    Axis::Horizontal => Size::new(main, 0.0),
-                    Axis::Vertical => Size::new(0.0, main),
-                }
-            })
-            .size,
-        )
+        flex_main_size(self.style, &self.items, constraints, |index, c| {
+            self.children.as_mut_slice()[index].probe_measure_axis(ctx, c, axis)
+        })
     }
 
     fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if let Some(size) = self.probe_auto_column(ctx, constraints) {
+            return size;
+        }
         self.measure_flex(ctx, constraints, false)
     }
 
@@ -1959,7 +2045,13 @@ impl Widget for Flex {
         // As in CSS: the baseline the first line's items aligned by
         // baseline share, or else that of the first item, which one
         // without a baseline has at its bottom edge.
-        let layout = self.layout_at(size);
+        let layout = Self::layout_at(
+            self.measured.as_ref(),
+            self.style,
+            &self.items,
+            self.children.as_slice(),
+            size,
+        );
         if let Some(baseline) = layout.lines.first().and_then(|line| line.baseline) {
             return Some(baseline);
         }
@@ -1978,21 +2070,25 @@ impl Widget for Flex {
         // where that measure put them. Arranged at another size, or without
         // such a measure, it resolves a layout from the sizes its children
         // were last measured at, and the baselines that measure found.
-        let rects = self
-            .layout_at(bounds.size)
-            .items
-            .iter()
-            .map(|item| item.rect)
-            .collect::<Vec<_>>();
-
-        for (index, rect) in rects.into_iter().enumerate() {
+        let layout = Self::layout_at(
+            self.measured.as_ref(),
+            self.style,
+            &self.items,
+            self.children.as_slice(),
+            bounds.size,
+        );
+        for (index, item) in layout.items.iter().enumerate() {
             self.children
-                .arrange_child(index, ctx, rect.translate(bounds.origin.to_vector()));
+                .arrange_child(index, ctx, item.rect.translate(bounds.origin.to_vector()));
         }
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.children.paint(ctx);
+        paint_children(&self.children, ctx, self.viewport_paint);
+    }
+
+    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
+        can_skip_children(&self.children, viewport, ctx)
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -4645,7 +4741,8 @@ impl ScrollView {
                     InvalidationKind::Transform,
                 ));
             }
-            ctx.request_semantics();
+            // Arrange already schedules semantics. An explicit subtree
+            // request would discard the content of rows that only moved.
             ctx.refresh_drag_targets();
             self.offset_change.notify(ctx, self.offset);
             true
@@ -5576,7 +5673,6 @@ impl VirtualScrollView {
                     InvalidationKind::Transform,
                 ));
             }
-            ctx.request_semantics();
             ctx.refresh_drag_targets();
             self.offset_change
                 .notify(ctx, Vector::new(0.0, self.offset_y));
@@ -6451,12 +6547,10 @@ fn request_scroll_view_refresh<C>(ctx: &mut C, widget_id: WidgetId, content_id: 
 where
     C: ScrollInvalidationCtx,
 {
-    for kind in [InvalidationKind::Arrange, InvalidationKind::Semantics] {
-        ctx.push_invalidation(InvalidationRequest::new(
-            InvalidationTarget::Widget(widget_id),
-            kind,
-        ));
-    }
+    ctx.push_invalidation(InvalidationRequest::new(
+        InvalidationTarget::Widget(widget_id),
+        InvalidationKind::Arrange,
+    ));
     if let Some(content_id) = content_id {
         ctx.push_invalidation(InvalidationRequest::new(
             InvalidationTarget::Widget(content_id),
@@ -6892,6 +6986,60 @@ mod tests {
                 .collect();
             assert_eq!(bounds[0], bounds[1]);
         }
+    }
+
+    #[test]
+    fn flex_auto_column_probes_clamping_children_once_and_commits_resolved_heights() {
+        struct Record {
+            probes: Rc<Cell<usize>>,
+            committed: Rc<RefCell<Vec<Size>>>,
+            size: Size,
+        }
+        impl Widget for Record {
+            fn clamps_probe_height(&self) -> bool {
+                true
+            }
+            fn measure_size(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.probes.set(self.probes.get() + 1);
+                c.clamp(self.size)
+            }
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                let size = c.clamp(self.size);
+                self.committed.borrow_mut().push(size);
+                size
+            }
+        }
+        let probes = Rc::new(Cell::new(0));
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let mut column = Flex::vertical().gap(2.0).align_items(Alignment::Start);
+        for size in [Size::new(56.0, 40.0), Size::new(36.0, 20.0)] {
+            column.push(Record {
+                size,
+                probes: probes.clone(),
+                committed: committed.clone(),
+            });
+        }
+        let mut ctx = MeasureCtx::with_layout(
+            sui_core::WindowId::new(1),
+            WidgetId::new(2),
+            Rect::ZERO,
+            sui_layout::LayoutContext::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ),
+        );
+        let limits = Constraints::new(Size::ZERO, Size::new(64.0, 32.0));
+        let size = column.measure_size(&mut ctx, limits);
+        assert_eq!(size, Size::new(56.0, 32.0));
+        assert_eq!(probes.get(), 2);
+        assert!(committed.borrow().is_empty());
+        assert_eq!(column.measure(&mut ctx, limits), size);
+        assert_eq!(
+            *committed.borrow(),
+            [Size::new(56.0, 20.0), Size::new(36.0, 10.0)]
+        );
     }
 
     #[test]

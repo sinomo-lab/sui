@@ -505,16 +505,7 @@ pub fn paint_text(
     placement: impl Into<TextPlacement>,
 ) {
     let placement = placement.into();
-    // An immediate paint needs neither an owned Paragraph nor a copy
-    // of the string when the layout is already in use.
-    let white = TextStyle {
-        color: Color::WHITE,
-        ..style.clone()
-    };
-    let layout = shape_paragraph(placement.horizontal, rect.width(), |paragraph, size| {
-        ctx.layout_plain_text(text, &white, paragraph, Some(size))
-            .ok()
-    });
+    let layout = paint_text_layout(ctx, rect, text, style, placement.horizontal);
     if let Some(layout) = layout {
         let origin = paragraph_origin(
             ctx,
@@ -528,6 +519,25 @@ pub fn paint_text(
     } else if !text.is_empty() {
         ctx.draw_text(rect, text, style.clone());
     }
+}
+
+/// The exact shape used by [`paint_text`]. Offscreen labels use its ink
+/// and line bounds because arranged bounds alone can exclude visible text.
+pub(crate) fn paint_text_layout(
+    ctx: &PaintCtx,
+    rect: Rect,
+    text: &str,
+    style: &TextStyle,
+    align: TextAlign,
+) -> Option<TextLayout> {
+    let white = TextStyle {
+        color: Color::WHITE,
+        ..style.clone()
+    };
+    shape_paragraph(align, rect.width(), |paragraph, size| {
+        ctx.layout_plain_text(text, &white, paragraph, Some(size))
+            .ok()
+    })
 }
 
 /// How far below the top of a rect `height` tall the baseline of `text`

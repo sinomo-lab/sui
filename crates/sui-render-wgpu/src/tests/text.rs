@@ -475,6 +475,62 @@ fn text_raster_resolution_covers_rotated_stretched_and_sheared_axes() {
 }
 
 #[test]
+fn perceptual_glyph_endpoints_match_cpu_coverage() {
+    // One glyph on transparent black gives us the coverage directly in
+    // the alpha channel. Use exact 12-bit luminances so the CPU and GPU
+    // evaluate the same endpoints, including the equal-luminance branch.
+    let font = FontHandle::new(1);
+    let mut fonts = FontRegistry::new();
+    fonts.insert(font, load_test_font());
+    let mut frame = SceneFrame::new(WindowId::new(9030), Size::new(96.0, 80.0));
+    frame.font_registry = Arc::new(fonts);
+    frame
+        .scene
+        .push(SceneCommand::Clear(Color::rgba(0.0, 0.0, 0.0, 0.0)));
+    frame.scene.push(SceneCommand::DrawText(TextRun {
+        rect: Rect::new(8.0, 8.0, 80.0, 64.0),
+        text: "S".into(),
+        style: TextStyle {
+            font: Some(font),
+            font_size: 46.0,
+            line_height: 54.0,
+            color: Color::WHITE,
+            ..TextStyle::default()
+        },
+    }));
+    let mut renderer = WgpuRenderer::new();
+    renderer.set_text_render_mode(TextRenderMode::Grayscale);
+    let mut alpha = |policy| {
+        renderer.set_text_coverage_policy(policy);
+        renderer.render(&frame).unwrap();
+        renderer
+            .capture_rgba(frame.window_id)
+            .unwrap()
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect::<Vec<_>>()
+    };
+    let mask = alpha(TextCoveragePolicy::Linear);
+    assert!(mask.iter().any(|&a| (16..240).contains(&a)));
+    for (text, background) in [(1024, 3072), (3126, 625), (1867, 1867)] {
+        let policy = TextCoveragePolicy::PerceptualLuminance {
+            text: text as f32 / 4095.0,
+            background: background as f32 / 4095.0,
+        };
+        for (&raw, actual) in mask.iter().zip(alpha(policy)) {
+            let expected = (policy.apply(f32::from(raw) / 255.0) * 255.0).round() as u8;
+            assert!(
+                expected.abs_diff(actual) <= 2,
+                "{policy:?} at {raw}: expected {expected}, got {actual}"
+            );
+        }
+    }
+}
+
+#[test]
 fn perceptual_text_uses_inherited_backdrop_and_refreshes_when_it_changes() {
     use sui_core::WidgetId;
     use sui_scene::SceneLayer;
@@ -2751,7 +2807,7 @@ fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
     let viewport = Size::new(411.42856, 868.5714);
     let window = WindowId::new(9821);
     let mut instances = Vec::new();
-    for (i, y) in [0.0, -7.5, 10.123, 123.375, 811.8333]
+    for (i, y) in [0.0, -7.5, 10.123, 0.0, 123.375, 811.8333]
         .into_iter()
         .enumerate()
     {
@@ -2855,6 +2911,8 @@ fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
         (Rect::new(0.0, 800.0, 40.0, 110.0), 815.8333, true),
         (Rect::new(0.0, 800.0, 100.0, 110.0), 815.8333, false),
         (Rect::new(0.0, 800.0, 100.0, 110.0), 780.0, false),
+        (Rect::new(0.0, 700.0, 400.0, 300.0), 780.0, false),
+        (Rect::new(0.0, 700.0, 400.0, 300.0), 780.0, true),
     ] {
         let mut state = SceneRasterState::new(&mut DrawOpArena::default());
         state.push_clip(rect);

@@ -542,6 +542,15 @@ impl TextSystem {
     }
 
     pub fn retain_persistent_layouts(&self, handles: &HashSet<TextLayoutHandle>) {
+        self.retain_persistent_layouts_with_hasher(handles);
+    }
+
+    /// Retain layouts referenced by a scene with its own handle set.
+    /// As with `retain_persistent_layouts`, published registries remain immutable.
+    pub fn retain_persistent_layouts_with_hasher<S: std::hash::BuildHasher>(
+        &self,
+        handles: &HashSet<TextLayoutHandle, S>,
+    ) {
         match self.persistent_layouts.lock() {
             Ok(mut registry) => Arc::make_mut(&mut registry).retain_handles(handles),
             Err(poisoned) => {

@@ -527,8 +527,8 @@ impl RichDocumentView {
         self
     }
 
-    /// Omit out-of-view block draws when an enclosing widget supplies a
-    /// clip, for example inside a vertical `ScrollView`. The default is
+    /// Omit block draws outside the window viewport or a tighter clip
+    /// supplied by an enclosing widget such as a `ScrollView`. The default is
     /// `false`, which keeps all offscreen commands in the scene.
     ///
     /// Layout, text selection and accessibility still cover the complete
@@ -801,7 +801,7 @@ impl RichDocumentView {
         probe: bool,
     ) -> Size {
         self.theme.follow(ctx);
-        let _ = ctx.observe(self.model.structure_observable());
+        let _ = ctx.observe_structure(self.model.structure_observable());
         self.sync_blocks();
         // Each retained block observes its own signal. A change to the
         // document's order alone does not invalidate its siblings' sizes.
@@ -1046,6 +1046,12 @@ impl RichDocumentView {
 }
 
 impl Widget for RichDocumentView {
+    fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
+        // Each built-in block observes its own input. Opaque custom
+        // renderers still run and prevent reuse of the enclosing document.
+        sui_runtime::SemanticsReuse::Exact
+    }
+
     fn cursor_at(&self, _bounds: Rect, point: Point) -> Option<CursorIcon> {
         // A selection that is being dragged keeps its cursor past the text.
         if self.dragging {
@@ -1792,6 +1798,10 @@ impl DefaultBlockView {
 }
 
 impl Widget for DefaultBlockView {
+    fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
+        sui_runtime::SemanticsReuse::WidgetBounds
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if ctx.phase() == EventPhase::Capture {
             return;

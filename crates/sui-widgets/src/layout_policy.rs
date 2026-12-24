@@ -12,6 +12,8 @@ use sui_runtime::{
 };
 use sui_scene::{LayerCompositionMode, LayerProperties};
 
+use crate::containers::{can_skip_children, paint_children};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridCell {
     pub placement: GridPlacement,
@@ -49,6 +51,7 @@ pub struct Grid {
     layout: GridLayout,
     name: Option<String>,
     natural_cell_widths: bool,
+    viewport_paint: bool,
 }
 
 impl Grid {
@@ -60,6 +63,7 @@ impl Grid {
             layout: grid_layout(&GridStyle::default(), &[], Constraints::default()),
             name: None,
             natural_cell_widths: false,
+            viewport_paint: false,
         }
     }
 
@@ -70,6 +74,14 @@ impl Grid {
     /// that should wrap to the available width.
     pub fn natural_cell_widths(mut self, enabled: bool) -> Self {
         self.natural_cell_widths = enabled;
+        self
+    }
+
+    /// Skip painting eligible offscreen children while preserving layout,
+    /// input and accessibility for the entire grid. Defaults to false.
+    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    pub fn viewport_paint(mut self, enabled: bool) -> Self {
+        self.viewport_paint = enabled;
         self
     }
 
@@ -224,7 +236,11 @@ impl Widget for Grid {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.children.paint(ctx);
+        paint_children(&self.children, ctx, self.viewport_paint);
+    }
+
+    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
+        can_skip_children(&self.children, viewport, ctx)
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -633,6 +649,223 @@ mod tests {
                 Axis::Vertical => self.0.height,
             };
             sui_layout::IntrinsicSize::new(0.0, natural)
+        }
+    }
+
+    fn viewport_runtime(
+        size: Size,
+        root: impl Widget + 'static,
+    ) -> (sui_runtime::Runtime, WindowId) {
+        let mut rt = Application::new()
+            .window(WindowBuilder::new().root(root))
+            .build()
+            .unwrap();
+        let id = rt.window_ids()[0];
+        rt.handle_event(id, Event::Window(WindowEvent::Resized(size)))
+            .unwrap();
+        (rt, id)
+    }
+
+    fn painted_labels(output: &sui_runtime::RenderOutput) -> Vec<String> {
+        let mut labels = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let sui_scene::SceneCommand::DrawShapedText(run) = command {
+                let layout = run.resolve(&output.frame.text_layout_registry).unwrap();
+                labels.push(layout.text().to_string());
+            }
+        });
+        labels
+    }
+
+    #[test]
+    fn viewport_paint_skips_whole_groups_but_keeps_signals_and_semantics() {
+        use crate::{Button, Label, Stack};
+        let value = Signal::new(String::from("old"));
+        let root = Grid::new([GridTrack::Fixed(160.0), GridTrack::Fixed(220.0)])
+            .viewport_paint(true)
+            .with_child(Label::new("first"))
+            .with_child(
+                Stack::horizontal()
+                    .with_child(Label::new("").text_from(value.clone()))
+                    .with_child(Button::new("action")),
+            );
+        let (mut rt, id) = viewport_runtime(Size::new(90.0, 80.0), root);
+        let first = rt.render(id).unwrap();
+        assert_eq!(painted_labels(&first), ["first"]);
+        value.set("new".into());
+        assert!(rt.needs_render(id).unwrap());
+        let updated = rt.render(id).unwrap();
+        assert_eq!(painted_labels(&updated), ["first"]);
+        let hidden = updated
+            .semantics
+            .iter()
+            .find(|n| n.name.as_deref() == Some("new"))
+            .unwrap();
+        assert!(hidden.bounds.x() >= 160.0);
+        rt.handle_event(
+            id,
+            Event::Window(WindowEvent::Resized(Size::new(380.0, 80.0))),
+        )
+        .unwrap();
+        let wide = rt.render(id).unwrap();
+        assert_eq!(painted_labels(&wide), ["first", "new", "action"]);
+        assert!(wide.semantics.iter().any(|n| n.id == hidden.id));
+    }
+
+    #[test]
+    fn viewport_paint_keeps_callbacks_and_overhanging_controls() {
+        use crate::{Button, Label};
+        let root = Grid::new([GridTrack::Fixed(160.0); 2])
+            .viewport_paint(true)
+            .with_child(Label::new("visible"))
+            .with_child(Button::new("overflow").padding(Padding {
+                left: -280.0,
+                ..Padding::ZERO
+            }))
+            .with_cell(
+                GridCell::new(1, 1),
+                Label::new("read").text_when(|| "callback".into()),
+            )
+            .with_cell(GridCell::new(2, 1), Button::primary("glow"));
+        let (mut rt, id) = viewport_runtime(Size::new(120.0, 140.0), root);
+        assert_eq!(
+            painted_labels(&rt.render(id).unwrap()),
+            ["visible", "overflow", "callback", "glow"]
+        );
+    }
+
+    #[test]
+    fn viewport_paint_preserves_text_ink_above_a_short_cell() {
+        use crate::Label;
+        for text in ["M", "M שלום مرحبا 01"] {
+            let root = Grid::new([GridTrack::Fixed(900.0)])
+                .rows([GridTrack::Fixed(56.0), GridTrack::Fixed(12.0)])
+                .viewport_paint(true)
+                .with_cell(
+                    GridCell::new(1, 0),
+                    Label::new(text).font_size(96.0).line_height(12.0),
+                );
+            let (mut rt, id) = viewport_runtime(Size::new(900.0, 50.0), root);
+            let output = rt.render(id).unwrap();
+            let label = output
+                .semantics
+                .iter()
+                .find(|node| node.name.as_deref() == Some(text))
+                .unwrap();
+            assert_eq!(label.bounds.y(), 56.0);
+            assert!(output.frame.scene.commands().iter().any(|cmd| {
+                matches!(cmd, sui_scene::SceneCommand::DrawShapedText(t) if t.translated_bounds().y() < 50.0)
+            }));
+        }
+    }
+
+    #[test]
+    fn viewport_paint_requires_opt_in_and_keeps_independent_layers() {
+        use sui_runtime::PaintBoundaryMode;
+        struct Tile(bool);
+        impl Widget for Tile {
+            fn measure(&mut self, _: &mut MeasureCtx, limits: Constraints) -> Size {
+                limits.clamp(Size::new(64.0, 32.0))
+            }
+            fn layer_options(&self) -> LayerOptions {
+                if self.0 {
+                    LayerOptions {
+                        paint_boundary: PaintBoundaryMode::Explicit,
+                        ..Default::default()
+                    }
+                } else {
+                    LayerOptions::default()
+                }
+            }
+            fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+                true
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                ctx.fill_bounds(Color::WHITE);
+            }
+        }
+        for cull in [false, true] {
+            let mut grid = Grid::new([GridTrack::Fixed(80.0); 4])
+                .with_child(Tile(false))
+                .with_child(Tile(false))
+                .with_child(Tile(true))
+                .with_child(Fixed(Size::new(64.0, 32.0)));
+            if cull {
+                grid = grid.viewport_paint(true);
+            }
+            let (mut rt, id) = viewport_runtime(Size::new(64.0, 40.0), grid);
+            let output = rt.render(id).unwrap();
+            let mut fills = Vec::new();
+            output.frame.scene.visit_commands(&mut |cmd| {
+                if let sui_scene::SceneCommand::FillRect { rect, .. } = cmd {
+                    fills.push(rect.x());
+                }
+            });
+            if cull {
+                // Keep the visible tile, the explicit layer and the default
+                // custom widget. Only the second tile can be skipped.
+                assert_eq!(fills, [0.0, 160.0, 240.0]);
+            } else {
+                assert_eq!(fills, [0.0, 80.0, 160.0, 240.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_paint_respects_flat_scroll_clips_and_moving_layers() {
+        use crate::{Flex, Label, ScrollView, Stack};
+        use sui_core::{PointerEvent, PointerEventKind, ScrollDelta};
+        fn exercise(root: impl Widget + 'static, retained: bool) {
+            let view = ScrollView::vertical(root).scroll_bars(false);
+            let view = if retained {
+                view.retain_content_layer()
+            } else {
+                view
+            };
+            let (mut rt, id) = viewport_runtime(Size::new(120.0, 40.0), view);
+            for step in [0.0, -1000.0, 1000.0] {
+                if step != 0.0 {
+                    let mut scroll =
+                        PointerEvent::new(PointerEventKind::Scroll, Point::new(10.0, 10.0));
+                    scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, step)));
+                    rt.handle_event(id, Event::Pointer(scroll)).unwrap();
+                }
+                let output = rt.render(id).unwrap();
+                if retained {
+                    assert_eq!(painted_labels(&output), ["first", "last"]);
+                } else {
+                    assert_eq!(
+                        painted_labels(&output),
+                        [if step < 0.0 { "last" } else { "first" }]
+                    );
+                }
+                for name in ["first", "last"] {
+                    assert!(
+                        output
+                            .semantics
+                            .iter()
+                            .any(|node| node.name.as_deref() == Some(name))
+                    );
+                }
+            }
+        }
+        for retained in [false, true] {
+            exercise(
+                Stack::vertical()
+                    .viewport_paint(true)
+                    .gap(100.0)
+                    .with_child(Label::new("first"))
+                    .with_child(Label::new("last")),
+                retained,
+            );
+            exercise(
+                Flex::vertical()
+                    .viewport_paint(true)
+                    .gap(100.0)
+                    .with_child(Label::new("first"))
+                    .with_child(Label::new("last")),
+                retained,
+            );
         }
     }
 

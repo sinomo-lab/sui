@@ -40,6 +40,68 @@ use sui_scene::{
 use sui_text::{PersistentTextLayout, RegisteredFont, TextStyle, TextSystem};
 
 #[test]
+fn graph_reuse_matches_a_fresh_traversal_across_topology_changes() {
+    use super::{WidgetGraph, WidgetPod};
+    type Children = Rc<RefCell<Vec<WidgetPod>>>;
+    struct Group(Children);
+    impl Widget for Group {
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            for child in self.0.borrow().iter() {
+                visitor.visit(child);
+            }
+        }
+    }
+    struct Item;
+    impl Widget for Item {
+        fn accepts_focus(&self) -> bool {
+            true
+        }
+    }
+    let make = || {
+        let mut item = WidgetPod::new(Item);
+        item.set_bounds(Rect::new(0.0, 0.0, 8.0, 8.0));
+        item
+    };
+    let inner = Children::default();
+    let top = Children::default();
+    top.borrow_mut().push(WidgetPod::new(Group(inner.clone())));
+    top.borrow_mut().extend((0..6).map(|_| make()));
+    let root = WidgetPod::new(Group(top.clone()));
+    let mut graph = WidgetGraph::empty(root.id());
+    let id = top.borrow()[1].id();
+    let mut compare = |focused| {
+        let mut fresh = WidgetGraph::empty(root.id());
+        for g in [&mut fresh, &mut graph] {
+            g.rebuild_in_place(&root, focused, &Default::default());
+        }
+        assert_eq!(graph.index, fresh.index);
+        assert_eq!(graph.snapshot(), fresh.snapshot());
+        assert_eq!(graph.path_to(id), fresh.path_to(id));
+        assert_eq!(
+            graph.hit_test(Point::new(4.0, 4.0)),
+            fresh.hit_test(Point::new(4.0, 4.0))
+        );
+    };
+    compare(None);
+    // Preserve the exact preorder but change parent, geometry, focus and input.
+    inner.borrow_mut().push(top.borrow_mut().remove(1));
+    inner.borrow_mut()[0].set_bounds(Rect::new(2.0, 1.0, 20.0, 12.0));
+    compare(Some(id));
+    top.borrow_mut()[0].set_inert(true);
+    compare(None);
+    top.borrow_mut().swap(4, 5);
+    compare(None);
+    top.borrow_mut().truncate(3);
+    compare(None);
+    top.borrow_mut().push(make());
+    compare(None);
+    top.borrow_mut().reverse();
+    compare(None);
+    top.borrow_mut().clear();
+    compare(None);
+}
+
+#[test]
 fn initial_event_layout_is_reused_by_first_render() {
     struct StartupProbe(Rc<Cell<usize>>, Rc<Cell<usize>>);
     impl Widget for StartupProbe {

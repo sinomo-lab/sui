@@ -2,6 +2,92 @@
 // Widgets naturally combine callback trait objects and parameter-rich paint helpers.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+// Bound the storage retained by a full rebuild to 512 boxes of each
+// common type per UI thread. The empty values own no application data.
+#[allow(clippy::vec_box)]
+mod storage {
+    use std::cell::RefCell;
+    pub(super) const CAPACITY: usize = 512;
+    thread_local! {
+        pub(super) static LABELS: RefCell<Vec<Box<super::Label>>> = const { RefCell::new(Vec::new()) };
+        pub(super) static BUTTONS: RefCell<Vec<Box<super::Button>>> = const { RefCell::new(Vec::new()) };
+        pub(super) static STACKS: RefCell<Vec<Box<super::Stack>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn recycled_boxes_drop_application_state_before_reuse() {
+        use crate::{Button, Label, Stack};
+        use std::{cell::Cell, rc::Rc};
+        use sui_runtime::WidgetPod;
+
+        struct Reenter(Rc<Cell<usize>>);
+        impl Drop for Reenter {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+                drop(WidgetPod::new(Button::new("during drop")));
+            }
+        }
+        let drops = Rc::new(Cell::new(0));
+        let owned = Reenter(drops.clone());
+        let text = Rc::new("previous".to_owned());
+        let weak = Rc::downgrade(&text);
+        let row = Stack::horizontal()
+            .with_child(Label::new("").text_when(move || (*text).clone()))
+            .with_child(Button::new("old").on_press(move || {
+                let _ = &owned;
+            }));
+        let id = row.children()[0].id();
+        let first = WidgetPod::new(row);
+        assert!(weak.upgrade().is_some());
+        drop(first);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(drops.get(), 1);
+        let (count, slot) = LABELS
+            .with_borrow(|labels| (labels.len(), std::ptr::from_ref(&**labels.last().unwrap())));
+        let next = WidgetPod::new(Label::new("new"));
+        LABELS.with_borrow(|labels| assert_eq!(labels.len() + 1, count));
+        assert_ne!(id, next.id());
+        drop(next);
+        LABELS.with_borrow(|labels| {
+            let empty = labels.last().unwrap();
+            assert_eq!(std::ptr::from_ref(&**empty), slot);
+            assert_eq!(empty.text(), "");
+        });
+        let items: Vec<_> = (0..CAPACITY + 3)
+            .map(|_| WidgetPod::new(Button::new("test")))
+            .collect();
+        drop(items);
+        BUTTONS.with_borrow(|buttons| assert_eq!(buttons.len(), CAPACITY));
+    }
+}
+
+macro_rules! reuse_widget_boxes {
+    ($pool:ident, $empty:expr) => {
+        fn __sui_box(self) -> Box<dyn sui_runtime::Widget> {
+            if let Ok(Some(mut slot)) =
+                crate::storage::$pool.try_with(|slots| slots.borrow_mut().pop())
+            {
+                *slot = self;
+                slot
+            } else {
+                Box::new(self)
+            }
+        }
+
+        fn __sui_release(mut self: Box<Self>) {
+            // Drop every resource before borrowing the pool. A callback's
+            // destructor may build more widgets or drop a sibling.
+            *self = $empty;
+            let _ = crate::storage::$pool.try_with(|slots| {
+                let mut slots = slots.borrow_mut();
+                if slots.len() < crate::storage::CAPACITY {
+                    slots.push(self);
+                }
+            });
+        }
+    };
+}
+
 pub mod animation;
 mod binding;
 pub mod canvas;

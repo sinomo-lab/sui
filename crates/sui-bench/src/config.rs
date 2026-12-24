@@ -34,6 +34,8 @@ pub struct Config {
     pub fraction: f64,
     pub mutation: String,
     pub diagnostics: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viewport_paint: bool,
     pub allow_software: bool,
     pub vsync: bool,
     pub rate_hz: f64,
@@ -61,6 +63,7 @@ impl Default for Config {
             fraction: 0.01,
             mutation: "default".into(),
             diagnostics: false,
+            viewport_paint: false,
             allow_software: false,
             vsync: true,
             rate_hz: 0.0,
@@ -103,6 +106,7 @@ pub fn parse(args: &[String]) -> Result<(Config, String), String> {
         let key = &args[i];
         match key.as_str() {
             "--diagnostics" => c.diagnostics = true,
+            "--viewport-paint" => c.viewport_paint = true,
             "--allow-software" => c.allow_software = true,
             _ => {
                 i += 1;
@@ -251,6 +255,13 @@ mod tests {
     fn defaults_overrides_and_invalid_values() {
         let args = ["--size", "23", "--preset", "updates"].map(String::from);
         assert_eq!(parse(&args).unwrap().0.size, 23);
+        assert!(!parse(&args).unwrap().0.viewport_paint);
+        assert!(
+            parse(&["--viewport-paint".into()])
+                .unwrap()
+                .0
+                .viewport_paint
+        );
         for args in [
             vec!["--size", "0"],
             vec!["--dpr", "NaN"],

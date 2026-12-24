@@ -13,7 +13,7 @@ use crate::text_engine::{
     ResolvedTextRenderPolicy, glyph_intersects_clip, physical_pixel_phase, text_cull_padding,
 };
 use crate::text_policy::TextRenderMode;
-use sui_core::{Color, Point, Size, Vector};
+use sui_core::{Color, Point, Rect, Size, Vector};
 use sui_text::{TextLayout, TextLayoutId, WeakTextLayout};
 
 // Bound the instance storage independently of document size. Long documents
@@ -32,7 +32,60 @@ pub(super) struct Placement {
     policy: ResolvedTextRenderPolicy,
     background: Option<Color>,
     override_color: Option<[u32; 5]>,
-    culled: u128,
+    coverage: Coverage,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Coverage {
+    Full,
+    // A vertical translation within the clip leaves every glyph's
+    // horizontal visibility unchanged. Placement already includes x.
+    Horizontal { left: f32, right: f32 },
+    Partial(u128),
+}
+
+impl Coverage {
+    fn for_label(
+        layout: &TextLayout,
+        origin: Point,
+        bounds: Option<Rect>,
+        clip: Option<Rect>,
+        scale: f32,
+    ) -> Self {
+        let Some(clip) = clip else {
+            return Self::Full;
+        };
+        if let Some(bounds) = bounds {
+            let rect = bounds.translate(origin.to_vector());
+            if rect.y() >= clip.y() && rect.max_y() <= clip.max_y() {
+                return if rect.x() >= clip.x() && rect.max_x() <= clip.max_x() {
+                    Self::Full
+                } else {
+                    Self::Horizontal {
+                        left: clip.x(),
+                        right: clip.max_x(),
+                    }
+                };
+            }
+        }
+        const { assert!(MAX_GLYPHS <= u128::BITS as usize) };
+        let padding = text_cull_padding(scale);
+        let mut culled = 0;
+        for (index, glyph) in layout.glyphs().iter().enumerate() {
+            let bounds = glyph
+                .bounds
+                .unwrap_or(layout.lines()[glyph.line_index].rect);
+            if !glyph_intersects_clip(bounds, origin, padding, sui_core::Transform::IDENTITY, clip)
+            {
+                culled |= 1u128 << index;
+            }
+        }
+        if culled == 0 {
+            Self::Full
+        } else {
+            Self::Partial(culled)
+        }
+    }
 }
 
 impl Placement {
@@ -40,6 +93,7 @@ impl Placement {
         layout: &TextLayout,
         state: &SceneRasterState,
         origin: Point,
+        bounds: Option<Rect>,
         viewport: Size,
         scale: f32,
         policy: ResolvedTextRenderPolicy,
@@ -61,19 +115,8 @@ impl Placement {
         // The clip is applied to the draw. Its only effect on the instances
         // is the subset culled before rasterization. Record that subset so
         // crossing an edge cannot reuse a partially visible label.
-        const { assert!(MAX_GLYPHS <= u128::BITS as usize) };
-        let mut culled = 0;
-        if let Some(clip) = state.current_clip_bounds() {
-            let padding = text_cull_padding(scale);
-            for (index, glyph) in layout.glyphs().iter().enumerate() {
-                let bounds = glyph
-                    .bounds
-                    .unwrap_or(layout.lines()[glyph.line_index].rect);
-                if !glyph_intersects_clip(bounds, origin, padding, state.current_transform, clip) {
-                    culled |= 1u128 << index;
-                }
-            }
-        }
+        let coverage =
+            Coverage::for_label(layout, origin, bounds, state.current_clip_bounds(), scale);
         // A fixed backdrop may intersect only part of a scrolling packet.
         // Grayscale text samples it per glyph. Only reuse a run if every
         // glyph with ink bounds sees the same background at this position.
@@ -103,7 +146,7 @@ impl Placement {
             scale,
             policy,
             background,
-            culled,
+            coverage,
             override_color: color.map(|c| {
                 [
                     c.space as u32,
@@ -127,15 +170,17 @@ struct Glyph {
 pub(super) struct LabelInstances {
     layout: WeakTextLayout,
     placement: Placement,
+    recorded_y: f32,
     pages: [Option<u64>; TEXT_ATLAS_PAGE_SLOTS],
     glyphs: Vec<Glyph>,
 }
 
 impl LabelInstances {
-    pub(super) fn new(layout: &TextLayout, placement: Placement) -> Self {
+    pub(super) fn new(layout: &TextLayout, placement: Placement, recorded_y: f32) -> Self {
         Self {
             layout: layout.downgrade(),
             placement,
+            recorded_y,
             pages: [None; TEXT_ATLAS_PAGE_SLOTS],
             glyphs: Vec::with_capacity(layout.glyphs().len()),
         }
@@ -161,15 +206,30 @@ impl LabelInstances {
     }
 
     pub(super) fn append(&self, out: &mut Vec<TextAtlasInstance>, y: f32) -> usize {
+        if self.recorded_y.to_bits() == y.to_bits() {
+            out.extend(self.glyphs.iter().map(|glyph| glyph.instance));
+            return self.glyphs.len();
+        }
         let Placement {
             viewport, scale, ..
         } = self.placement;
+        // Adjacent glyphs normally sit on the same baseline. Pixel phase
+        // depends only on that baseline, not the glyph's ink or atlas slot.
+        let mut last = None::<(f32, f32)>;
         out.extend(self.glyphs.iter().map(|glyph| {
             // Preserve the order of operations in GlyphPlacement::quad,
             // including the rounding of the far edge before snapping.
             let origin = glyph.origin_y + y;
-            let snapped =
-                physical_pixel_phase(origin * scale, GLYPH_SUBPIXEL_VARIANTS_Y).integer / scale;
+            let snapped = match last {
+                Some((before, snapped)) if before.to_bits() == origin.to_bits() => snapped,
+                _ => {
+                    let snapped = physical_pixel_phase(origin * scale, GLYPH_SUBPIXEL_VARIANTS_Y)
+                        .integer
+                        / scale;
+                    last = Some((origin, snapped));
+                    snapped
+                }
+            };
             let top = origin + glyph.offset_y;
             let height = (top + glyph.height) - top;
             let top = snapped + (top - origin);

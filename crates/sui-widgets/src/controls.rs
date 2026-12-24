@@ -2064,6 +2064,39 @@ impl Button {
 }
 
 impl Widget for Button {
+    reuse_widget_boxes!(BUTTONS, Self::new(""));
+
+    fn can_skip_paint(&self, bounds: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
+        // Icons can call an application renderer. Bindings can establish
+        // observers and an accent glow can reach beyond the focus ring.
+        if self.icon.is_some() || !self.supports_output_reuse() || self.glows() {
+            return false;
+        }
+        let metrics = self.theme.with(|theme| theme.metrics);
+        let outset = physical_pixels(
+            ctx,
+            metrics.focus_ring_outset.max(0.0)
+                + metrics.focus_ring_width.max(0.0)
+                + metrics.border_width.max(0.0),
+        );
+        // The text is clipped to the label slot, which may have
+        // user-supplied negative padding.
+        let text = inset_rect(bounds, self.resolved_padding());
+        let ink = bounds.inflate(outset, outset).union(text);
+        ink.max_y() < viewport.y()
+            || ink.y() > viewport.max_y()
+            || ink.max_x() < viewport.x()
+            || ink.x() > viewport.max_x()
+    }
+
+    fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
+        if self.supports_output_reuse() && self.label_reader.is_none() {
+            sui_runtime::SemanticsReuse::WidgetBounds
+        } else {
+            sui_runtime::SemanticsReuse::Never
+        }
+    }
+
     fn clamps_probe_height(&self) -> bool {
         self.label_reader.is_none() && !self.theme.has_reader()
     }

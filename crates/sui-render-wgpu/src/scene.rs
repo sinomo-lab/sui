@@ -5,7 +5,6 @@ use crate::draw::SceneRasterState;
 use crate::draw::push_draw_op;
 use crate::draw::push_image_draw_op;
 use crate::draw::push_text_draw_op;
-use crate::gpu::TextAtlasInstance;
 use crate::gpu::Vertex;
 use crate::path_cache::PathMeshCache;
 use crate::paths::append_painted_path;
@@ -98,7 +97,6 @@ pub(crate) fn build_direct_packet_with_diagnostics(
         feather_width,
         timed,
         scratch_vertices: Vec::new(),
-        scratch_text_instances: Vec::new(),
         overlay_scratch_vertices: Vec::new(),
         clip_scratch_vertices: Vec::new(),
     };
@@ -122,7 +120,6 @@ pub(crate) struct SceneDrawOpBuilder<'a> {
     /// a measurable share of packet building, so it is off unless requested.
     pub(crate) timed: bool,
     pub(crate) scratch_vertices: Vec<Vertex>,
-    pub(crate) scratch_text_instances: Vec<TextAtlasInstance>,
     pub(crate) overlay_scratch_vertices: Vec<Vertex>,
     pub(crate) clip_scratch_vertices: Vec<Vertex>,
 }
@@ -326,44 +323,44 @@ impl SceneDrawOpBuilder<'_> {
                 Ok(())
             }
             SceneCommand::DrawText(text) => {
-                self.scratch_text_instances.clear();
+                let start = draw_ops.text_instances.len();
                 self.text_engine.append_text_run(
-                    &mut self.scratch_text_instances,
+                    &mut draw_ops.text_instances,
                     state,
                     text,
                     self.frame.font_registry.as_ref(),
                     viewport,
                     self.frame.scale_factor,
                 )?;
-                push_text_draw_op(draw_ops, &self.scratch_text_instances, state);
+                push_text_draw_op(draw_ops, start, state);
                 diagnostics.text_command_count += 1;
                 Ok(())
             }
             SceneCommand::DrawShapedText(text) => {
-                self.scratch_text_instances.clear();
+                let start = draw_ops.text_instances.len();
                 self.text_engine.append_shaped_text(
-                    &mut self.scratch_text_instances,
+                    &mut draw_ops.text_instances,
                     state,
                     text,
                     self.frame.text_layout_registry.as_ref(),
                     viewport,
                     self.frame.scale_factor,
                 )?;
-                push_text_draw_op(draw_ops, &self.scratch_text_instances, state);
+                push_text_draw_op(draw_ops, start, state);
                 diagnostics.text_command_count += 1;
                 Ok(())
             }
             SceneCommand::DrawShapedTextWindow(text) => {
-                self.scratch_text_instances.clear();
+                let start = draw_ops.text_instances.len();
                 self.text_engine.append_shaped_text_window(
-                    &mut self.scratch_text_instances,
+                    &mut draw_ops.text_instances,
                     state,
                     text,
                     self.frame.text_layout_registry.as_ref(),
                     viewport,
                     self.frame.scale_factor,
                 )?;
-                push_text_draw_op(draw_ops, &self.scratch_text_instances, state);
+                push_text_draw_op(draw_ops, start, state);
                 diagnostics.text_command_count += 1;
                 Ok(())
             }
@@ -614,9 +611,9 @@ impl SceneDrawOpBuilder<'_> {
                 Ok(())
             }
             SceneCommand::Label { rect, text, color } => {
-                self.scratch_text_instances.clear();
+                let start = draw_ops.text_instances.len();
                 self.text_engine.append_text_run(
-                    &mut self.scratch_text_instances,
+                    &mut draw_ops.text_instances,
                     state,
                     &TextRun {
                         rect: *rect,
@@ -627,7 +624,7 @@ impl SceneDrawOpBuilder<'_> {
                     viewport,
                     self.frame.scale_factor,
                 )?;
-                push_text_draw_op(draw_ops, &self.scratch_text_instances, state);
+                push_text_draw_op(draw_ops, start, state);
                 diagnostics.text_command_count += 1;
                 Ok(())
             }

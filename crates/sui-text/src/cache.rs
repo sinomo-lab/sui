@@ -420,14 +420,21 @@ struct TextLayoutCacheBucket {
 struct TextLayoutCacheEntry {
     key: TextLayoutCacheKey,
     data: Arc<TextLayoutData>,
-    // A frame may already own exactly the document we want, including
-    // paint style. Never extend its lifetime just to save an allocation.
-    document: Weak<TextDocument>,
+    document: CachedDocument,
     // Valid only for the document version below and included in the
     // existing per-entry byte charge.
     label_handle: Option<TextLayoutHandle>,
     version: TextLayoutVersion,
     retained_bytes: usize,
+}
+
+// Published documents are borrowed. When a short plain label repeatedly
+// outlives its drawing document (e.g. an offscreen measurement), keep the
+// internally reconstructed copy within the geometry cache's byte budget.
+#[derive(Debug, Clone)]
+enum CachedDocument {
+    Borrowed(Weak<TextDocument>),
+    Reconstructed(Arc<TextDocument>),
 }
 
 // The layout ID covers shaping. Include the drawn version so labels
@@ -443,26 +450,61 @@ impl TextLayoutCacheEntry {
         text: &str,
         style: &TextStyle,
         paragraph: &TextParagraphStyle,
-    ) -> TextLayout {
+        available: usize,
+    ) -> (TextLayout, usize) {
         let data = Arc::clone(&self.data);
+        let doc = match &self.document {
+            CachedDocument::Borrowed(document) => document.upgrade(),
+            CachedDocument::Reconstructed(document) => Some(Arc::clone(document)),
+        };
         // The shape key excludes color. Resolve draw versions from the
         // requested colors even when only a signed zero differs.
-        if let Some(doc) = self.document.upgrade()
+        if let Some(doc) = doc
             && same_color(doc.paragraphs[0].spans[0].style.color, style.color)
         {
-            TextLayout {
-                version: self.version,
-                document: doc,
-                data,
-            }
+            (
+                TextLayout {
+                    version: self.version,
+                    document: doc,
+                    data,
+                },
+                0,
+            )
         } else {
             let mut doc = TextDocument::from_plain_text(text, style.clone());
             doc.paragraphs[0].style = paragraph.clone();
             let layout = TextLayout::from_data(data, doc);
-            self.document = Arc::downgrade(&layout.document);
+            let mut added = 0;
+            self.document = match &self.document {
+                // Only the color changed. The key fixes text, paragraph
+                // and shape style, so the replacement has the same charge.
+                CachedDocument::Reconstructed(_) => {
+                    CachedDocument::Reconstructed(Arc::clone(&layout.document))
+                }
+                CachedDocument::Borrowed(old)
+                    if old.strong_count() == 0
+                        && text.len() <= 256
+                        && style.features.is_empty() =>
+                {
+                    let paragraphs = &layout.document.paragraphs;
+                    let spans = &paragraphs[0].spans;
+                    let bytes = allocation_bytes(paragraphs)
+                        + allocation_bytes(spans)
+                        + spans[0].text.capacity()
+                        + 128;
+                    if bytes <= available {
+                        added = bytes;
+                        self.retained_bytes += bytes;
+                        CachedDocument::Reconstructed(Arc::clone(&layout.document))
+                    } else {
+                        CachedDocument::Borrowed(Arc::downgrade(&layout.document))
+                    }
+                }
+                _ => CachedDocument::Borrowed(Arc::downgrade(&layout.document)),
+            };
             self.version = layout.version();
             self.label_handle = None;
-            layout
+            (layout, added)
         }
     }
 }
@@ -695,8 +737,11 @@ impl TextLayoutCache {
         face: FaceCacheKey,
         box_size: Option<Size>,
     ) -> Option<TextLayout> {
+        let available = self.max_bytes - self.retained_bytes - self.pinned_bytes;
         let entry = self.plain_entry(text, style, paragraph, face, box_size)?;
-        Some(entry.layout(text, style, paragraph))
+        let (layout, added) = entry.layout(text, style, paragraph, available);
+        self.retained_bytes += added;
+        Some(layout)
     }
 
     pub(crate) fn get_label(
@@ -706,11 +751,13 @@ impl TextLayoutCache {
         face: FaceCacheKey,
     ) -> Option<PersistentTextLayout> {
         let paragraph = TextParagraphStyle::default();
+        let available = self.max_bytes - self.retained_bytes - self.pinned_bytes;
         let entry = self.plain_entry(text, style, &paragraph, face, None)?;
-        let layout = entry.layout(text, style, &paragraph);
+        let (layout, added) = entry.layout(text, style, &paragraph, available);
         let handle = *entry
             .label_handle
             .get_or_insert_with(|| label_handle(&layout));
+        self.retained_bytes += added;
         Some(PersistentTextLayout::new(handle, layout))
     }
 
@@ -781,7 +828,7 @@ impl TextLayoutCache {
         if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
             existing.data = Arc::clone(&layout.data);
-            existing.document = Arc::downgrade(&layout.document);
+            existing.document = CachedDocument::Borrowed(Arc::downgrade(&layout.document));
             existing.version = layout.version();
             existing.label_handle = None;
             existing.retained_bytes = retained_bytes;
@@ -789,7 +836,7 @@ impl TextLayoutCache {
             bucket.entries.push(TextLayoutCacheEntry {
                 key,
                 data: Arc::clone(&layout.data),
-                document: Arc::downgrade(&layout.document),
+                document: CachedDocument::Borrowed(Arc::downgrade(&layout.document)),
                 label_handle: None,
                 version: layout.version(),
                 retained_bytes,
@@ -959,6 +1006,63 @@ impl TextSizeCache {
 mod tests {
     use super::*;
     use crate::RegisteredFont;
+
+    #[test]
+    fn only_reconstructed_plain_documents_use_the_remaining_cache_budget() {
+        let face = FaceCacheKey::from_registered_font(&RegisteredFont::from_bytes(
+            crate::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec(),
+        ));
+        let system = crate::TextSystem::new();
+        let fonts = crate::FontRegistry::new();
+        let style = TextStyle::new(sui_core::Color::WHITE);
+        for (text, short) in [("row".to_string(), true), ("x".repeat(257), false)] {
+            let layout = system
+                .layout_plain_text(&text, &style, Default::default(), None, &fonts)
+                .unwrap();
+            let mut cache = TextLayoutCache::default();
+            cache.insert(layout.document(), &[face], None, &layout);
+            let initial = Arc::downgrade(&layout.document);
+            let base = cache.retained_bytes;
+            drop(layout);
+            assert!(initial.upgrade().is_none());
+
+            cache.max_bytes = base;
+            let label = cache.get_label(&text, &style, face).unwrap();
+            let handle = label.handle();
+            let unowned = Arc::downgrade(&label.layout().document);
+            drop(label);
+            assert!(unowned.upgrade().is_none());
+            assert_eq!(cache.retained_bytes, base);
+
+            cache.max_bytes += 2048;
+            let read = |cache: &mut TextLayoutCache| {
+                cache
+                    .get_plain(&text, &style, &Default::default(), face, None)
+                    .unwrap()
+            };
+            let doc = Arc::downgrade(&read(&mut cache).document);
+            assert_eq!(doc.upgrade().is_some(), short);
+            let charged = cache.retained_bytes;
+            assert_eq!(charged > base, short);
+            assert!(charged <= cache.max_bytes);
+            let old = cache.get_label(&text, &style, face).unwrap();
+            assert_eq!(handle, old.handle());
+            if short {
+                assert!(Arc::ptr_eq(&doc.upgrade().unwrap(), &old.layout().document));
+            }
+            let black = TextStyle::new(sui_core::Color::BLACK);
+            let updated = cache.get_label(&text, &black, face).unwrap();
+            assert_ne!(old.handle(), updated.handle());
+            assert_eq!(old.style().color, style.color);
+            assert_eq!(updated.style().color, black.color);
+            assert_eq!(cache.retained_bytes, charged);
+            let last = Arc::downgrade(&updated.layout().document);
+            drop(updated);
+            cache.evict_lru();
+            assert!(last.upgrade().is_none());
+            assert_eq!(cache.retained_bytes, 0);
+        }
+    }
 
     #[test]
     fn identical_primary_families_in_one_bucket_still_resolve_distinct_fallbacks() {

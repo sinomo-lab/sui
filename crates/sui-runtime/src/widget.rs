@@ -151,7 +151,32 @@ pub struct WidgetDiagnosticsSnapshot {
     pub entries: Vec<WidgetDiagnostic>,
 }
 
+/// How a widget's accessibility callback can be reused between invalidations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticsReuse {
+    /// Run the callback whenever the tree is requested.
+    Never,
+    /// Reuse output only for unchanged geometry.
+    Exact,
+    /// The widget emits one node at its own bounds. Moving it changes only
+    /// that rectangle. The runtime checks the ID, bounds and node count.
+    WidgetBounds,
+}
+
 pub trait Widget {
+    // Built-in controls may recycle their empty boxes. This never transfers
+    // a widget's identity, subscriptions, layout caches or application data.
+    #[doc(hidden)]
+    fn __sui_box(self) -> Box<dyn Widget>
+    where
+        Self: Sized + 'static,
+    {
+        Box::new(self)
+    }
+
+    #[doc(hidden)]
+    fn __sui_release(self: Box<Self>) {}
+
     fn event(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
 
     /// Receive a typed command addressed directly to this widget. Commands are
@@ -264,6 +289,20 @@ pub trait Widget {
 
     fn paint(&self, _ctx: &mut PaintCtx) {}
 
+    /// May an enclosing viewport omit this widget's entire paint call?
+    ///
+    /// Called only when the arranged bounds lie outside the viewport. Return
+    /// true only if all ink, including effects and descendants, is also
+    /// outside it. Skipping must preserve event handling, subscriptions and
+    /// application callbacks. The default keeps every paint call.
+    ///
+    /// This is a read-only query. Use `bounds` for the widget's geometry.
+    /// `ctx` belongs to the enclosing container and provides shared drawing
+    /// resources such as DPI and font metrics.
+    fn can_skip_paint(&self, _bounds: Rect, _viewport: Rect, _ctx: &PaintCtx) -> bool {
+        false
+    }
+
     /// Opt into retaining paint and semantics between targeted invalidations.
     /// Output must depend only on widget state, context, and observed sources;
     /// changes must invalidate the widget. Untracked readers and callbacks with
@@ -281,6 +320,18 @@ pub trait Widget {
     /// widget in [`LayerCompositionMode::Scroll`], and a transform request.
     fn supports_output_reuse(&self) -> bool {
         false
+    }
+
+    /// Allow semantics to be retained independently of paint. The callback
+    /// must be free of side effects and every content change must invalidate
+    /// the widget. Use [`SemanticsReuse::WidgetBounds`] only if the name,
+    /// value, actions and state are independent of the widget's position.
+    fn semantics_reuse(&self) -> SemanticsReuse {
+        if self.supports_output_reuse() {
+            SemanticsReuse::Exact
+        } else {
+            SemanticsReuse::Never
+        }
     }
 
     fn layer_options(&self) -> LayerOptions {
@@ -1007,7 +1058,25 @@ impl WidgetChildren {
     }
 
     pub fn semantics(&self, ctx: &mut SemanticsCtx) {
-        for child in &self.children {
+        let mut children = self.children.as_slice();
+        // For a flat list, replay names in order without repeatedly moving
+        // cache entries to the front of the LRU or cloning their handles.
+        if children.len() >= 16
+            && ctx.presentation_transform.is_identity()
+            && let Some(cache) = &ctx.output_cache
+            && children.iter().all(|child| {
+                !child.is_inert()
+                    && child.presentation_transform().is_identity()
+                    && child.widget.semantics_reuse() == SemanticsReuse::WidgetBounds
+            })
+        {
+            let copied = cache.replay_names(children, |id, bounds, role, name| {
+                ctx.nodes.push_named(id, bounds, role, name, &[]);
+            });
+            crate::layout_work::record(|work| work.semantics_cache_hits += copied as u64);
+            children = &children[copied..];
+        }
+        for child in children {
             child.semantics(ctx);
         }
     }
@@ -1179,7 +1248,33 @@ pub struct WidgetPod {
     /// What this widget sees of the values provided above it and by itself,
     /// as of its last measure. Every context made for the widget carries it.
     inherited: Option<Rc<InheritedScope>>,
-    widget: Box<dyn Widget>,
+    widget: OwnedWidget,
+}
+
+// Keep the widget last in the pod's drop order, including for arbitrary
+// user destructors. The zero-sized replacement requires no allocation.
+struct OwnedWidget(Box<dyn Widget>);
+
+impl std::ops::Deref for OwnedWidget {
+    type Target = dyn Widget;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl std::ops::DerefMut for OwnedWidget {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.0
+    }
+}
+
+impl Drop for OwnedWidget {
+    fn drop(&mut self) {
+        struct Empty;
+        impl Widget for Empty {}
+        std::mem::replace(&mut self.0, Box::new(Empty)).__sui_release();
+    }
 }
 
 impl Drop for WidgetPod {
@@ -1218,7 +1313,8 @@ fn acquire_probe_cache() -> Box<ProbeCache> {
 #[derive(Default)]
 struct ProbeCache {
     revision: u64,
-    promoted: bool,
+    // A window hit occupies the first slot but already has a shared copy.
+    latest_shared: bool,
     measurements: [Option<(Constraints, Option<Axis>, Size)>; 4],
     intrinsics: [Option<(f32, IntrinsicSize)>; 2],
 }
@@ -1267,7 +1363,7 @@ impl WidgetPod {
     where
         W: Widget + 'static,
     {
-        Self::new_boxed(Box::new(widget))
+        Self::new_boxed(widget.__sui_box())
     }
 
     /// Retain a type-erased widget without inserting an additional adapter
@@ -1288,7 +1384,7 @@ impl WidgetPod {
             inert: false,
             observed_phases: Cell::new(0),
             inherited: None,
-            widget,
+            widget: OwnedWidget(widget),
         }
     }
 
@@ -1493,20 +1589,7 @@ impl WidgetPod {
         let cached = shared
             .zip(parent_ctx.query_context)
             .zip(key.as_ref())
-            .and_then(|((shared, context), key)| {
-                let mut window = shared.borrow_mut();
-                if !cache.promoted {
-                    for (constraints, axis, size) in cache.measurements.iter().flatten() {
-                        if let Some(key) =
-                            crate::measure_cache::QueryKey::new(self.id, revision, *constraints)
-                        {
-                            window.put(context, key.with_axis(*axis), *size);
-                        }
-                    }
-                    cache.promoted = true;
-                }
-                window.get(context, key)
-            });
+            .and_then(|((shared, context), key)| shared.borrow_mut().get(context, key));
         let size = if let Some(size) = cached {
             crate::layout_work::record(|work| {
                 work.probe_cache_hits += 1;
@@ -1514,29 +1597,42 @@ impl WidgetPod {
             });
             size
         } else {
-            let size = self.measure_impl(
+            self.measure_impl(
                 parent_ctx,
                 constraints,
                 true,
                 axis,
                 must_remeasure,
                 scope_changed,
-            );
-            if let Some(cache) = parent_ctx
-                .query_cache
-                .as_ref()
-                .filter(|_| parent_ctx.scope.reusable_queries)
-                && let Some(context) = parent_ctx.query_context
-                && let Some(key) = key
-            {
-                cache.borrow_mut().put(context, key, size);
-            }
-            size
+            )
         };
         let cache = self.probe_cache.get_or_insert_with(acquire_probe_cache);
-        if cache.measurements[0].is_none_or(|(key, kind, _)| key != constraints || kind != axis) {
-            cache.measurements.rotate_right(1);
+        // Spill only a displaced answer to the window. Cycling through
+        // more widths than fit locally would cause every probe to go to
+        // the window if every hit rotated the array. A window hit replaces
+        // only the first slot, keeping the last natural size available for
+        // a following intrinsic query.
+        if !cache.latest_shared {
+            let victim = if cached.is_some() {
+                0
+            } else {
+                cache.measurements.len() - 1
+            };
+            if let Some((prior, kind, value)) = cache.measurements[victim]
+                && let Some(shared) = parent_ctx
+                    .query_cache
+                    .as_ref()
+                    .filter(|_| parent_ctx.scope.reusable_queries)
+                && let Some(context) = parent_ctx.query_context
+                && let Some(old) = crate::measure_cache::QueryKey::new(self.id, revision, prior)
+            {
+                shared.borrow_mut().put(context, old.with_axis(kind), value);
+            }
+            if cached.is_none() {
+                cache.measurements.rotate_right(1);
+            }
         }
+        cache.latest_shared = cached.is_some();
         cache.measurements[0] = Some((constraints, axis, size));
         size
     }
@@ -1929,6 +2025,24 @@ impl WidgetPod {
         self.paint_into(parent_ctx, true);
     }
 
+    /// Query this subtree against a viewport obtained from
+    /// [`PaintCtx::paint_viewport`]. Keep independently moving layers,
+    /// transformed content and the focused widget on the normal path.
+    pub fn can_skip_paint(&self, viewport: Rect, ctx: &PaintCtx) -> bool {
+        let bounds = self.bounds();
+        (bounds.max_y() < viewport.y()
+            || bounds.y() > viewport.max_y()
+            || bounds.max_x() < viewport.x()
+            || bounds.x() > viewport.max_x())
+            && self.layout_state.measure_valid
+            && self.layout_state.arrange_valid
+            && self.layout_state.presentation_transform.is_identity()
+            && !matches!(self.parent_space, ParentSpace::Transformed(_))
+            && ctx.focused_widget_id() != Some(self.id)
+            && self.widget.can_skip_paint(bounds, viewport, ctx)
+            && !self.current_layer_options().emits_layer()
+    }
+
     fn paint_into(&self, parent_ctx: &mut PaintCtx, emit_layer: bool) {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
@@ -2110,22 +2224,41 @@ impl WidgetPod {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
             relative_transform(presentation_transform, parent_ctx.presentation_transform());
-        let output_cache = parent_ctx.output_cache.as_ref().and_then(|cache| {
-            let reusable = self.widget.supports_output_reuse();
-            parent_ctx.output_reusable &= reusable;
-            reusable.then(|| cache.clone())
-        });
+        let reuse = if parent_ctx.output_cache.is_some() {
+            self.widget.semantics_reuse()
+        } else {
+            SemanticsReuse::Never
+        };
+        let output_cache = if reuse == SemanticsReuse::Never {
+            parent_ctx.output_reusable = false;
+            None
+        } else {
+            parent_ctx.output_cache.as_ref()
+        };
         let key = crate::output_cache::GeometryKey {
             bounds: self.bounds(),
             transform: presentation_transform,
         };
-        if let Some(nodes) = output_cache
-            .as_ref()
-            .and_then(|cache| cache.semantics(self.id, key))
-        {
+        if let Some((fragment, moved)) = output_cache.and_then(|cache| {
+            cache.semantics_for(self.id, key, reuse == SemanticsReuse::WidgetBounds)
+        }) {
             crate::layout_work::record(|work| work.semantics_cache_hits += 1);
             let start = parent_ctx.nodes.written;
-            parent_ctx.nodes.extend_from_slice(&nodes);
+            use crate::output_cache::SemanticFragment;
+            match fragment {
+                SemanticFragment::Named(role, name) => {
+                    parent_ctx
+                        .nodes
+                        .push_named(self.id, key.bounds, role, &name, &[]);
+                }
+                SemanticFragment::Nodes(nodes) => {
+                    parent_ctx.nodes.extend_from_slice(&nodes);
+                    if moved {
+                        // Use exact arranged bounds even on fractional scrolls.
+                        parent_ctx.nodes.slots[start].bounds = key.bounds;
+                    }
+                }
+            }
             if !relative_transform.is_identity() {
                 for node in parent_ctx.nodes.suffix_mut(start) {
                     node.bounds = relative_transform.transform_rect_bbox(node.bounds);
@@ -2137,13 +2270,13 @@ impl WidgetPod {
         // this widget, including for caching and relative transforms.
         let start = parent_ctx.nodes.written;
         let mut child_ctx = SemanticsCtx {
-            output_cache,
+            output_cache: output_cache.cloned(),
             output_reusable: true,
             window_id: parent_ctx.window_id,
             widget_id: self.id,
             root_widget_id: parent_ctx.root_widget_id,
             focused_widget_id: parent_ctx.focused_widget_id,
-            bounds: self.bounds(),
+            bounds: key.bounds,
             presentation_transform,
             nodes: std::mem::take(&mut parent_ctx.nodes),
             start,
@@ -2169,7 +2302,12 @@ impl WidgetPod {
         if child_ctx.output_reusable
             && let Some(cache) = &child_ctx.output_cache
         {
-            cache.put_semantics(self.id, key, child_ctx.nodes());
+            cache.put_semantics(
+                self.id,
+                key,
+                child_ctx.nodes(),
+                reuse == SemanticsReuse::WidgetBounds,
+            );
         }
         if !relative_transform.is_identity() {
             for node in child_ctx.nodes.suffix_mut(start) {
@@ -4542,6 +4680,12 @@ impl PaintCtx {
         )
     }
 
+    /// Fonts used for this paint. A weak reference to this registry lets
+    /// cached glyph bounds detect a change without retaining font data.
+    pub fn font_registry(&self) -> &Arc<FontRegistry> {
+        &self.resources.font_registry
+    }
+
     /// Shape a plain paragraph with the current font registry.
     pub fn layout_plain_text(
         &self,
@@ -4831,8 +4975,13 @@ impl PaintCtx {
         self.scene.current_clip_bounds(self.inherited_clip)
     }
 
+    pub(crate) fn set_root_viewport(&mut self, viewport: Rect) {
+        self.inherited_clip = Some(viewport);
+    }
+
     /// The conservative bounds of the current paint clip in drawing
-    /// coordinates. `None` means the extent is unknown and all content
+    /// coordinates, including the window viewport when painting the root
+    /// scene. `None` means the extent is unknown and all content
     /// must be painted. Independently moving layers start a new scope.
     ///
     /// Only omit output whose entire ink (including overhang and effects)
@@ -5080,6 +5229,46 @@ impl SemanticsBuffer {
         self.written += 1;
     }
 
+    fn push_named(
+        &mut self,
+        id: WidgetId,
+        bounds: Rect,
+        role: SemanticsRole,
+        name: &str,
+        actions: &[SemanticsAction],
+    ) -> &mut SemanticsNode {
+        let index = self.written;
+        if index == self.slots.len() {
+            self.slots.push(SemanticsNode::new(id, role, bounds));
+        } else {
+            // The previous frame may have used this slot for an entirely
+            // different role. Keep the name/action buffers, reset every
+            // other field, and avoid moving a full node through the stack.
+            let slot = &mut self.slots[index];
+            slot.id = id;
+            slot.role = role;
+            slot.bounds = bounds;
+            slot.parent = None;
+            slot.description = None;
+            slot.value = None;
+            slot.numeric_step = None;
+            slot.state = Default::default();
+            slot.editable_text = None;
+            slot.relations = Default::default();
+            slot.popup = None;
+            slot.live_region = None;
+        }
+        self.written += 1;
+        let node = &mut self.slots[index];
+        name.clone_into(node.name.get_or_insert_default());
+        if actions.is_empty() {
+            node.actions.clear();
+        } else {
+            actions.clone_into(&mut node.actions);
+        }
+        node
+    }
+
     fn extend_from_slice(&mut self, nodes: &[SemanticsNode]) {
         let spare = &mut self.slots[self.written..];
         let count = spare.len().min(nodes.len());
@@ -5207,20 +5396,8 @@ impl SemanticsCtx {
         name: &str,
         actions: &[SemanticsAction],
     ) -> &mut SemanticsNode {
-        let index = self.nodes.written;
-        let mut node = SemanticsNode::new(self.widget_id, role, self.bounds);
-        if let Some(slot) = self.nodes.slots.get_mut(index) {
-            node.name = slot.name.take();
-            node.actions = std::mem::take(&mut slot.actions);
-        }
-        name.clone_into(node.name.get_or_insert_default());
-        if actions.is_empty() {
-            node.actions.clear();
-        } else {
-            actions.clone_into(&mut node.actions);
-        }
-        self.nodes.push(node);
-        &mut self.nodes.slots[index]
+        self.nodes
+            .push_named(self.widget_id, self.bounds, role, name, actions)
     }
 
     /// Nodes emitted by this widget and its descendants so far.
@@ -6052,6 +6229,57 @@ mod tests {
         next.set_query_cache(shared);
         assert_eq!(pod.probe_measure_axis(&mut next, c, Axis::Horizontal), 41.0);
         assert_eq!(pod.measure(&mut next, c), Size::new(41.0, 13.0));
+    }
+
+    #[test]
+    fn overflow_probes_keep_local_answers_and_the_latest_natural_width() {
+        struct Leaf(Rc<Cell<usize>>);
+        impl Widget for Leaf {
+            fn intrinsic_width_is_natural(&self) -> bool {
+                true
+            }
+            fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
+                self.0.set(self.0.get() + 1);
+                c.clamp(Size::new(90.0, 12.0))
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let mut child = WidgetPod::new(Leaf(calls.clone()));
+        let shared = crate::measure_cache::MeasureQueryCache::shared();
+        let mut ctx = scoped_measure_ctx(WidgetId::new(u64::MAX), MeasureScope::default());
+        ctx.set_query_cache(shared.clone());
+        let width = |n: f32| Constraints::new(Size::ZERO, Size::new(n, f32::INFINITY));
+        for n in [f32::INFINITY, 10.0, 20.0, 30.0, 40.0, 50.0] {
+            child.probe_measure(&mut ctx, width(n));
+        }
+        let revision = child.probe_cache.as_ref().unwrap().revision;
+        let id = child.id();
+        let in_window = |n| {
+            let key = crate::measure_cache::QueryKey::new(id, revision, width(n)).unwrap();
+            let mut window = shared.borrow_mut();
+            let context = window.context();
+            window.get(context, &key).is_some()
+        };
+        assert!(in_window(f32::INFINITY));
+        assert!(
+            !in_window(50.0),
+            "resident queries do not need a shared copy"
+        );
+        let natural = child.probe_measure(&mut ctx, Constraints::UNBOUNDED);
+        assert_eq!(
+            child.intrinsic_size(&mut ctx, sui_layout::Axis::Horizontal, natural.height),
+            sui_layout::IntrinsicSize::fixed(90.0)
+        );
+        for _ in 0..3 {
+            for n in [10.0, 20.0, 30.0, 40.0, 50.0, f32::INFINITY] {
+                assert_eq!(child.probe_measure(&mut ctx, width(n)).width, n.min(90.0));
+            }
+        }
+        assert!(
+            !in_window(30.0),
+            "a sweep should leave local queries resident"
+        );
+        assert_eq!(calls.get(), 6);
     }
 
     #[test]

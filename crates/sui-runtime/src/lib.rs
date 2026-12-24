@@ -96,9 +96,9 @@ pub use sui_layout::LayoutContext;
 pub use widget::{
     ArrangeCtx, EventCtx, EventPhase, FocusRestorePolicy, FocusScope, FocusScopeState,
     KeyedChildren, KeyedReconcile, LayerOptions, MeasureCtx, PaintBoundaryMode, PaintCtx,
-    SemanticsCtx, SingleChild, StackHostOptions, StackOrderPolicy, StackSurfaceOptions, Widget,
-    WidgetChildren, WidgetDiagnostic, WidgetDiagnosticsCtx, WidgetDiagnosticsSnapshot, WidgetPod,
-    WidgetPodMutVisitor, WidgetPodVisitor,
+    SemanticsCtx, SemanticsReuse, SingleChild, StackHostOptions, StackOrderPolicy,
+    StackSurfaceOptions, Widget, WidgetChildren, WidgetDiagnostic, WidgetDiagnosticsCtx,
+    WidgetDiagnosticsSnapshot, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 use widget::{ArrangeScope, MeasureScope};
 use widget::{
@@ -1363,12 +1363,15 @@ struct GraphChangeSet {
     /// preserves the widget's own output, but its parent must move with it
     /// to keep the child in the right place.
     paint_output_widgets: Vec<WidgetId>,
-    /// The widgets whose paint fragments can follow their movement.
+    /// Pure translations, including fractional moves. Paint eligibility
+    /// also requires whole device pixels and is checked separately.
     moved_widgets: FxHashSet<WidgetId>,
     /// Whether the changes were found by comparing the graph with the one
     /// before. Every widget drawn in either frame is then in one of the two,
     /// and the changes cover where a widget the layout took out was drawn.
     compared: bool,
+    /// The previous and current preorder contain exactly the same IDs.
+    same_order: bool,
     repaint_widgets: Vec<WidgetId>,
     transform_widgets: Vec<LayerTranslation>,
 }
@@ -4287,6 +4290,14 @@ impl WindowState {
             cache.clear();
             return;
         }
+        // A scroll invalidates the container but some descendants can
+        // project their semantic node onto their new bounds.
+        let scroll_arrange = |id, kind| {
+            kind == InvalidationKind::Arrange
+                && changes.compared
+                && !changes.moved_widgets.is_empty()
+                && self.graph.scroll_containers.contains(&id)
+        };
         // Full window/explicit root requests need no per-node bookkeeping.
         // In particular, resizing must not build two dirty sets only to discard
         // both caches. Geometry changes that already cover half the graph also
@@ -4296,7 +4307,9 @@ impl WindowState {
         for request in invalidations {
             let full = match request.target {
                 InvalidationTarget::Widget(id) => {
-                    id == self.root.id() && !local_output.contains_key(&(id, request.kind))
+                    id == self.root.id()
+                        && !local_output.contains_key(&(id, request.kind))
+                        && !scroll_arrange(id, request.kind)
                 }
                 _ => true,
             };
@@ -4313,8 +4326,6 @@ impl WindowState {
                 }
             }
         }
-        // Whole-pixel movement can preserve paint fragments while
-        // invalidating the semantic bounds of the entire list.
         let broad = |changed: &[WidgetId]| {
             !changed.is_empty() && changed.len().saturating_mul(2) >= self.graph.nodes.len()
         };
@@ -4378,7 +4389,8 @@ impl WindowState {
                 // before it shows them.
                 continue;
             }
-            if !self.graph.contains(id) || (id == self.root.id() && !local) {
+            let scroll = scroll_arrange(id, request.kind);
+            if !self.graph.contains(id) || (id == self.root.id() && !local && !scroll) {
                 full_paint |= paint;
                 full_semantics |= semantics;
                 continue;
@@ -4430,7 +4442,13 @@ impl WindowState {
                 }
             }
             if semantics {
-                semantics_dirty.extend(ids);
+                if !local && (scroll || request.kind == InvalidationKind::Transform) {
+                    semantics_dirty.extend(
+                        ids.filter(|node| *node == id || !changes.moved_widgets.contains(node)),
+                    );
+                } else {
+                    semantics_dirty.extend(ids);
+                }
             }
             if paint {
                 self.graph.extend_ancestors(id, &mut paint_dirty);
@@ -4446,6 +4464,8 @@ impl WindowState {
         }
         if full_semantics || semantics_dirty.len().saturating_mul(2) >= self.graph.nodes.len() {
             cache.disable_semantics();
+        } else if changes.moved_widgets.len().saturating_mul(2) >= self.graph.nodes.len() {
+            cache.keep_movable_semantics();
         }
         // A replacement's root is the unit of reuse on the next edit.
         // Copying the same new output at each depth can cost more than
@@ -4466,10 +4486,14 @@ impl WindowState {
                         .is_some_and(|parent| !self.previous_graph.contains(parent))
             }));
         }
-        cache.retain(
-            |id| self.graph.contains(id) && !paint_dirty.contains(&id),
-            |id| self.graph.contains(id) && !semantics_dirty.contains(&id),
-        );
+        if changes.same_order {
+            cache.invalidate_known(&paint_dirty, &semantics_dirty);
+        } else {
+            cache.retain(
+                |id| self.graph.contains(id) && !paint_dirty.contains(&id),
+                |id| self.graph.contains(id) && !semantics_dirty.contains(&id),
+            );
+        }
     }
 
     fn paint_full_scene(
@@ -4493,6 +4517,9 @@ impl WindowState {
                 .unwrap_or(image_registry),
         )
         .with_frame_time(self.frame_time());
+        if let Some(viewport) = self.viewport {
+            paint_ctx.set_root_viewport(Rect::from_origin_size(Point::ZERO, viewport));
+        }
         paint_ctx.output_cache = output_cache::OutputCache::paint_scope(&self.output_cache);
         let _ = self
             .root
@@ -4653,6 +4680,7 @@ impl WindowState {
                 paint_output_widgets: vec![self.graph.root],
                 moved_widgets: FxHashSet::default(),
                 compared: false,
+                same_order: false,
                 repaint_widgets: vec![self.graph.root],
                 transform_widgets: Vec::new(),
             };
@@ -4734,15 +4762,25 @@ impl WindowState {
                     if delta != Vector::ZERO
                         || previous_node.geometry.input_bounds != node.geometry.input_bounds
                     {
-                        output_widgets.push(node.id);
                         let only_moved = delta != Vector::ZERO
                             && previous_node.presentation_transform == node.presentation_transform
                             && previous_node.local_bounds.size == node.local_bounds.size;
+                        if only_moved {
+                            moved_widgets.insert(node.id);
+                            // Exact fragments miss on changed bounds. A node
+                            // anchored to a widget can keep its content, but
+                            // all enclosing fragments must see the new bounds.
+                            let owner = node.parent.unwrap_or(node.id);
+                            if output_widgets.last() != Some(&owner) {
+                                output_widgets.push(owner);
+                            }
+                        } else {
+                            output_widgets.push(node.id);
+                        }
                         // Count subpixel shifts as misses before deciding whether to
                         // populate the cache. Otherwise a flat layout that shifts
                         // many siblings can rebuild every fragment every frame.
                         if only_moved && output_cache::whole_pixel_delta(delta, self.scale_factor) {
-                            moved_widgets.insert(node.id);
                             let parent_moved_alike = parent_moved
                                 .is_some_and(|parent| same_layer_translation(parent, delta));
                             if !parent_moved_alike
@@ -4833,6 +4871,7 @@ impl WindowState {
             paint_output_widgets,
             moved_widgets,
             compared: true,
+            same_order,
             repaint_widgets: minimized_repaint,
             transform_widgets: minimized_transforms,
         }
@@ -5670,6 +5709,12 @@ struct GraphCollectContext {
     inert: bool,
 }
 
+#[derive(Default)]
+struct GraphCursor {
+    next: usize,
+    inverse_cache: FxHashMap<[u32; 6], Option<Transform>>,
+}
+
 impl WidgetGraph {
     fn empty(root: WidgetId) -> Self {
         Self {
@@ -5693,24 +5738,14 @@ impl WidgetGraph {
         paint_bounds_by_widget: &FxHashMap<WidgetId, Rect>,
     ) {
         self.root = root.id();
-        // Reuse child lists in traversal order. Draining the hash map in
-        // arbitrary order can give a wide container's buffer to a different
-        // leaf on every rebuild, forcing another large allocation each time.
         self.child_buffers.clear();
-        for mut node in self.nodes.drain(..).rev() {
-            if !node.children.is_empty() {
-                node.children.clear();
-                self.child_buffers.push(node.children);
-            }
-        }
-        self.index.clear();
         self.host_surface_order.clear();
         self.host_order_policy.clear();
         self.overlay_options.clear();
         self.overlay_parents.clear();
         self.overlay_surfaces.clear();
         self.scroll_containers.clear();
-        let mut inverse_cache = FxHashMap::default();
+        let mut cursor = GraphCursor::default();
         self.collect(
             root,
             None,
@@ -5724,8 +5759,36 @@ impl WidgetGraph {
                 overlay_owner: None,
                 inert: false,
             },
-            &mut inverse_cache,
+            &mut cursor,
         );
+        if cursor.next < self.nodes.len() {
+            self.discard_suffix(cursor.next);
+        }
+    }
+
+    /// A stable prefix can keep its ID index and each parent's allocation,
+    /// even if descendant order or geometry changes. Recycle the suffix in
+    /// traversal order once the first different ID is encountered.
+    fn discard_suffix(&mut self, start: usize) {
+        if start < self.nodes.len() / 2 {
+            self.index.clear();
+            self.index.extend(
+                self.nodes[..start]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.id, i)),
+            );
+        } else {
+            for node in &self.nodes[start..] {
+                self.index.remove(&node.id);
+            }
+        }
+        for mut node in self.nodes.drain(start..).rev() {
+            if !node.children.is_empty() {
+                node.children.clear();
+                self.child_buffers.push(node.children);
+            }
+        }
     }
 
     fn update_paint_bounds_from_snapshot(
@@ -5994,7 +6057,7 @@ impl WidgetGraph {
         focused_widget: Option<WidgetId>,
         paint_bounds_by_widget: &FxHashMap<WidgetId, Rect>,
         context: GraphCollectContext,
-        inverse_cache: &mut FxHashMap<[u32; 6], Option<Transform>>,
+        cursor: &mut GraphCursor,
     ) {
         let id = pod.id();
         let inert = context.inert || pod.is_inert();
@@ -6071,20 +6134,25 @@ impl WidgetGraph {
         let inverse_presentation_transform = if presentation_transform.is_identity() {
             Some(Transform::IDENTITY)
         } else {
-            *inverse_cache
+            *cursor
+                .inverse_cache
                 .entry(transform_bits(presentation_transform))
                 .or_insert_with(|| presentation_transform.inverse())
         };
-        let layout_bounds = presentation_transform.transform_rect_bbox(local_bounds);
+        let layout_bounds = if presentation_transform.is_identity() {
+            local_bounds
+        } else {
+            presentation_transform.transform_rect_bbox(local_bounds)
+        };
         let input_bounds = layout_bounds;
         let paint_bounds = paint_bounds_by_widget
             .get(&id)
             .copied()
             .unwrap_or(layout_bounds);
 
-        let index = self.nodes.len();
-        self.index.insert(id, index);
-        self.nodes.push(WidgetNodeSnapshot {
+        let index = cursor.next;
+        cursor.next += 1;
+        let snapshot = WidgetNodeSnapshot {
             id,
             widget_name: pod.debug_name(),
             parent,
@@ -6110,7 +6178,19 @@ impl WidgetGraph {
             accepts_focus: !inert && pod.accepts_focus(),
             focused: Some(id) == focused_widget,
             inert,
-        });
+        };
+        let mut previous_children = Vec::new();
+        if self.nodes.get(index).is_some_and(|node| node.id == id) {
+            previous_children = std::mem::take(&mut self.nodes[index].children);
+            previous_children.clear();
+            self.nodes[index] = snapshot;
+        } else {
+            if index < self.nodes.len() {
+                self.discard_suffix(index);
+            }
+            self.index.insert(id, index);
+            self.nodes.push(snapshot);
+        }
         let children = {
             let mut visitor = CollectChildrenVisitor {
                 graph: self,
@@ -6125,8 +6205,8 @@ impl WidgetGraph {
                     overlay_owner,
                     inert,
                 },
-                children: Vec::new(),
-                inverse_cache,
+                children: previous_children,
+                cursor,
             };
             pod.visit_children(&mut visitor);
             visitor.children
@@ -6209,12 +6289,12 @@ struct CollectChildrenVisitor<'a> {
     paint_bounds_by_widget: &'a FxHashMap<WidgetId, Rect>,
     context: GraphCollectContext,
     children: Vec<WidgetId>,
-    inverse_cache: &'a mut FxHashMap<[u32; 6], Option<Transform>>,
+    cursor: &'a mut GraphCursor,
 }
 
 impl WidgetPodVisitor for CollectChildrenVisitor<'_> {
     fn visit(&mut self, child: &WidgetPod) {
-        if self.children.is_empty() {
+        if self.children.capacity() == 0 {
             self.children = self.graph.child_buffers.pop().unwrap_or_default();
         }
         self.children.push(child.id());
@@ -6224,7 +6304,7 @@ impl WidgetPodVisitor for CollectChildrenVisitor<'_> {
             self.focused_widget,
             self.paint_bounds_by_widget,
             self.context,
-            self.inverse_cache,
+            self.cursor,
         );
     }
 }
@@ -6468,11 +6548,11 @@ fn collect_scene_layers(scene: &Scene) -> HashMap<WidgetId, SceneLayerDescriptor
 const TEXT_LAYOUT_PRUNE_SLACK: usize = 64;
 
 fn retain_text_layouts_for_scene(text_system: &TextSystem, scene: &Scene) {
-    text_system.retain_persistent_layouts(&active_text_layout_handles(scene));
+    text_system.retain_persistent_layouts_with_hasher(&active_text_layout_handles(scene));
 }
 
-fn active_text_layout_handles(scene: &Scene) -> HashSet<TextLayoutHandle> {
-    let mut handles = HashSet::new();
+fn active_text_layout_handles(scene: &Scene) -> FxHashSet<TextLayoutHandle> {
+    let mut handles = FxHashSet::default();
     scene.visit_commands(&mut |command| match command {
         SceneCommand::DrawShapedText(text) => {
             handles.insert(text.layout_handle);

@@ -100,6 +100,13 @@ logical item/control count, not the actual pod count; samples record mounted
 widgets separately. Composite widgets add pods, while virtual lists mount only
 their viewport window.
 
+Use `--viewport-paint` to opt into clipping-aware painting on the control
+grids, the inner Flex list, the scrollable stacks and the streaming
+document. It leaves layout, widget construction and accessibility enabled.
+Compare `paint_executions` and `semantics_executions` with and without the
+flag in diagnostic runs. A separately movable retained layer still needs
+all its offscreen content.
+
 Further controls are `--depth`, `--width`, `--height`, `--dpr`, `--warmup`,
 `--steps`, `--trials`, `--cold-processes`, and `--timeout-secs`. Run serially on a
 quiet machine. Built-in controls retain their normal theme fonts; fixture labels

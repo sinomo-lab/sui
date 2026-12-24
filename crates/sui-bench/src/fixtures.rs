@@ -322,7 +322,8 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
         line_height: 20.0,
         ..TextStyle::default()
     };
-    let grid = || controls_grid(&labels, &style);
+    let viewport_paint = config.viewport_paint;
+    let grid = || controls_grid(&labels, &style).viewport_paint(viewport_paint);
     let child = match config.fixture.as_str() {
         "controls-grid" if config.mutation == "replace" => boxed(ReplacingGrid {
             grid: grid(),
@@ -335,7 +336,10 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
         }),
         "controls-grid" | "scene-properties" => boxed(grid()),
         "nested-flex" => {
-            let mut leaf = Flex::vertical().align_items(Alignment::Start).gap(2.0);
+            let mut leaf = Flex::vertical()
+                .align_items(Alignment::Start)
+                .gap(2.0)
+                .viewport_paint(viewport_paint);
             for value in &labels {
                 leaf = leaf.with_child(
                     Label::new("")
@@ -356,7 +360,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
             child
         }
         "scrollbar-thresholds" => {
-            let mut stack = Stack::vertical().gap(1.0);
+            let mut stack = Stack::vertical().gap(1.0).viewport_paint(viewport_paint);
             for text in &labels {
                 stack.push(
                     Label::new("")
@@ -369,7 +373,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
             ))
         }
         "scroll-flat" | "scroll-retained" => {
-            let mut stack = Stack::vertical().gap(4.0);
+            let mut stack = Stack::vertical().gap(4.0).viewport_paint(viewport_paint);
             for text in &labels {
                 stack.push(
                     Label::new("")
@@ -396,9 +400,9 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
         ),
         "streaming-document" => {
             document.set_markdown(input.labels.join("\n\n"));
-            boxed(ScrollView::vertical(RichDocumentView::new(
-                document.clone(),
-            )))
+            boxed(ScrollView::vertical(
+                RichDocumentView::new(document.clone()).viewport_paint(viewport_paint),
+            ))
         }
         "overlays-and-dialogs" => boxed(
             SwitchView::new()
@@ -422,7 +426,10 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
     let rebuild = if config.mutation == "rebuild" {
         let labels = labels.clone();
         let style = style.clone();
-        Some(Box::new(move || boxed(controls_grid(&labels, &style))) as Box<dyn Fn() -> SingleChild>)
+        Some(
+            Box::new(move || boxed(controls_grid(&labels, &style).viewport_paint(viewport_paint)))
+                as Box<dyn Fn() -> SingleChild>,
+        )
     } else {
         None
     };
