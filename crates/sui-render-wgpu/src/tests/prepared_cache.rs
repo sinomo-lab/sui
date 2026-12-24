@@ -426,3 +426,84 @@ fn offscreen_packets_skip_uploads_and_reenter_with_current_content() {
         );
     }
 }
+
+#[test]
+fn translated_text_reuses_local_commands_but_rechecks_ink_and_raster_state() {
+    use sui_text::{FontRegistry, ShapedText, TextStyle, TextSystem};
+    let window = WindowId::new(9260);
+    let system = TextSystem::new();
+    let layout = system
+        .layout_label_persistent(
+            "Text crossing the fixed backdrop",
+            &TextStyle::default(),
+            &FontRegistry::new(),
+        )
+        .unwrap();
+    let mut renderer = WgpuRenderer::new();
+    let mut reference = WgpuRenderer::new();
+    for (step, y) in [0.0, -16.0, -24.25, -12.0, 0.0, -8.0, -16.0]
+        .into_iter()
+        .enumerate()
+    {
+        let mut frame = SceneFrame::new(window, Size::new(260.0, 120.0));
+        frame.scene.push(SceneCommand::Clear(Color::BLACK));
+        frame.scene.push(SceneCommand::FillRect {
+            rect: Rect::new(0.0, 25.0, 260.0, 52.0),
+            brush: Color::WHITE.into(),
+        });
+        frame.scene.push(SceneCommand::PushClip {
+            rect: Rect::new(2.0, 4.0, 250.0, 112.0),
+        });
+        let mut content = Scene::new();
+        for row in 0..40 {
+            let color = if step >= 3 && row == 2 {
+                Color::srgba(0.3, 0.7, 1.0, 1.0)
+            } else {
+                Color::WHITE
+            };
+            content.push(SceneCommand::DrawShapedText(
+                ShapedText::new(Point::new(5.0, y + row as f32 * 20.0), &layout).with_color(color),
+            ));
+        }
+        if step == 5 {
+            content.push(SceneCommand::FillRect {
+                rect: Rect::new(0.0, 20.0, 50.0, 15.0),
+                brush: Color::BLACK.into(),
+            });
+        }
+        frame.scene.push(SceneCommand::Layer(SceneLayer::new(
+            WidgetId::new(9261),
+            Rect::new(0.0, y, 260.0, 800.0),
+            content,
+        )));
+        frame.scene.push(SceneCommand::PopClip);
+        frame.text_layout_registry = system.text_layout_registry();
+        renderer.render(&frame).unwrap();
+        let stats = renderer.last_frame_stats(window).unwrap();
+        if matches!(step, 1 | 2 | 4) {
+            assert!(
+                stats.snapshot_commands_reused >= 40,
+                "step {step}: {stats:?}"
+            );
+        }
+        if matches!(step, 3 | 5) {
+            assert!(
+                stats.snapshot_commands_replayed >= 40,
+                "step {step}: {stats:?}"
+            );
+        }
+        // Compare with an independent render including a cold atlas and
+        // ordinary command replay, even when the layer changed while moving.
+        reference.invalidate_text_render_state();
+        reference
+            .compositors
+            .entry(window)
+            .or_default()
+            .snapshot_cache_enabled = false;
+        reference.render(&frame).unwrap();
+        assert_rgba_images_match(
+            &reference.capture_rgba(window).unwrap(),
+            &renderer.capture_rgba(window).unwrap(),
+        );
+    }
+}

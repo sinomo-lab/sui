@@ -628,6 +628,9 @@ pub(crate) struct PacketSnapshot {
     pub(crate) scene: Scene,
     pub(crate) initial_state: ResolvedRasterState,
     pub(crate) inherited_clip_count: usize,
+    // A translated text layer can reuse local commands before its inherited
+    // raster state has been normalized for this placement.
+    commands_are_local: bool,
     /// How long normalizing took, once the packet has been normalized for
     /// its layer. A packet is normalized once: doing it again would move it
     /// twice.
@@ -1293,6 +1296,69 @@ impl RetainedCompositorState {
         Ok(result)
     }
 
+    // Shaped text does not change traversal state. When a list moves,
+    // compare its commands in layer coordinates and keep the packet scenes
+    // instead of cloning, bounding and translating them all over again.
+    // Recompute the inherited state even on a hit: a fixed backdrop or a
+    // fractional pixel shift can still require different glyphs.
+    fn translated_text_packets(
+        &self,
+        layer: &SceneLayer,
+        state: &ResolvedRasterState,
+    ) -> Option<RootSnapshot> {
+        #[cfg(test)]
+        if !self.snapshot_cache_enabled {
+            return None;
+        }
+        let previous = self.layers.get(&layer.layer_id())?;
+        let origin = layer.descriptor.bounds.origin;
+        let commands = layer.scene.commands();
+        if previous.descriptor.bounds.origin == origin
+            || !matches!(commands.first(), Some(SceneCommand::DrawShapedText(_)))
+        {
+            return None;
+        }
+        let chunks = commands.chunks(self.packet_draw_limit.max(1));
+        let mut result = RootSnapshot {
+            items: Vec::with_capacity(chunks.len()),
+            packet_ids: Vec::with_capacity(chunks.len()),
+            packets: Vec::with_capacity(chunks.len()),
+        };
+        for (index, chunk) in chunks.enumerate() {
+            let id = RetainedPacketId {
+                container: CompositionContainerId::Layer(layer.layer_id()),
+                segment_index: index as u32,
+            };
+            let packet = self.packets.get(&id)?;
+            let local = packet.scene.commands();
+            if local.len() != chunk.len()
+                || !chunk.iter().zip(local).all(|(now, old)| {
+                    let (SceneCommand::DrawShapedText(now), SceneCommand::DrawShapedText(old)) =
+                        (now, old)
+                    else {
+                        return false;
+                    };
+                    let mut text = now.clone();
+                    text.origin += Vector::new(-origin.x, -origin.y);
+                    text == *old
+                })
+            {
+                return None;
+            }
+            result.packet_ids.push(id);
+            result.items.push(CompositionItem::Packet(id));
+            result.packets.push(PacketSnapshot {
+                id,
+                scene: packet.scene.clone(),
+                initial_state: state.clone(),
+                inherited_clip_count: state.clip_stack.len(),
+                commands_are_local: true,
+                normalized_in_ms: None,
+            });
+        }
+        Some(result)
+    }
+
     pub(crate) fn build_layer_snapshot(
         &mut self,
         layer: &SceneLayer,
@@ -1307,15 +1373,21 @@ impl RetainedCompositorState {
         state.text_lcd_allowed &=
             layer.descriptor.composition_mode != sui_scene::LayerCompositionMode::Effect;
         let inherited_state = state.resolved_state();
-        let container = self.build_container_snapshot(
-            CompositionContainerId::Layer(layer.layer_id()),
-            &layer.scene,
-            None,
-            state,
-            snapshot,
-            Some(layer.layer_id()),
-            inherited_state.clip_stack.len(),
-        )?;
+        let container = if let Some(reused) = self.translated_text_packets(layer, &inherited_state)
+        {
+            self.snapshot_commands_reused += layer.scene.commands().len();
+            reused
+        } else {
+            self.build_container_snapshot(
+                CompositionContainerId::Layer(layer.layer_id()),
+                &layer.scene,
+                None,
+                state,
+                snapshot,
+                Some(layer.layer_id()),
+                inherited_state.clip_stack.len(),
+            )?
+        };
         let clip_signature = normalized_clip_stack_signature(
             &inherited_state.clip_stack,
             Transform::translation_vector(layer.descriptor.bounds.origin.to_vector())
@@ -2101,6 +2173,7 @@ fn flush_container_segment(
         scene,
         initial_state,
         inherited_clip_count,
+        commands_are_local: false,
         normalized_in_ms: None,
     });
 }
@@ -2331,7 +2404,9 @@ pub(crate) fn normalize_packet_snapshot_in_place(
     if coordinate_space == PacketCoordinateSpace::LayerLocal && normalization_origin != Vector::ZERO
     {
         let delta = Vector::new(-normalization_origin.x, -normalization_origin.y);
-        snapshot.scene.translate(delta);
+        if !snapshot.commands_are_local {
+            snapshot.scene.translate(delta);
+        }
         snapshot.initial_state = translate_resolved_raster_state(&snapshot.initial_state, delta);
     }
     if coordinate_space == PacketCoordinateSpace::LayerLocal {

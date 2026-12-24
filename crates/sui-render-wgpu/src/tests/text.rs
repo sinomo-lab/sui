@@ -2848,3 +2848,74 @@ fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
         .unwrap();
     assert_eq!(clipped, reference);
 }
+
+#[test]
+fn moving_colored_text_reuses_only_a_matching_uniform_backdrop() {
+    use crate::draw::{DrawOpArena, SceneRasterState};
+    let mut fonts = FontRegistry::new();
+    let font = FontHandle::new(1);
+    fonts.insert(font, load_test_font());
+    let layout = TextSystem::new()
+        .shape_text(
+            "A row of moving glyphs",
+            Size::new(320.0, f32::INFINITY),
+            TextStyle {
+                font: Some(font),
+                ..TextStyle::default()
+            },
+            &fonts,
+        )
+        .unwrap();
+    let mut engine = TextEngine::new().unwrap();
+    engine.set_text_render_mode(TextRenderMode::Grayscale);
+    let mut state = SceneRasterState::new(&mut DrawOpArena::default());
+    let viewport = Size::new(320.0, 180.0);
+    for (y, width, color, reuse) in [
+        (5.0, 320.0, Color::BLACK, false),
+        (9.5, 320.0, Color::BLACK, true),
+        (14.0, 320.0, Color::WHITE, false),
+        (17.0, 52.0, Color::WHITE, false),
+        (80.0, 320.0, Color::WHITE, false),
+        (90.0, 320.0, Color::WHITE, true),
+    ] {
+        state.text_background = Default::default();
+        state.text_background.observe(
+            &SceneCommand::FillRect {
+                rect: Rect::new(0.0, 0.0, width, 60.0),
+                brush: Color::WHITE.into(),
+            },
+            Transform::IDENTITY,
+            None,
+            true,
+        );
+        let origin = Point::new(4.0, y);
+        let before = engine.glyph_cache_stats();
+        let mut instances = Vec::new();
+        engine
+            .append_text_layout(
+                &mut instances,
+                &state,
+                origin,
+                &layout,
+                Some(color),
+                viewport,
+                2.625,
+            )
+            .unwrap();
+        assert_eq!(before == engine.glyph_cache_stats(), reuse, "at y={y}");
+        let mut reference = Vec::new();
+        engine
+            .append_text_layout_window(
+                &mut reference,
+                &state,
+                origin,
+                &layout,
+                0..layout.lines().len(),
+                Some(color),
+                viewport,
+                2.625,
+            )
+            .unwrap();
+        assert_eq!(instances, reference, "at y={y}");
+    }
+}

@@ -3900,8 +3900,8 @@ impl WindowState {
             let mut scene = scene;
             for translation in &composition_only_transforms {
                 let _ = scene.translate_layer(translation.widget_id, translation.delta);
-                for widget_id in self.graph.subtree_ids(translation.widget_id) {
-                    if let Some(bounds) = paint_bounds_by_widget.get_mut(&widget_id) {
+                for node in self.graph.subtree(translation.widget_id) {
+                    if let Some(bounds) = paint_bounds_by_widget.get_mut(&node.id) {
                         *bounds = bounds.translate(translation.delta);
                     }
                 }
@@ -4253,12 +4253,13 @@ impl WindowState {
             // A transform loses the widget's own painted output and keeps
             // that of everything under it, so its subtree is not listed.
             let nodes = if local {
-                vec![id]
+                std::slice::from_ref(self.graph.node(id).expect("validated widget"))
             } else if semantics || request.kind != InvalidationKind::Transform {
-                self.graph.subtree_ids(id)
+                self.graph.subtree(id)
             } else {
-                Vec::new()
+                &[]
             };
+            let ids = nodes.iter().map(|node| node.id);
             if paint {
                 // Some requests move what a widget holds and change nothing
                 // else about it. The widgets under it then keep their painted
@@ -4278,20 +4279,18 @@ impl WindowState {
                         _ => false,
                     };
                 if !moves_content {
-                    paint_dirty.extend(nodes.iter().copied());
+                    paint_dirty.extend(ids.clone());
                 } else if request.kind == InvalidationKind::Transform {
                     paint_dirty.insert(id);
                 } else {
                     paint_dirty.extend(
-                        nodes
-                            .iter()
-                            .copied()
+                        ids.clone()
                             .filter(|node| *node == id || !changes.moved_widgets.contains(node)),
                     );
                 }
             }
             if semantics {
-                semantics_dirty.extend(nodes);
+                semantics_dirty.extend(ids);
             }
             if let Some(path) = self.graph.path_to(id) {
                 if paint {
@@ -5114,8 +5113,9 @@ impl WindowState {
 
         let modal_subtree = self
             .graph
-            .subtree_ids(modal)
-            .into_iter()
+            .subtree(modal)
+            .iter()
+            .map(|node| node.id)
             .collect::<HashSet<_>>();
         let mut allowed = modal_subtree.clone();
         let mut ancestor = self.graph.node(modal).and_then(|node| node.parent);
@@ -5660,17 +5660,18 @@ impl WidgetGraph {
         true
     }
 
-    fn subtree_ids(&self, root: WidgetId) -> Vec<WidgetId> {
-        let mut subtree = Vec::new();
-        let mut pending = vec![root];
-        while let Some(widget_id) = pending.pop() {
-            let Some(node) = self.node(widget_id) else {
-                continue;
-            };
-            subtree.push(widget_id);
-            pending.extend(node.children.iter().copied());
+    /// A subtree occupies one contiguous range in preorder. Its final
+    /// node is the last child's last descendant, so moving a wide list
+    /// needs no temporary traversal stack or ID lookup per row.
+    fn subtree(&self, root: WidgetId) -> &[WidgetNodeSnapshot] {
+        let Some(&first) = self.index.get(&root) else {
+            return &[];
+        };
+        let mut last = first;
+        while let Some(child) = self.nodes[last].children.last() {
+            last = self.index[child];
         }
-        subtree
+        &self.nodes[first..=last]
     }
 
     fn nearest_paint_boundary_ancestor_or_root(&self, widget_id: WidgetId) -> WidgetId {

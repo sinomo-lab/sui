@@ -29,6 +29,7 @@ pub(super) struct Placement {
     scale: f32,
     policy: ResolvedTextRenderPolicy,
     background: Option<Color>,
+    override_color: Option<[u32; 5]>,
 }
 
 impl Placement {
@@ -47,7 +48,6 @@ impl Placement {
             || !state.text_raster_transform.is_identity()
             || state.pixel_snap_offset != Vector::ZERO
             || state.current_clip_bounds().is_some()
-            || color.is_some()
             || policy.render_mode != TextRenderMode::Grayscale
             || scale <= 0.0
             || !scale.is_finite()
@@ -56,12 +56,44 @@ impl Placement {
         {
             return None;
         }
+        // A fixed backdrop may intersect only part of a scrolling packet.
+        // Grayscale text samples it per glyph. Only reuse a run if every
+        // glyph with ink bounds sees the same background at this position.
+        let background = match state.text_background.uniform_color() {
+            Some(color) => color,
+            None => {
+                let mut colors =
+                    layout
+                        .glyphs()
+                        .iter()
+                        .filter_map(|glyph| glyph.bounds)
+                        .map(|bounds| {
+                            state
+                                .text_background
+                                .color_under(bounds.translate(origin.to_vector()))
+                        });
+                let first = colors.next()?;
+                if !colors.all(|color| color == first) {
+                    return None;
+                }
+                first
+            }
+        };
         Some(Self {
             x: origin.x,
             viewport,
             scale,
             policy,
-            background: state.text_background.uniform_color()?,
+            background,
+            override_color: color.map(|c| {
+                [
+                    c.space as u32,
+                    c.red.to_bits(),
+                    c.green.to_bits(),
+                    c.blue.to_bits(),
+                    c.alpha.to_bits(),
+                ]
+            }),
         })
     }
 }

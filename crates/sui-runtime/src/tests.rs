@@ -3151,6 +3151,47 @@ fn runtime_url_opener_is_shared_with_window_event_contexts() {
 }
 
 #[test]
+fn subtree_ranges_include_nested_children_and_stop_at_the_next_sibling() {
+    struct Branch(WidgetChildren);
+    impl Widget for Branch {
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.0.visit_children(visitor);
+        }
+    }
+    let branch = |children: Vec<super::WidgetPod>| {
+        let mut group = WidgetChildren::new();
+        for child in children {
+            group.push_pod(child);
+        }
+        super::WidgetPod::new(Branch(group))
+    };
+    let leaf = branch(vec![]);
+    let leaf_id = leaf.id();
+    let inner = branch(vec![leaf]);
+    let inner_id = inner.id();
+    let first = branch(vec![]);
+    let first_id = first.id();
+    let moved = branch(vec![first, inner]);
+    let moved_id = moved.id();
+    let sibling = branch(vec![]);
+    let sibling_id = sibling.id();
+    let root = branch(vec![moved, sibling]);
+    let mut graph = super::WidgetGraph::empty(root.id());
+    graph.rebuild_in_place(&root, None, &Default::default());
+    let ids = |id| {
+        graph
+            .subtree(id)
+            .iter()
+            .map(|node| node.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(moved_id), [moved_id, first_id, inner_id, leaf_id]);
+    assert_eq!(ids(inner_id), [inner_id, leaf_id]);
+    assert_eq!(ids(sibling_id), [sibling_id]);
+    assert!(ids(WidgetId::new(u64::MAX)).is_empty());
+}
+
+#[test]
 fn graph_reuses_a_wide_child_buffer_when_all_widget_ids_change() {
     struct Row(WidgetChildren);
     impl Widget for Row {
