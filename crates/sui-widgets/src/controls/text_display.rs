@@ -1,5 +1,6 @@
 use super::*;
 use crate::frame::stroke_border;
+use std::{borrow::Cow, num::NonZeroU64};
 
 // A signal already shares its value and observers. A fresh label can
 // keep its handle directly, with a boxed fallback for custom observables.
@@ -9,6 +10,43 @@ enum LabelSource {
     Observable(Box<dyn Observable<String>>),
     Reader(Box<dyn Fn() -> String>),
     Theme(Box<dyn Fn(&DefaultTheme) -> String>),
+}
+
+// Keep selection and drag state out of labels until the first selection
+// gesture or text command. Keyboard-only selection also needs an anchor.
+struct LabelSelection {
+    range: TextSelection,
+    dragging: Option<u64>,
+}
+
+impl LabelSelection {
+    const EMPTY: Self = Self {
+        range: TextSelection::new(TextCursor::new(0), TextCursor::new(0)),
+        dragging: None,
+    };
+}
+
+// Simple labels need no committed paragraph. Their slot can instead
+// remember the natural size found by a probe earlier in the same pass.
+#[derive(Debug, Clone, PartialEq)]
+enum LabelLayout {
+    Plain(Option<(NonZeroU64, Size)>),
+    Paragraph(PersistentTextLayout),
+}
+
+impl LabelLayout {
+    fn paragraph(&self) -> Option<&PersistentTextLayout> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Paragraph(layout) => Some(layout),
+        }
+    }
+
+    fn forget_probe(&mut self) {
+        if let Self::Plain(cached) = self {
+            *cached = None;
+        }
+    }
 }
 
 pub struct Label {
@@ -24,11 +62,10 @@ pub struct Label {
     font_size_override: Option<f32>,
     line_height_override: Option<f32>,
     color: Option<ThemedValue<Color>>,
-    layout: Option<PersistentTextLayout>,
+    layout: LabelLayout,
     selection_scope: Option<SelectionScope>,
     clipboard_behavior: SelectionClipboardBehavior,
-    selection: TextSelection,
-    dragging_selection: Option<u64>,
+    selection: Option<Box<LabelSelection>>,
 }
 
 impl Label {
@@ -43,11 +80,10 @@ impl Label {
             font_size_override: None,
             line_height_override: None,
             color: None,
-            layout: None,
+            layout: LabelLayout::Plain(None),
             selection_scope: None,
             clipboard_behavior: SelectionClipboardBehavior::AppManaged,
-            selection: TextSelection::new(TextCursor::new(0), TextCursor::new(0)),
-            dragging_selection: None,
+            selection: None,
         }
     }
 
@@ -91,6 +127,7 @@ impl Label {
     where
         O: Observable<String> + 'static,
     {
+        self.layout.forget_probe();
         self.text = source.get();
         self.source = match (&source as &dyn std::any::Any).downcast_ref::<Signal<String>>() {
             Some(signal) => LabelSource::Signal(signal.clone()),
@@ -148,6 +185,7 @@ impl Label {
     }
 
     pub fn set_text(&mut self, text: impl Into<String>) {
+        self.layout.forget_probe();
         self.text = text.into();
         self.source = LabelSource::Fixed;
     }
@@ -188,11 +226,13 @@ impl Label {
     }
 
     pub fn font_size(mut self, font_size: f32) -> Self {
+        self.layout.forget_probe();
         self.font_size_override = Some(font_size.max(1.0));
         self
     }
 
     pub fn line_height(mut self, line_height: f32) -> Self {
+        self.layout.forget_probe();
         self.line_height_override = Some(line_height.max(1.0));
         self
     }
@@ -200,6 +240,7 @@ impl Label {
     /// Draw the label in `text_style`, in place of the theme's. A color, font
     /// size, or line height set on the label still layers over it.
     pub fn text_style(mut self, text_style: TextStyle) -> Self {
+        self.layout.forget_probe();
         self.text_style = Some(ThemedValue::Fixed(text_style));
         self
     }
@@ -266,13 +307,67 @@ impl Label {
         }
     }
 
+    fn style_for_text(&self) -> Cow<'_, TextStyle> {
+        if self.font_size_override.is_none()
+            && self.line_height_override.is_none()
+            && self.color.is_none()
+        {
+            match &self.text_style {
+                Some(ThemedValue::Fixed(style)) => return Cow::Borrowed(style),
+                None if self.theme.uses_default() => {
+                    static DEFAULT: std::sync::OnceLock<TextStyle> = std::sync::OnceLock::new();
+                    return Cow::Borrowed(
+                        DEFAULT.get_or_init(|| DefaultTheme::default_ref().body_text_style()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Cow::Owned(self.resolved_style())
+    }
+
     fn measure_label(&mut self, ctx: &MeasureCtx, constraints: Constraints, commit: bool) -> Size {
         self.theme.follow(ctx);
-        let style = self.resolved_style();
+        let style = self.style_for_text();
+        let line_height = style.line_height;
         let mut size = Size::ZERO;
         let mut layout = None;
+        let mut cached = match self.layout {
+            LabelLayout::Plain(cached) => cached,
+            LabelLayout::Paragraph(_) => None,
+        };
+        let pass = ctx
+            .measurement_pass_id()
+            .filter(|_| matches!(&style, Cow::Borrowed(_)));
         self.read_for_measure(ctx, |text| {
-            let natural = measure_text_size(ctx, text, &style);
+            // A fixed probe or a width-constrained single line needs no
+            // text query, but still observes the source and resolves styles.
+            if !commit && constraints.min == constraints.max {
+                size = constraints.min;
+                return;
+            }
+            if self.single_line && constraints.min.width == constraints.max.width {
+                size = Size::new(constraints.min.width, line_height);
+                return;
+            }
+            // Re-read observables every time and only cache the original
+            // text under a fixed or default style. Width-dependent line
+            // breaking and committed drawing layouts remain independent.
+            let natural = if let Some(pass) = pass
+                && text == self.text
+            {
+                if let Some((id, size)) = cached
+                    && id == pass
+                {
+                    size
+                } else {
+                    let size = measure_text_size(ctx, text, &style);
+                    cached = Some((pass, size));
+                    size
+                }
+            } else {
+                measure_text_size(ctx, text, &style)
+            };
             if self.single_line {
                 size = Size::new(natural.width, style.line_height);
                 return;
@@ -305,7 +400,7 @@ impl Label {
                 layout = ctx
                     .layout()
                     .shape_text_persistent_ref(
-                        self.layout.as_ref().map(|layout| layout.handle()),
+                        self.layout.paragraph().map(|layout| layout.handle()),
                         text,
                         Size::new(size.width.max(1.0), f32::INFINITY),
                         &style,
@@ -319,10 +414,12 @@ impl Label {
                 );
             }
         });
-        if commit {
-            self.layout = layout;
+        if let Some(layout) = layout {
+            self.layout = LabelLayout::Paragraph(layout);
+        } else if commit || matches!(self.layout, LabelLayout::Plain(_)) {
+            self.layout = LabelLayout::Plain(cached);
         }
-        constraints.clamp(Size::new(size.width, size.height.max(style.line_height)))
+        constraints.clamp(Size::new(size.width, size.height.max(line_height)))
     }
 
     pub(super) fn resolved_style(&self) -> TextStyle {
@@ -350,8 +447,17 @@ impl Label {
         SelectionOwnerId::from(widget_id)
     }
 
+    fn selection(&self) -> &LabelSelection {
+        self.selection.as_deref().unwrap_or(&LabelSelection::EMPTY)
+    }
+
+    fn selection_mut(&mut self) -> &mut LabelSelection {
+        self.selection
+            .get_or_insert_with(|| Box::new(LabelSelection::EMPTY))
+    }
+
     fn selected_range(&self, text_len: usize) -> std::ops::Range<usize> {
-        selection_range(&self.selection, text_len)
+        selection_range(&self.selection().range, text_len)
     }
 
     fn active_selection_range(
@@ -394,7 +500,7 @@ impl Label {
 
     fn hit_test_offset(&self, bounds: Rect, position: Point, text_len: usize) -> usize {
         self.layout
-            .as_ref()
+            .paragraph()
             .map(|layout| {
                 let origin = self.label_layout_origin_for_event(bounds, layout);
                 layout
@@ -406,7 +512,7 @@ impl Label {
     }
 
     fn set_selection(&mut self, anchor: usize, focus: usize, text_len: usize) {
-        self.selection = TextSelection::new(
+        self.selection_mut().range = TextSelection::new(
             TextCursor::new(anchor.min(text_len)),
             TextCursor::new(focus.min(text_len)),
         );
@@ -462,12 +568,12 @@ impl Widget for Label {
                 let text = self.current_text();
                 let offset = self.hit_test_offset(ctx.bounds(), pointer.position, text.len());
                 let anchor = if pointer.modifiers.shift {
-                    self.selection.anchor.utf8_offset
+                    self.selection().range.anchor.utf8_offset
                 } else {
                     offset
                 };
                 self.set_selection(anchor, offset, text.len());
-                self.dragging_selection = Some(pointer.pointer_id);
+                self.selection_mut().dragging = Some(pointer.pointer_id);
                 self.sync_selection_scope(ctx, &text);
                 ctx.request_focus();
                 ctx.request_pointer_capture(pointer.pointer_id);
@@ -477,11 +583,11 @@ impl Widget for Label {
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Move
-                    && self.dragging_selection == Some(pointer.pointer_id)
+                    && self.selection().dragging == Some(pointer.pointer_id)
                     && pointer.buttons.contains(PointerButton::Primary) =>
             {
                 let text = self.current_text();
-                let anchor = self.selection.anchor.utf8_offset;
+                let anchor = self.selection().range.anchor.utf8_offset;
                 let focus = self.hit_test_offset(ctx.bounds(), pointer.position, text.len());
                 self.set_selection(anchor, focus, text.len());
                 self.sync_selection_scope(ctx, &text);
@@ -491,17 +597,17 @@ impl Widget for Label {
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Up
-                    && self.dragging_selection == Some(pointer.pointer_id) =>
+                    && self.selection().dragging == Some(pointer.pointer_id) =>
             {
-                self.dragging_selection = None;
+                self.selection_mut().dragging = None;
                 ctx.release_pointer_capture(pointer.pointer_id);
                 ctx.set_handled();
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Cancel
-                    && self.dragging_selection == Some(pointer.pointer_id) =>
+                    && self.selection().dragging == Some(pointer.pointer_id) =>
             {
-                self.dragging_selection = None;
+                self.selection_mut().dragging = None;
                 ctx.release_pointer_capture(pointer.pointer_id);
                 ctx.set_handled();
             }
@@ -606,13 +712,19 @@ impl Widget for Label {
     ) -> IntrinsicSize {
         self.theme.follow(ctx);
         if axis == Axis::Horizontal {
-            let style = self.resolved_style();
+            let style = self.style_for_text();
             let mut result = IntrinsicSize::fixed(0.0);
             self.read_for_measure(ctx, |text| {
                 let natural = measure_text_size(ctx, text, &style).width;
                 let minimum = text
                     .split_whitespace()
-                    .map(|segment| measure_text_size(ctx, segment, &style).width)
+                    .map(|segment| {
+                        if segment.len() == text.len() {
+                            natural
+                        } else {
+                            measure_text_size(ctx, segment, &style).width
+                        }
+                    })
                     .fold(0.0_f32, f32::max);
                 result = IntrinsicSize::new(minimum, natural);
             });
@@ -644,7 +756,7 @@ impl Widget for Label {
         // Where paint puts the first line: a laid-out paragraph as a block,
         // and a single line centered in the label's height.
         if !self.single_line
-            && let Some(layout) = &self.layout
+            && let Some(layout) = self.layout.paragraph()
         {
             return paragraph_first_baseline(
                 ctx.window_id(),
@@ -653,13 +765,16 @@ impl Widget for Label {
                 VerticalAlign::Center,
             );
         }
-        let mut text = self.current_text();
-        if self.single_line {
-            text = text.replace(['\r', '\n'], " ");
+        let mut text = match &self.source {
+            LabelSource::Fixed => Cow::Borrowed(self.text.as_str()),
+            _ => Cow::Owned(self.current_text()),
+        };
+        if self.single_line && Self::has_explicit_line_break(&text) {
+            text = Cow::Owned(text.replace(['\r', '\n'], " "));
         }
         let measurement = ctx
             .layout()
-            .measure_text(text, self.resolved_style())
+            .measure_text_ref(&text, &self.style_for_text())
             .ok()?;
         Some(centered_line_baseline(
             ctx.window_id(),
@@ -674,10 +789,10 @@ impl Widget for Label {
         // styles before borrowing a signal so user code never runs under
         // its read lock.
         if !self.single_line
-            && self.layout.is_none()
+            && self.layout.paragraph().is_none()
             && !matches!(self.source, LabelSource::Reader(_) | LabelSource::Theme(_))
         {
-            let style = self.resolved_style();
+            let style = self.style_for_text();
             let mut draw =
                 |text: &str| paint_text(ctx, ctx.bounds(), text, &style, TextAlign::Start);
             match &self.source {
@@ -696,7 +811,7 @@ impl Widget for Label {
             ctx.pop_clip();
             return;
         }
-        if let Some(layout) = &self.layout {
+        if let Some(layout) = self.layout.paragraph() {
             let origin = paragraph_origin(
                 ctx,
                 ctx.bounds(),
@@ -1167,11 +1282,94 @@ mod tests {
     use super::*;
     use sui_core::WidgetId;
     use sui_text::{FontRegistry, TextSystem};
+
     #[test]
-    fn wrapped_label_probes_preserve_the_committed_layout_and_match_final_size() {
-        use std::sync::Arc;
+    fn selectable_label_keeps_an_empty_anchor_until_selection_starts() {
+        let mut label = Label::new("abcdef").selectable(SelectionScope::new());
+        assert!(label.selection.is_none());
+        assert_eq!(label.selected_range(6), 0..0);
+        assert_eq!(label.selection().range.anchor.utf8_offset, 0);
+        assert!(label.selection.is_none());
+        label.set_selection(5, 1, 6);
+        label.selection_mut().dragging = Some(12);
+        assert_eq!(label.selected_range(6), 1..5);
+        label.set_selection(label.selection().range.anchor.utf8_offset, 3, 6);
+        assert_eq!(label.selected_range(6), 3..5);
+        assert_eq!(label.selection().dragging, Some(12));
+    }
+
+    #[test]
+    fn label_reuses_only_the_same_pass_text_and_fixed_metrics() {
+        struct Probes;
+        impl Widget for Probes {
+            fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+                let pass = ctx.measurement_pass_id().unwrap();
+                let mut plain = Label::new("Sample");
+                let initial = plain.measure_size(ctx, Constraints::UNBOUNDED);
+                assert!(matches!(
+                    plain.layout,
+                    LabelLayout::Plain(Some((id, _))) if id == pass
+                ));
+                // A new theme between probe and commit can change metrics
+                // even if the label's own text and overrides did not change.
+                plain = plain.theme_when(|| {
+                    let mut theme = DefaultTheme::default();
+                    theme.typography.body_font_size *= 2.0;
+                    theme
+                });
+                assert!(plain.measure(ctx, Constraints::UNBOUNDED).width > initial.width);
+
+                let style = TextStyle::default();
+                let text = Signal::new(String::from("i"));
+                let mut label = Label::new("")
+                    .text_from(text.clone())
+                    .text_style(style.clone());
+                let probe = label.measure_size(ctx, Constraints::UNBOUNDED);
+                assert!(matches!(
+                    label.layout,
+                    LabelLayout::Plain(Some((id, size))) if id == pass && size == probe
+                ));
+                assert_eq!(label.measure(ctx, Constraints::UNBOUNDED), probe);
+
+                // The same signal may change between phases, even without
+                // notifying. Compare its content while it is borrowed.
+                text.modify(|value| {
+                    value.push_str(" is longer");
+                    false
+                });
+                assert!(label.measure(ctx, Constraints::UNBOUNDED).width > probe.width);
+                label.set_text("WWWWW");
+                let wider = label.measure_size(ctx, Constraints::UNBOUNDED);
+                assert!(wider.width > probe.width);
+                label = label.text_style(TextStyle {
+                    font_size: 32.0,
+                    ..style
+                });
+                assert!(label.measure(ctx, Constraints::UNBOUNDED).width > wider.width);
+
+                // The style callback can change the source before this read.
+                let changed = text.clone();
+                let mut live = Label::new("").text_from(text).text_style_when(move || {
+                    changed.set(String::from("i"));
+                    TextStyle::default()
+                });
+                assert_eq!(live.measure(ctx, Constraints::UNBOUNDED), probe);
+                assert!(matches!(live.layout, LabelLayout::Plain(None)));
+                constraints.clamp(probe)
+            }
+        }
+
+        let mut runtime = sui_runtime::Application::new()
+            .window(sui_runtime::WindowBuilder::new().root(Probes))
+            .build()
+            .unwrap();
+        let window = runtime.window_ids()[0];
+        runtime.render(window).unwrap();
+    }
+
+    fn measure_context() -> (Arc<TextSystem>, MeasureCtx) {
         let system = Arc::new(TextSystem::new());
-        let mut ctx = MeasureCtx::with_layout(
+        let ctx = MeasureCtx::with_layout(
             sui_core::WindowId::new(1),
             WidgetId::new(1),
             Rect::ZERO,
@@ -1182,6 +1380,52 @@ mod tests {
                 Arc::new(sui_scene::ImageRegistry::new()),
             ),
         );
+        assert!(ctx.measurement_pass_id().is_none());
+        (system, ctx)
+    }
+
+    #[test]
+    fn tight_text_probes_skip_shaping_but_still_read_live_inputs() {
+        use std::cell::Cell;
+
+        let (system, mut ctx) = measure_context();
+        let size = Size::new(42.0, 28.0);
+        let tight = Constraints::tight(size);
+        let width = Constraints::new(Size::new(42.0, 0.0), Size::new(42.0, f32::INFINITY));
+        let reads = Rc::new(Cell::new(0));
+        let reader = |reads: Rc<Cell<usize>>| {
+            move || {
+                reads.set(reads.get() + 1);
+                format!("value {}", reads.get())
+            }
+        };
+        let mut label = Label::new("").text_when(reader(reads.clone()));
+        let mut button = Button::new("").label_when(reader(reads.clone()));
+        let before = reads.get();
+        let cache = system.preparation_cache_snapshot();
+        assert_eq!(label.measure_size(&mut ctx, tight), size);
+        assert_eq!(button.measure_size(&mut ctx, tight), size);
+        assert!(button.label_layout.is_none());
+        let mut line = label.single_line(true).line_height(22.0);
+        let line_size = line.measure(&mut ctx, width);
+        assert_eq!(line_size, Size::new(42.0, 22.0));
+        assert_eq!(reads.get(), before + 3);
+        assert_eq!(system.preparation_cache_snapshot(), cache);
+
+        assert_eq!(button.measure(&mut ctx, tight), size);
+        assert!(button.label_layout.is_some());
+        assert_eq!(button.label, format!("value {}", before + 4));
+        let broken = Label::new("a\r\nb").single_line(true);
+        let joined = Label::new("a  b").single_line(true);
+        assert_eq!(
+            broken.first_baseline(&ctx, line_size),
+            joined.first_baseline(&ctx, line_size)
+        );
+    }
+
+    #[test]
+    fn wrapped_label_probes_preserve_the_committed_layout_and_match_final_size() {
+        let (system, mut ctx) = measure_context();
         let text = Signal::new("several words on the first line".to_string());
         let mut label = Label::new("")
             .text_from(text.clone())
@@ -1190,7 +1434,7 @@ mod tests {
         let first_size = label.measure_size(&mut ctx, at(56.0));
         assert!(system.text_layout_registry().is_empty());
         assert_eq!(first_size, label.measure(&mut ctx, at(56.0)));
-        let handle = label.layout.as_ref().unwrap().handle();
+        let handle = label.layout.paragraph().unwrap().handle();
         for value in [
             "first\nsecond",
             "a much longer line that wraps",
@@ -1207,7 +1451,7 @@ mod tests {
                 assert_eq!(label.layout, pinned);
                 assert!(Arc::ptr_eq(&snapshot, &system.text_layout_registry()));
                 assert_eq!(label.measure(&mut ctx, at(width)), size);
-                assert_eq!(label.layout.as_ref().unwrap().handle(), handle);
+                assert_eq!(label.layout.paragraph().unwrap().handle(), handle);
             }
         }
     }

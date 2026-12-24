@@ -393,32 +393,23 @@ impl_theme_context!(MeasureCtx, ArrangeCtx, PaintCtx, SemanticsCtx, EventCtx);
 ///     }
 /// }
 /// ```
+#[derive(Clone)]
 pub struct WidgetTheme {
     source: ThemeSource,
-    /// The theme the widget inherited when it last followed its context.
-    inherited: RefCell<Option<Rc<DefaultTheme>>>,
 }
 
 #[derive(Clone)]
 enum ThemeSource {
-    Inherited,
+    /// The theme the widget inherited when it last followed its context.
+    Inherited(RefCell<Option<Rc<DefaultTheme>>>),
     Fixed(Rc<DefaultTheme>),
     Reader(Rc<dyn Fn() -> DefaultTheme>),
-}
-
-impl Clone for WidgetTheme {
-    fn clone(&self) -> Self {
-        Self {
-            source: self.source.clone(),
-            inherited: RefCell::new(self.inherited.borrow().clone()),
-        }
-    }
 }
 
 impl std::fmt::Debug for WidgetTheme {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self.source {
-            ThemeSource::Inherited => "WidgetTheme::Inherited",
+            ThemeSource::Inherited(_) => "WidgetTheme::Inherited",
             ThemeSource::Fixed(_) => "WidgetTheme::Fixed",
             ThemeSource::Reader(_) => "WidgetTheme::Reader",
         })
@@ -430,8 +421,7 @@ impl Default for WidgetTheme {
     /// inherits none.
     fn default() -> Self {
         Self {
-            source: ThemeSource::Inherited,
-            inherited: RefCell::new(None),
+            source: ThemeSource::Inherited(RefCell::new(None)),
         }
     }
 }
@@ -455,15 +445,19 @@ impl WidgetTheme {
         matches!(self.source, ThemeSource::Reader(_))
     }
 
+    /// Whether this widget currently uses the shared, immutable default.
+    pub(crate) fn uses_default(&self) -> bool {
+        matches!(&self.source, ThemeSource::Inherited(theme) if theme.borrow().is_none())
+    }
+
     /// Takes the theme `ctx` inherits, where the widget has none of its
     /// own. Read through a measure, arrange, paint or semantics context,
     /// the theme is followed: that pass runs again when the theme changes.
     pub fn follow(&self, ctx: &impl ThemeContext) {
-        if !matches!(self.source, ThemeSource::Inherited) {
-            return;
+        if let ThemeSource::Inherited(inherited) = &self.source {
+            let theme = ctx.shared_theme();
+            *inherited.borrow_mut() = theme;
         }
-        let theme = ctx.shared_theme();
-        *self.inherited.borrow_mut() = theme;
     }
 
     /// Reads from the widget's theme where it is kept: the theme
@@ -472,7 +466,7 @@ impl WidgetTheme {
     /// lays out reads the value this way.
     pub(crate) fn with<R>(&self, read: impl FnOnce(&DefaultTheme) -> R) -> R {
         match &self.source {
-            ThemeSource::Inherited => match self.inherited.borrow().as_deref() {
+            ThemeSource::Inherited(inherited) => match inherited.borrow().as_deref() {
                 Some(theme) => read(theme),
                 None => read(DefaultTheme::default_ref()),
             },
@@ -485,12 +479,9 @@ impl WidgetTheme {
     /// followed a context, or the default theme.
     pub fn get(&self) -> DefaultTheme {
         match &self.source {
-            ThemeSource::Inherited => self
-                .inherited
-                .borrow()
-                .as_deref()
-                .copied()
-                .unwrap_or_default(),
+            ThemeSource::Inherited(inherited) => {
+                inherited.borrow().as_deref().copied().unwrap_or_default()
+            }
             ThemeSource::Fixed(theme) => **theme,
             ThemeSource::Reader(reader) => reader(),
         }
@@ -548,7 +539,7 @@ pub(crate) trait Themed: Sized {
     /// the widget inherits itself, which is the one the parent inherits.
     fn theme_from(self, parent: &WidgetTheme) -> Self {
         match &parent.source {
-            ThemeSource::Inherited => self,
+            ThemeSource::Inherited(_) => self,
             ThemeSource::Fixed(theme) => self.with_theme(**theme),
             ThemeSource::Reader(reader) => self.with_theme_reader(Rc::clone(reader)),
         }
@@ -903,20 +894,27 @@ mod tests {
 
         // The default theme, where the widget has no theme and inherits none.
         let mut theme = WidgetTheme::default();
+        assert!(theme.uses_default());
         assert_eq!(read_in_place(&theme), DefaultTheme::default());
         assert_eq!(read_in_place(&theme), theme.get());
 
         // The theme it inherits, and the default again once it inherits none.
         theme.follow(&Inherits(Some(dark)));
         assert_eq!(read_in_place(&theme), dark);
+        assert!(!theme.uses_default());
+        let clone = theme.clone();
         theme.follow(&Inherits(None));
+        assert!(theme.uses_default());
         assert_eq!(read_in_place(&theme), DefaultTheme::default());
+        assert_eq!(clone.get(), dark);
 
         // Its own theme over the one it inherits, and a reader's over both.
         theme.follow(&Inherits(Some(dark)));
         theme.set(other);
+        assert!(!theme.uses_default());
         assert_eq!(read_in_place(&theme), other);
         theme.set_reader(move || light);
+        assert!(!theme.uses_default());
         assert_eq!(read_in_place(&theme), light);
         assert_eq!(read_in_place(&theme), theme.get());
     }

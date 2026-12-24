@@ -27,7 +27,7 @@ use crate::{
     text_command::TextCommand,
 };
 pub use interaction::InteractionPreview;
-use interaction::PressInteraction;
+use interaction::{AnimatedScalar, PressInteraction};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 use sui_core::{
     Color, CursorIcon, DpiInfo, EditableTextSemantics, Event, ImeEvent, InvalidationKind,
@@ -522,9 +522,6 @@ enum SelectMenuPlacement {
     Below,
     Above,
 }
-
-/// Widget state progress the runtime animates (see [`Progress`]).
-type AnimatedScalar = Progress;
 
 fn request_child_invalidation(ctx: &mut EventCtx, widget_id: WidgetId, kind: InvalidationKind) {
     ctx.request(InvalidationRequest::new(
@@ -2092,7 +2089,11 @@ impl Widget for Button {
         self.theme.follow(ctx);
         self.sync_label_reader();
         let (style, padding, min_size) = self.measurement_inputs();
-        let size = measure_text_size(ctx, &self.label, &style);
+        let size = if constraints.min == constraints.max {
+            Size::ZERO
+        } else {
+            measure_text_size(ctx, &self.label, &style)
+        };
         self.measured_size(constraints, size, style.line_height, padding, min_size)
     }
 
@@ -4656,7 +4657,7 @@ impl Widget for RadioGroup {
             ..metrics.checkbox_padding
         };
 
-        if focus_progress > AnimatedScalar::EPSILON {
+        if focus_progress > Progress::EPSILON {
             draw_focus_ring(
                 ctx,
                 ctx.bounds(),
@@ -4705,7 +4706,7 @@ impl Widget for RadioGroup {
                 indicator_border,
                 StrokeStyle::new(physical_pixels(ctx, metrics.border_width)),
             );
-            if selection_progress > AnimatedScalar::EPSILON {
+            if selection_progress > Progress::EPSILON {
                 ctx.fill(
                     Path::circle(
                         rect_center(indicator),
@@ -6988,7 +6989,7 @@ impl Widget for SelectMenuSurface {
             let selected = state.selected == Some(index);
             let hover_progress = state.hover_progress_for(index, ctx);
             let text_style = theme.body_text_style();
-            if hover_progress > AnimatedScalar::EPSILON || selected {
+            if hover_progress > Progress::EPSILON || selected {
                 let background = if selected {
                     mix_color(
                         palette.selection,

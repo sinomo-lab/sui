@@ -1,8 +1,56 @@
 use super::{set_hover_animation_target, set_press_animation_target};
-use crate::{DefaultTheme, Progress};
+use crate::{AnimationSpec, DefaultTheme, Progress};
 use sui_core::{Event, KeyState, PointerButton, PointerEventKind, PointerKind, Rect};
-use sui_runtime::EventCtx;
-use sui_runtime::FrameClock;
+use sui_runtime::{AnimateCtx, EventCtx, FrameClock};
+
+/// A control typically has several independent transitions, most of which
+/// never start. Keep a scalar inline until the first timed transition and
+/// reuse the same progress object on subsequent events and retargets.
+pub(super) enum AnimatedScalar {
+    Still(f32),
+    Animated(Box<Progress>),
+}
+
+impl AnimatedScalar {
+    pub(super) const fn new(value: f32) -> Self {
+        Self::Still(value)
+    }
+
+    pub(super) fn get(&self, clock: &impl FrameClock) -> f32 {
+        match self {
+            Self::Still(value) => *value,
+            Self::Animated(progress) => progress.get(clock),
+        }
+    }
+
+    pub(super) fn target(&self) -> f32 {
+        match self {
+            Self::Still(value) => *value,
+            Self::Animated(progress) => progress.target(),
+        }
+    }
+
+    pub(super) fn jump_to(&mut self, value: f32) {
+        *self = Self::Still(value.clamp(0.0, 1.0));
+    }
+
+    pub(super) fn animate(&mut self, target: f32, spec: AnimationSpec, ctx: &mut impl AnimateCtx) {
+        match self {
+            Self::Still(value) => {
+                let mut progress = Progress::new(*value);
+                // Even an instant transition must notify the runtime.
+                if progress.animate(target, spec, ctx) {
+                    *self = Self::Animated(Box::new(progress));
+                } else {
+                    *value = progress.target();
+                }
+            }
+            Self::Animated(progress) => {
+                progress.animate(target, spec, ctx);
+            }
+        }
+    }
+}
 
 /// Pins the interaction visuals of a control.
 ///
@@ -50,8 +98,8 @@ impl InteractionPreview {
 pub(super) struct PressInteraction {
     pub(super) hovered: bool,
     pub(super) pressed: bool,
-    pub(super) hover_animation: Progress,
-    pub(super) press_animation: Progress,
+    hover_animation: AnimatedScalar,
+    press_animation: AnimatedScalar,
     pub(super) preview: InteractionPreview,
     /// Whether a pointer press focuses the control, or leaves focus where it
     /// is.
@@ -68,8 +116,8 @@ impl Default for PressInteraction {
         Self {
             hovered: false,
             pressed: false,
-            hover_animation: Progress::new(0.0),
-            press_animation: Progress::new(0.0),
+            hover_animation: AnimatedScalar::new(0.0),
+            press_animation: AnimatedScalar::new(0.0),
             preview: InteractionPreview::None,
             focus_on_press: true,
             touch_press_bounds: None,
@@ -211,5 +259,55 @@ impl PressInteraction {
             ctx.request_paint();
             ctx.request_semantics();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Easing, Interpolate};
+    use sui_runtime::Motion;
+
+    struct Clock(f64);
+
+    impl FrameClock for Clock {
+        fn frame_time(&self) -> f64 {
+            self.0
+        }
+    }
+
+    impl AnimateCtx for Clock {
+        fn animate_after<T: Interpolate + Copy + PartialEq>(
+            &mut self,
+            motion: &mut Motion<T>,
+            target: T,
+            delay: f64,
+            spec: AnimationSpec,
+        ) -> bool {
+            motion.start_after(target, self.0, delay, spec).is_some()
+        }
+    }
+
+    #[test]
+    fn idle_controls_keep_progress_inline_and_retarget_like_live_progress() {
+        let mut clock = Clock(0.0);
+        let tween = AnimationSpec::tween(0.2, Easing::EaseInOut);
+        let mut scalar = AnimatedScalar::new(0.0);
+        scalar.animate(0.0, tween, &mut clock);
+        scalar.animate(1.0, AnimationSpec::INSTANT, &mut clock);
+        assert!(matches!(scalar, AnimatedScalar::Still(1.0)));
+
+        let mut reference = Progress::new(1.0);
+        for (at, target) in [(0.0, 0.0), (0.1, 1.0), (0.16, 0.0)] {
+            clock.0 = at;
+            scalar.animate(target, tween, &mut clock);
+            reference.animate(target, tween, &mut clock);
+            assert_eq!(scalar.target(), reference.target());
+            for dt in [0.0, 0.01, 0.08, 0.2] {
+                assert_eq!(scalar.get(&(at + dt)), reference.at(at + dt));
+            }
+        }
+        scalar.jump_to(2.0);
+        assert!(matches!(scalar, AnimatedScalar::Still(1.0)));
     }
 }

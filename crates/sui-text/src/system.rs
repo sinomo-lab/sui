@@ -326,6 +326,62 @@ impl TextSystem {
         )
     }
 
+    // An exact borrowed lookup lets baseline queries read the layout's
+    // metrics without having to construct or retain its drawing document.
+    #[inline]
+    fn lookup_plain<R>(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        fonts: &FontRegistry,
+        query: impl FnOnce(&mut TextLayoutCache, FaceCacheKey) -> Option<R>,
+    ) -> Result<Option<R>> {
+        if text.contains('\n') {
+            return Ok(None);
+        }
+        let started = text_timing_enabled().then(Instant::now);
+        let face = match style.font {
+            Some(handle) => registered_face_key(fonts, handle)?,
+            None => self.text_system_state()?.default_face_key(),
+        };
+        let lookup = started.map(|_| Instant::now());
+        let result = {
+            let mut cache = self
+                .layout_cache
+                .lock()
+                .map_err(|_| Error::new("text layout cache lock was poisoned"))?;
+            query(&mut cache, face)
+        };
+        if result.is_some()
+            && let (Some(start), Some(lookup)) = (started, lookup)
+        {
+            record_text_timing(
+                start.elapsed().as_micros() as u64,
+                lookup.duration_since(start).as_micros() as u64,
+                lookup.elapsed().as_micros() as u64,
+                0,
+                true,
+            );
+        }
+        Ok(result)
+    }
+
+    /// Measure borrowed plain text, reading metrics from the cached shape
+    /// even when no widget retains its drawing document.
+    pub fn measure_text_ref(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        fonts: &FontRegistry,
+    ) -> Result<TextMeasurement> {
+        if let Some(metrics) = self.lookup_plain(text, style, fonts, |cache, face| {
+            cache.get_plain_measurement(text, style, face)
+        })? {
+            return Ok(metrics);
+        }
+        self.measure_text(text, style.clone(), fonts)
+    }
+
     /// Lay out a single style without constructing an owned document
     /// when a previous frame still holds the same paragraph.
     pub fn layout_plain_text(
@@ -336,30 +392,10 @@ impl TextSystem {
         box_size: Option<Size>,
         fonts: &FontRegistry,
     ) -> Result<TextLayout> {
-        if !text.contains('\n') {
-            let started = text_timing_enabled().then(Instant::now);
-            let face = match style.font {
-                Some(handle) => registered_face_key(fonts, handle)?,
-                None => self.text_system_state()?.default_face_key(),
-            };
-            let lookup = started.map(|_| Instant::now());
-            let cached = self
-                .layout_cache
-                .lock()
-                .map_err(|_| Error::new("text layout cache lock was poisoned"))?
-                .get_plain(text, style, &paragraph, face, box_size);
-            if let Some(layout) = cached {
-                if let (Some(start), Some(lookup)) = (started, lookup) {
-                    record_text_timing(
-                        start.elapsed().as_micros() as u64,
-                        lookup.duration_since(start).as_micros() as u64,
-                        lookup.elapsed().as_micros() as u64,
-                        0,
-                        true,
-                    );
-                }
-                return Ok(layout);
-            }
+        if let Some(layout) = self.lookup_plain(text, style, fonts, |cache, face| {
+            cache.get_plain(text, style, &paragraph, face, box_size)
+        })? {
+            return Ok(layout);
         }
         let mut document = TextDocument::from_plain_text(text, style.clone());
         for p in &mut document.paragraphs {
@@ -377,13 +413,16 @@ impl TextSystem {
         style: &TextStyle,
         fonts: &FontRegistry,
     ) -> Result<PersistentTextLayout> {
-        let layout = self.layout_plain_text(text, style, Default::default(), None, fonts)?;
-        // The layout ID covers shaping. Include the drawn version so labels
-        // of different colors can coexist in the same immutable frame.
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        (layout.id(), layout.version()).hash(&mut hash);
-        let label = PersistentTextLayout::new(TextLayoutHandle::new(hash.finish()), layout);
+        let label = match self.lookup_plain(text, style, fonts, |cache, face| {
+            cache.get_label(text, style, face)
+        })? {
+            Some(cached) => cached,
+            None => {
+                let document = TextDocument::from_plain_text(text, style.clone());
+                let layout = self.layout_document(TextLayoutRequest::new(document), fonts)?;
+                PersistentTextLayout::new(crate::cache::label_handle(&layout), layout)
+            }
+        };
         self.touch_persistent_layout(&label);
         Ok(label)
     }
@@ -844,6 +883,84 @@ mod cache_tests {
         let (again, _, latest) = draw(sui_core::Color::WHITE);
         assert_eq!(again.version(), changed.version());
         assert!(Arc::ptr_eq(&current, &latest));
+    }
+
+    #[test]
+    fn borrowed_metrics_reuse_unpinned_shapes_without_changing_draw_versions() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        let white = TextStyle::new(sui_core::Color::WHITE);
+        let black = TextStyle::new(sui_core::Color::BLACK);
+        for text in ["", "office", "אבג", "नमस्ते", "first\nsecond"] {
+            let expected = system.measure_text(text, white.clone(), &fonts).unwrap();
+            let before = system.layout_cache_snapshot();
+            assert_eq!(
+                system.measure_text_ref(text, &black, &fonts).unwrap(),
+                expected
+            );
+            assert_eq!(system.layout_cache_snapshot().hits, before.hits + 1);
+        }
+
+        let label = |style| {
+            system
+                .layout_label_persistent("office", style, &fonts)
+                .unwrap()
+        };
+        let initial = label(&white);
+        let cached = label(&white);
+        assert_eq!(initial.handle(), cached.handle());
+        system.measure_text_ref("office", &black, &fonts).unwrap();
+        assert!(Arc::ptr_eq(
+            &initial.layout().document,
+            &label(&white).layout().document
+        ));
+
+        // Drawing a different color through the ordinary layout path must
+        // invalidate a handle memoized by a previous persistent lookup.
+        let changed = system
+            .layout_plain_text("office", &black, Default::default(), None, &fonts)
+            .unwrap();
+        let other = label(&black);
+        assert_eq!(other.handle(), crate::cache::label_handle(&changed));
+        assert_ne!(other.handle(), initial.handle());
+        assert_eq!(label(&white).handle(), initial.handle());
+        assert_eq!(
+            system.text_layout_registry().get(other.handle()),
+            Some(other.layout())
+        );
+    }
+
+    #[test]
+    fn borrowed_metrics_match_font_registry_features_and_fallbacks() {
+        use crate::{BUNDLED_NOTO_SANS_REGULAR_FONT, FontFamilyStack, FontFeature, RegisteredFont};
+
+        let system = TextSystem::new();
+        let mut fonts = FontRegistry::new();
+        let font = sui_core::FontHandle::new(1);
+        fonts.insert(
+            font,
+            RegisteredFont::from_bytes(BUNDLED_NOTO_SANS_REGULAR_FONT),
+        );
+        let mut style = TextStyle {
+            font: Some(font),
+            font_families: Some(FontFamilyStack::new("sans-serif", &["monospace"])),
+            ..TextStyle::default()
+        };
+        let measure = |style: &TextStyle| system.measure_text_ref("office", style, &fonts).unwrap();
+        let first = measure(&style);
+        assert!(
+            system
+                .measure_text_ref("office", &style, &FontRegistry::new())
+                .is_err()
+        );
+        assert_eq!(measure(&style), first);
+        style.features.disable(FontFeature::STANDARD_LIGATURES);
+        measure(&style);
+        style.font_families = Some(FontFamilyStack::new("sans-serif", &["serif"]));
+        measure(&style);
+        let snapshot = system.layout_cache_snapshot();
+        assert_eq!(snapshot.misses, 3);
+        assert_eq!(snapshot.hits, 1);
     }
 
     #[test]

@@ -713,6 +713,17 @@ impl LayoutContext {
             .measure_text(text, style, self.resources.font_registry.as_ref())
     }
 
+    /// Natural ink bounds and baseline metrics for borrowed plain text.
+    pub fn measure_text_ref(
+        &self,
+        text: &str,
+        style: &TextStyle,
+    ) -> sui_core::Result<TextMeasurement> {
+        self.resources
+            .text_system
+            .measure_text_ref(text, style, &self.resources.font_registry)
+    }
+
     pub fn measure_document(&self, document: TextDocument) -> sui_core::Result<TextMeasurement> {
         self.resources
             .text_system

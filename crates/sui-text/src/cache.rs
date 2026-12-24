@@ -13,8 +13,9 @@ use sui_core::{FontHandle, Size, WindowId};
 use crate::{
     font::FaceCacheKey,
     model::{
-        FontFamilyStack, TextDocument, TextLayout, TextLayoutData, TextLayoutId, TextLayoutVersion,
-        TextParagraphStyle, TextStyle,
+        FontFamilyStack, PersistentTextLayout, TextDocument, TextLayout, TextLayoutData,
+        TextLayoutHandle, TextLayoutId, TextLayoutVersion, TextMeasurement, TextParagraphStyle,
+        TextStyle,
     },
     style::{FontFeatures, FontStretch, FontStyle},
 };
@@ -422,8 +423,48 @@ struct TextLayoutCacheEntry {
     // A frame may already own exactly the document we want, including
     // paint style. Never extend its lifetime just to save an allocation.
     document: Weak<TextDocument>,
+    // Valid only for the document version below and included in the
+    // existing per-entry byte charge.
+    label_handle: Option<TextLayoutHandle>,
     version: TextLayoutVersion,
     retained_bytes: usize,
+}
+
+// The layout ID covers shaping. Include the drawn version so labels
+// with different colors can coexist in the same immutable frame.
+pub(crate) fn label_handle(layout: &TextLayout) -> TextLayoutHandle {
+    TextLayoutHandle::new(hash_value(&(layout.id(), layout.version())))
+}
+
+impl TextLayoutCacheEntry {
+    #[inline]
+    fn layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        paragraph: &TextParagraphStyle,
+    ) -> TextLayout {
+        let data = Arc::clone(&self.data);
+        // The shape key excludes color. Resolve draw versions from the
+        // requested colors even when only a signed zero differs.
+        if let Some(doc) = self.document.upgrade()
+            && same_color(doc.paragraphs[0].spans[0].style.color, style.color)
+        {
+            TextLayout {
+                version: self.version,
+                document: doc,
+                data,
+            }
+        } else {
+            let mut doc = TextDocument::from_plain_text(text, style.clone());
+            doc.paragraphs[0].style = paragraph.clone();
+            let layout = TextLayout::from_data(data, doc);
+            self.document = Arc::downgrade(&layout.document);
+            self.version = layout.version();
+            self.label_handle = None;
+            layout
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -608,16 +649,15 @@ impl TextLayoutCache {
         }
     }
 
-    /// Fast path for a repeated plain label. The caller falls back to
-    /// normal document layout on a miss, including the overflow index.
-    pub(crate) fn get_plain(
+    #[inline]
+    fn plain_entry(
         &mut self,
         text: &str,
         style: &TextStyle,
         paragraph: &TextParagraphStyle,
         face: FaceCacheKey,
         box_size: Option<Size>,
-    ) -> Option<TextLayout> {
+    ) -> Option<&mut TextLayoutCacheEntry> {
         let key = PlainKey {
             text,
             style: TextStyleCacheKey::new(style),
@@ -631,27 +671,47 @@ impl TextLayoutCache {
             .entries
             .iter_mut()
             .find(|entry| key.matches(&entry.key))?;
-        let data = Arc::clone(&entry.data);
-        // The shape key excludes color. Resolve draw versions from the
-        // requested colors even when only a signed zero differs.
-        let layout = if let Some(doc) = entry.document.upgrade()
-            && same_color(doc.paragraphs[0].spans[0].style.color, style.color)
-        {
-            TextLayout {
-                version: entry.version,
-                document: doc,
-                data,
-            }
-        } else {
-            let mut doc = TextDocument::from_plain_text(text, style.clone());
-            doc.paragraphs[0].style = paragraph.clone();
-            let layout = TextLayout::from_data(data, doc);
-            entry.document = Arc::downgrade(&layout.document);
-            entry.version = layout.version();
-            layout
-        };
         self.hits += 1;
-        Some(layout)
+        Some(entry)
+    }
+
+    pub(crate) fn get_plain_measurement(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        face: FaceCacheKey,
+    ) -> Option<TextMeasurement> {
+        let entry = self.plain_entry(text, style, &TextParagraphStyle::default(), face, None)?;
+        Some(entry.data.measurement)
+    }
+
+    /// Fast path for a repeated plain label. The caller falls back to
+    /// normal document layout on a miss, including the overflow index.
+    pub(crate) fn get_plain(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        paragraph: &TextParagraphStyle,
+        face: FaceCacheKey,
+        box_size: Option<Size>,
+    ) -> Option<TextLayout> {
+        let entry = self.plain_entry(text, style, paragraph, face, box_size)?;
+        Some(entry.layout(text, style, paragraph))
+    }
+
+    pub(crate) fn get_label(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        face: FaceCacheKey,
+    ) -> Option<PersistentTextLayout> {
+        let paragraph = TextParagraphStyle::default();
+        let entry = self.plain_entry(text, style, &paragraph, face, None)?;
+        let layout = entry.layout(text, style, &paragraph);
+        let handle = *entry
+            .label_handle
+            .get_or_insert_with(|| label_handle(&layout));
+        Some(PersistentTextLayout::new(handle, layout))
     }
 
     pub(crate) fn get(
@@ -723,12 +783,14 @@ impl TextLayoutCache {
             existing.data = Arc::clone(&layout.data);
             existing.document = Arc::downgrade(&layout.document);
             existing.version = layout.version();
+            existing.label_handle = None;
             existing.retained_bytes = retained_bytes;
         } else {
             bucket.entries.push(TextLayoutCacheEntry {
                 key,
                 data: Arc::clone(&layout.data),
                 document: Arc::downgrade(&layout.document),
+                label_handle: None,
                 version: layout.version(),
                 retained_bytes,
             });

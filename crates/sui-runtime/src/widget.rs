@@ -3626,6 +3626,18 @@ impl MeasureCtx {
         )
     }
 
+    /// Identifies the layout pass shared by probes and committed measurements.
+    /// Child contexts and clones share the same token. A separate pass, even
+    /// one entered reentrantly, receives a new token. Contexts constructed
+    /// externally with [`Self::with_layout`] return `None`.
+    ///
+    /// A token only scopes reuse to the pass and its layout resources.
+    /// Re-read mutable inputs, keep observing dependencies and check that the
+    /// query still matches before using a previous result.
+    pub fn measurement_pass_id(&self) -> Option<std::num::NonZeroU64> {
+        std::num::NonZeroU64::new(self.scope.generation).filter(|_| self.scope.reusable_queries)
+    }
+
     pub(crate) fn set_query_cache(&mut self, cache: crate::measure_cache::SharedQueryCache) {
         self.query_context = Some(cache.borrow().context());
         self.query_cache = Some(cache);
