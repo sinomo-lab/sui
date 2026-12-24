@@ -516,15 +516,92 @@ impl Runtime {
     ) -> Result<RenderOutput<Arc<Vec<SemanticsNode>>>> {
         self.render_with(window_id, |window, update| {
             if let Some(nodes) = update {
-                // Keep the previous buffer until the host finishes comparing
-                // the two trees. Only recycle it if all readers have let go.
-                window.spare_semantics = Some(std::mem::replace(
-                    &mut window.last_semantics,
-                    Arc::new(nodes),
-                ));
+                window.publish_semantics(nodes);
             }
             Arc::clone(&window.last_semantics)
         })
+    }
+
+    /// Refresh an existing window's accessibility tree when that is its only
+    /// pending work. Hosts may call this before requesting a redraw if the
+    /// current surface is still valid and no presentation is required.
+    /// A `None` result leaves rendering to the ordinary redraw path.
+    pub fn refresh_semantics_only(
+        &mut self,
+        window_id: WindowId,
+    ) -> Result<Option<SemanticsUpdate>> {
+        let fonts = Arc::clone(self.resources.fonts());
+        let images = Arc::clone(self.resources.images());
+        let window = self.window_mut(window_id)?;
+        let only_semantics = FrameSchedule {
+            semantics: true,
+            ..FrameSchedule::default()
+        };
+        if window.schedule.any() && window.schedule != only_semantics {
+            return Ok(None);
+        }
+        // A semantic observer can also handle REACTIVE_CHANGED and request
+        // visual work. Decide after those handlers, without draining again
+        // between the decision and the semantic callbacks.
+        window.drain_reactive_invalidations();
+        if window.schedule != only_semantics
+            || window.reactive_hub.has_pending()
+            || window.previous_graph_saved
+            || window.graph.is_empty()
+            || window.pending_overlay_focus.is_some()
+            || window.pending_animation_wake_count != 0
+            || window.active_animated_widget_count() != 0
+            || window_render_options(window_id) != window.painted_render_options
+            || window
+                .pending_invalidations
+                .iter()
+                .any(|r| r.kind != InvalidationKind::Semantics)
+        {
+            return Ok(None);
+        }
+        let Some(frame) = &window.last_frame else {
+            return Ok(None);
+        };
+        // New resources and app-owned textures can change what the same
+        // scene draws, even without a widget paint request.
+        if !Arc::ptr_eq(&frame.font_registry, &fonts)
+            || window
+                .last_image_registry_base
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &images))
+            || frame.image_registry.iter_external().next().is_some()
+        {
+            return Ok(None);
+        }
+        let viewport = frame.viewport;
+        let invalidations = std::mem::take(&mut window.pending_invalidations);
+        let local = std::mem::take(&mut window.pending_local_output);
+        window.prepare_output_reuse(
+            &invalidations,
+            &local,
+            &GraphChangeSet::default(),
+            window.dpi_info_for_viewport(viewport),
+            fonts,
+            images,
+        );
+        let started = Instant::now();
+        let nodes = window.build_semantics();
+        window.publish_semantics(nodes);
+        window.schedule.semantics = false;
+        window.refresh_cursor_icon();
+        let mut diagnostics = RenderDiagnostics::default();
+        if window_scene_statistics_detail_mode(window_id).is_detailed() {
+            diagnostics.push(FramePhase::Semantics, started.elapsed());
+        }
+        window.take_pending_diagnostics(&mut diagnostics);
+        window.capture_inspector_diagnostics(&diagnostics);
+        Ok(Some(SemanticsUpdate {
+            nodes: Arc::clone(&window.last_semantics),
+            viewport,
+            ime_composition_rect: window
+                .ime_composition_rect
+                .or(window.held_ime_composition_rect),
+        }))
     }
 
     fn render_with<S>(
@@ -4030,21 +4107,7 @@ impl WindowState {
 
         let updated_semantics = if self.schedule.semantics || self.last_semantics.is_empty() {
             let started = Instant::now();
-            let mut semantics_ctx = SemanticsCtx::new(
-                self.id,
-                self.root.id(),
-                self.root.id(),
-                self.root.bounds(),
-                self.focus.focused_widget,
-            );
-            let reserve = self.last_semantics.len().min(self.graph.nodes.len());
-            let spare = self.spare_semantics.take().and_then(Arc::into_inner);
-            semantics_ctx.prepare_nodes(spare, reserve);
-            semantics_ctx.output_cache =
-                output_cache::OutputCache::semantics_scope(&self.output_cache);
-            self.root.semantics(&mut semantics_ctx);
-            let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
-            let semantics = self.filter_modal_semantics(semantics);
+            let semantics = self.build_semantics();
             if diagnostics_enabled {
                 diagnostics.push(FramePhase::Semantics, started.elapsed());
             }
@@ -4092,13 +4155,9 @@ impl WindowState {
                 CacheMetrics::new(layout_cache.entries, layout_cache.hits, layout_cache.misses);
         }
 
-        diagnostics.widget_count = self.graph.nodes.len();
         diagnostics.runtime_text_timing = sui_text::take_text_timing_collection();
         diagnostics.widget_timings = diagnostics::take_widget_timing_collection();
-        diagnostics.reactive_invalidations = std::mem::take(&mut self.pending_reactive_diagnostics);
-        diagnostics.command_dispatches = std::mem::take(&mut self.pending_command_diagnostics);
-        diagnostics.invalidations = std::mem::take(&mut self.pending_invalidation_diagnostics);
-        diagnostics.widget_rebuilds = diagnostics::take_widget_rebuilds(self.id);
+        self.take_pending_diagnostics(&mut diagnostics);
         diagnostics.active_animated_widget_count = self.active_animated_widget_count();
         diagnostics.animation_frame_wake_count = self.pending_animation_wake_count;
         diagnostics.animation_repaint_frame_count =
@@ -4120,6 +4179,37 @@ impl WindowState {
             ime_composition_rect: self.ime_composition_rect.or(self.held_ime_composition_rect),
             diagnostics,
         }
+    }
+
+    fn build_semantics(&mut self) -> Vec<SemanticsNode> {
+        let mut semantics_ctx = SemanticsCtx::new(
+            self.id,
+            self.root.id(),
+            self.root.id(),
+            self.root.bounds(),
+            self.focus.focused_widget,
+        );
+        let reserve = self.last_semantics.len().min(self.graph.nodes.len());
+        let spare = self.spare_semantics.take().and_then(Arc::into_inner);
+        semantics_ctx.prepare_nodes(spare, reserve);
+        semantics_ctx.output_cache = output_cache::OutputCache::semantics_scope(&self.output_cache);
+        self.root.semantics(&mut semantics_ctx);
+        let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
+        self.filter_modal_semantics(semantics)
+    }
+
+    fn publish_semantics(&mut self, nodes: Vec<SemanticsNode>) {
+        // Keep the previous buffer until the host finishes comparing
+        // the two trees. Only recycle it if all readers have let go.
+        self.spare_semantics = Some(std::mem::replace(&mut self.last_semantics, Arc::new(nodes)));
+    }
+
+    fn take_pending_diagnostics(&mut self, diagnostics: &mut RenderDiagnostics) {
+        diagnostics.widget_count = self.graph.nodes.len();
+        diagnostics.reactive_invalidations = std::mem::take(&mut self.pending_reactive_diagnostics);
+        diagnostics.command_dispatches = std::mem::take(&mut self.pending_command_diagnostics);
+        diagnostics.invalidations = std::mem::take(&mut self.pending_invalidation_diagnostics);
+        diagnostics.widget_rebuilds = diagnostics::take_widget_rebuilds(self.id);
     }
 
     fn frame_image_registry(
@@ -6500,6 +6590,14 @@ fn layer_update_priority(kind: SceneLayerUpdateKind) -> u8 {
         SceneLayerUpdateKind::Effect => 5,
         SceneLayerUpdateKind::Resources => 6,
     }
+}
+
+/// Logical window state published to a host without a presentation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SemanticsUpdate {
+    pub nodes: Arc<Vec<SemanticsNode>>,
+    pub viewport: Size,
+    pub ime_composition_rect: Option<Rect>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

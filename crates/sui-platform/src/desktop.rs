@@ -1423,12 +1423,8 @@ impl DesktopApp {
             .windows
             .get(&window_id)
             .is_some_and(|window| window.present_pending);
-        if !self.runtime.needs_render(window_id)?
-            && !keep_presenting
-            && !animating
-            && !capturing
-            && !present_pending
-        {
+        let must_present = keep_presenting || animating || capturing || present_pending;
+        if !must_present && !self.runtime.needs_render(window_id)? {
             return Ok(());
         }
 
@@ -1448,6 +1444,38 @@ impl DesktopApp {
         }
         if window.redraw_requested {
             return Ok(());
+        }
+
+        // A delivered RedrawRequested is a real request to paint. Publish
+        // accessibility-only changes here, before asking winit for one.
+        if !must_present
+            && !window.display_capabilities_dirty
+            && !window.awaiting_performance_bootstrap
+            && let Some(update) = self.runtime.refresh_semantics_only(window_id)?
+        {
+            window.apply_logical_output(
+                self.runtime.window_title(window_id)?,
+                &update.nodes,
+                update.ime_composition_rect,
+            );
+            #[cfg(target_arch = "wasm32")]
+            crate::web_interop::publish_snapshot(
+                window_id,
+                window.frame_index,
+                window.scale_factor,
+                update.viewport,
+                &update.nodes,
+                None,
+            );
+            // A callback may have requested additional work while the
+            // semantic tree was being built.
+            if !self.runtime.needs_render(window_id)?
+                && !crate::has_pending_window_debug_captures(window_id)
+            {
+                window.pending_event_time_ms = 0.0;
+                window.last_non_redraw_event_at_ms = None;
+                return self.sync_window_cursor(window_id);
+            }
         }
 
         window.redraw_requested = true;
@@ -1744,37 +1772,13 @@ impl DesktopApp {
             pending_event_time_ms = std::mem::take(&mut window.pending_event_time_ms);
             window.frame_index = frame_index;
 
-            if window.title != output.title {
-                window.title = output.title.clone();
-                window.window.set_title(&output.title);
-            }
-
-            #[cfg(target_os = "windows")]
-            {
-                let mut active = false;
-                window.accesskit_adapter.update_if_active(|| {
-                    active = true;
-                    let previous = window.semantics.as_deref().map_or(&[][..], Vec::as_slice);
-                    window.accesskit_snapshot.advance(
-                        window_id,
-                        window.scale_factor,
-                        &output.title,
-                        previous,
-                        &output.semantics,
-                    )
-                });
-                window.accesskit_snapshot.synchronized = active;
-            }
-
-            window.semantics = Some(Arc::clone(&output.semantics));
-            window.last_non_redraw_event_at_ms = None;
-            window.redraw_requested_at_ms = None;
-
-            apply_ime_composition_rect(
-                window.window.as_ref(),
-                &mut window.ime_allowed,
+            window.apply_logical_output(
+                &output.title,
+                &output.semantics,
                 output.ime_composition_rect,
             );
+            window.last_non_redraw_event_at_ms = None;
+            window.redraw_requested_at_ms = None;
         }
 
         crate::publish_frame_performance(
@@ -2984,6 +2988,35 @@ struct WindowState {
 }
 
 impl WindowState {
+    fn apply_logical_output(
+        &mut self,
+        title: &str,
+        nodes: &Arc<Vec<sui_core::SemanticsNode>>,
+        ime_composition_rect: Option<sui_core::Rect>,
+    ) {
+        if self.title != title {
+            title.clone_into(&mut self.title);
+            self.window.set_title(title);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut active = false;
+            self.accesskit_adapter.update_if_active(|| {
+                active = true;
+                let previous = self.semantics.as_deref().map_or(&[][..], Vec::as_slice);
+                self.accesskit_snapshot
+                    .advance(self.id, self.scale_factor, title, previous, nodes)
+            });
+            self.accesskit_snapshot.synchronized = active;
+        }
+        self.semantics = Some(Arc::clone(nodes));
+        apply_ime_composition_rect(
+            self.window.as_ref(),
+            &mut self.ime_allowed,
+            ime_composition_rect,
+        );
+    }
+
     fn update_monitor(&mut self) {
         // A move or resize can cross displays without a DPI change. Looking
         // up the current Windows monitor is cheap; querying its mode is not.

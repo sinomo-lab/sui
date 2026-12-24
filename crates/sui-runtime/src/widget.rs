@@ -3433,6 +3433,9 @@ impl EventCtx {
         self.request_widget(InvalidationKind::Text);
     }
 
+    /// Refresh accessibility information. Hosts may publish this update
+    /// without presenting a frame. If the visible output also changed,
+    /// request a repaint with [`Self::request_paint`].
     pub fn request_semantics(&mut self) {
         self.request_widget(InvalidationKind::Semantics);
     }
@@ -3927,6 +3930,9 @@ impl MeasureCtx {
         self.request_widget(InvalidationKind::Paint);
     }
 
+    /// Refresh accessibility information. Hosts may publish this update
+    /// without presenting a frame. If the visible output also changed,
+    /// request a repaint with [`Self::request_paint`].
     pub fn request_semantics(&mut self) {
         self.request_widget(InvalidationKind::Semantics);
     }
@@ -4202,6 +4208,9 @@ impl ArrangeCtx {
         self.request_widget(InvalidationKind::Paint);
     }
 
+    /// Refresh accessibility information. Hosts may publish this update
+    /// without presenting a frame. If the visible output also changed,
+    /// request a repaint with [`Self::request_paint`].
     pub fn request_semantics(&mut self) {
         self.request_widget(InvalidationKind::Semantics);
     }

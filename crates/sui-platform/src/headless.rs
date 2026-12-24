@@ -7,7 +7,7 @@ use sui_render_wgpu::{
 };
 use sui_runtime::{PresentationLatencyDiagnostics, Runtime};
 
-use crate::{AccessibilityBridge, AccessibilitySnapshot, PresentedFrame, present_window_frame};
+use crate::{AccessibilityBridge, AccessibilitySnapshot, PresentedFrame, present::present_with};
 
 #[derive(Debug, Clone)]
 pub struct PlatformWindow {
@@ -85,7 +85,7 @@ impl HeadlessPlatform {
         runtime.process_commands();
         runtime.tick(self.frame_clock);
         self.queue_ready_events(runtime);
-        self.queue_redraw_requests(runtime)?;
+        did_work |= self.queue_redraw_requests(runtime)?;
 
         while let Some(queued_event) = self.pending_events.pop_front() {
             did_work = true;
@@ -270,8 +270,9 @@ impl HeadlessPlatform {
         Ok(())
     }
 
-    fn queue_redraw_requests(&mut self, runtime: &Runtime) -> Result<()> {
+    fn queue_redraw_requests(&mut self, runtime: &mut Runtime) -> Result<bool> {
         let now_ms = self.current_time() * 1000.0;
+        let mut published = false;
 
         for window in &mut self.windows {
             let capturing = crate::has_pending_window_debug_captures(window.id);
@@ -282,6 +283,27 @@ impl HeadlessPlatform {
                 continue;
             }
 
+            // Preserve the order of explicitly queued events and never
+            // consume a capture's redraw as an accessibility update.
+            if !capturing
+                && !window.awaiting_performance_bootstrap
+                && !self
+                    .pending_events
+                    .iter()
+                    .any(|event| event.window_id == window.id)
+                && let Some(update) = runtime.refresh_semantics_only(window.id)?
+            {
+                window.accessibility.update(window.id, update.nodes);
+                published = true;
+                if !runtime.needs_render(window.id)?
+                    && !crate::has_pending_window_debug_captures(window.id)
+                {
+                    window.pending_event_time_ms = 0.0;
+                    window.last_non_redraw_event_at_ms = None;
+                    continue;
+                }
+            }
+
             window.redraw_requested = true;
             window.redraw_requested_at_ms = Some(now_ms);
             self.pending_events.push_back(QueuedEvent {
@@ -290,7 +312,7 @@ impl HeadlessPlatform {
             });
         }
 
-        Ok(())
+        Ok(published)
     }
 
     fn process_event(&mut self, runtime: &mut Runtime, queued_event: QueuedEvent) -> Result<()> {
@@ -349,7 +371,12 @@ impl HeadlessPlatform {
                     runtime_time_ms,
                     renderer_time_ms,
                     ..
-                } = present_window_frame(runtime, &mut self.renderer, window_id)?;
+                } = present_with(
+                    runtime,
+                    &mut self.renderer,
+                    window_id,
+                    Runtime::render_shared,
+                )?;
                 let presented_at_ms = self.current_time() * 1000.0;
                 presentation_latency.event_to_present_ms = self.windows[window_index]
                     .last_non_redraw_event_at_ms
@@ -431,7 +458,7 @@ impl WindowState {
         PlatformWindow {
             id: self.id,
             title: self.title.clone(),
-            accessibility: self.accessibility.snapshot().cloned(),
+            accessibility: self.accessibility.owned_snapshot(),
         }
     }
 }
@@ -619,6 +646,143 @@ mod tests {
         assert_eq!(reported_event_cost, expected_event_cost);
         assert_eq!(platform.windows[0].pending_event_time_ms, 0.0);
         assert_eq!(platform.windows[0].last_non_redraw_event_at_ms, None);
+        Ok(())
+    }
+
+    #[test]
+    fn semantics_only_updates_reach_the_host_without_presenting() -> Result<()> {
+        use sui_reactive::Signal;
+
+        struct Probe {
+            name: Signal<String>,
+            paints: Rc<RefCell<usize>>,
+        }
+        impl Widget for Probe {
+            fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+                if matches!(event, Event::Custom(custom) if custom.kind == "rename") {
+                    self.name.set("from event".into());
+                    ctx.request_semantics();
+                }
+                if matches!(event, Event::Custom(custom) if custom.kind == "animate") {
+                    ctx.request_semantics();
+                    ctx.request_animation_frame();
+                }
+            }
+            fn command(&mut self, ctx: &mut EventCtx, command: &sui_runtime::Command<'_>) {
+                if command.is(sui_runtime::REACTIVE_CHANGED) && self.name.get() == "repaint" {
+                    ctx.request_paint();
+                }
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                *self.paints.borrow_mut() += 1;
+                ctx.fill_bounds(Color::BLACK);
+            }
+            fn semantics(&self, ctx: &mut SemanticsCtx) {
+                let name = ctx.observe(&self.name);
+                ctx.push_named(SemanticsRole::Window, &name, &[]);
+            }
+        }
+
+        let name = Signal::new(String::from("initial"));
+        let paints = Rc::new(RefCell::new(0));
+        let mut runtime = Runtime::new();
+        let id = runtime.add_window(WindowBuilder::new().root(Probe {
+            name: name.clone(),
+            paints: paints.clone(),
+        }))?;
+        assert!(runtime.refresh_semantics_only(id)?.is_none());
+        let mut platform = HeadlessPlatform::new();
+        platform.run(&mut runtime)?;
+        let frames = platform.renderer().frames_rendered();
+        let pixels = platform.capture_rgba(id)?;
+        let snapshot = window_performance_snapshot(id).unwrap();
+        let painted = *paints.borrow();
+        runtime.set_inspector_tracing(id, true)?;
+
+        for value in ["one", "two", "three"] {
+            name.set(value.into());
+            assert!(platform.pump(&mut runtime)?);
+            assert!(!platform.pump(&mut runtime)?);
+            let actual = platform.accessibility_snapshot(id).unwrap();
+            assert_eq!(actual.nodes[0].name.as_deref(), Some(value));
+            assert_eq!(actual.nodes, runtime.semantics(id)?);
+        }
+        assert!(
+            !runtime
+                .inspector_snapshot(id)?
+                .history
+                .reactive_invalidations
+                .is_empty()
+        );
+        platform.dispatch_event(&runtime, id, Event::Custom(CustomEvent::new("rename")))?;
+        platform.run(&mut runtime)?;
+        assert_eq!(
+            runtime.semantics(id)?[0].name.as_deref(),
+            Some("from event")
+        );
+        assert_eq!(
+            window_performance_snapshot(id).unwrap().frame_index,
+            snapshot.frame_index
+        );
+        assert_eq!(platform.renderer().frames_rendered(), frames);
+        assert_eq!(*paints.borrow(), painted);
+        assert_eq!(platform.capture_rgba(id)?, pixels);
+        assert_eq!(platform.windows[0].pending_event_time_ms, 0.0);
+        assert_eq!(platform.windows[0].last_non_redraw_event_at_ms, None);
+
+        // A reactive command can promote a semantic change to a real repaint.
+        name.set("repaint".into());
+        platform.run(&mut runtime)?;
+        assert_eq!(platform.renderer().frames_rendered(), frames + 1);
+        assert_eq!(*paints.borrow(), painted + 1);
+        assert_eq!(runtime.semantics(id)?[0].name.as_deref(), Some("repaint"));
+
+        // A real OS redraw or an explicit debug capture still needs a frame.
+        name.set("redraw".into());
+        platform.dispatch_event(&runtime, id, Event::Window(WindowEvent::RedrawRequested))?;
+        platform.run(&mut runtime)?;
+        let after_redraw = platform.renderer().frames_rendered();
+        assert!(after_redraw > frames + 1);
+        name.set("captured".into());
+        let ticket = crate::request_window_debug_capture(id, Default::default(), None);
+        platform.run(&mut runtime)?;
+        assert!(platform.renderer().frames_rendered() > after_redraw);
+        assert!(crate::take_window_debug_capture(ticket).unwrap().is_ok());
+        assert_eq!(
+            platform.accessibility_snapshot(id).unwrap().nodes[0]
+                .name
+                .as_deref(),
+            Some("captured")
+        );
+        // A display-paced animation must still receive its presentation
+        // even if the only pending invalidation is semantic.
+        runtime.set_frame_pacing(id, sui_runtime::FramePacing::Display)?;
+        runtime.handle_event(id, Event::Custom(CustomEvent::new("animate")))?;
+        assert!(runtime.has_pending_animation_frames(id)?);
+        assert!(runtime.refresh_semantics_only(id)?.is_none());
+        assert!(runtime.schedule(id)?.semantics);
+        let before_animation = platform.renderer().frames_rendered();
+        for event in runtime.begin_animation_frame(id, 0.1)? {
+            runtime.handle_event(id, event)?;
+        }
+        assert!(platform.pump(&mut runtime)?);
+        assert!(platform.renderer().frames_rendered() > before_animation);
+
+        // A new resource or render policy can change the same scene.
+        name.set("new image".into());
+        runtime.register_rgba_image(1, 1, vec![1, 2, 3, 255])?;
+        assert!(runtime.refresh_semantics_only(id)?.is_none());
+        platform.run(&mut runtime)?;
+        name.set("new policy".into());
+        set_window_render_options(id, WindowRenderOptions::new(false, 0.5));
+        assert!(runtime.refresh_semantics_only(id)?.is_none());
+        platform.run(&mut runtime)?;
+        assert_eq!(
+            platform.accessibility_snapshot(id).unwrap().nodes[0]
+                .name
+                .as_deref(),
+            Some("new policy")
+        );
         Ok(())
     }
 

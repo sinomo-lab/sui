@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock},
+};
 
 use sui_core::{SemanticsAction, SemanticsNode, SemanticsRole, WidgetId, WindowId};
 
@@ -32,17 +35,66 @@ impl AccessibilitySnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AccessibilityBridge {
-    snapshot: Option<AccessibilitySnapshot>,
+    current: Option<(WindowId, Arc<Vec<SemanticsNode>>)>,
+    // The host API exposes an owned Vec. Only copy the runtime tree if
+    // a caller actually requests a snapshot of this revision.
+    snapshot: OnceLock<AccessibilitySnapshot>,
 }
 
 impl AccessibilityBridge {
     pub(crate) fn snapshot(&self) -> Option<&AccessibilitySnapshot> {
-        self.snapshot.as_ref()
+        let (id, nodes) = self.current.as_ref()?;
+        Some(
+            self.snapshot
+                .get_or_init(|| AccessibilitySnapshot::new(*id, nodes.as_ref().clone())),
+        )
     }
 
-    pub(crate) fn update(&mut self, window_id: WindowId, nodes: Vec<SemanticsNode>) {
-        self.snapshot = Some(AccessibilitySnapshot::new(window_id, nodes));
+    pub(crate) fn owned_snapshot(&self) -> Option<AccessibilitySnapshot> {
+        let (id, nodes) = self.current.as_ref()?;
+        Some(
+            self.snapshot
+                .get()
+                .cloned()
+                .unwrap_or_else(|| AccessibilitySnapshot::new(*id, nodes.as_ref().clone())),
+        )
     }
+
+    pub(crate) fn update(&mut self, window_id: WindowId, nodes: Arc<Vec<SemanticsNode>>) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(id, old)| *id == window_id && Arc::ptr_eq(old, &nodes))
+        {
+            return;
+        }
+        self.snapshot.take();
+        self.current = Some((window_id, nodes));
+    }
+}
+
+#[test]
+fn snapshots_are_materialized_on_demand_and_follow_the_shared_tree() {
+    let id = WindowId::new(1);
+    let root = WidgetId::new(2);
+    let nodes = Arc::new(vec![SemanticsNode::new(
+        root,
+        SemanticsRole::Window,
+        sui_core::Rect::ZERO,
+    )]);
+    let mut bridge = AccessibilityBridge::default();
+    assert!(bridge.snapshot().is_none());
+    bridge.update(id, nodes.clone());
+    let mut owned = bridge.owned_snapshot().unwrap();
+    assert!(bridge.snapshot.get().is_none());
+    owned.nodes.clear();
+    assert_eq!(bridge.snapshot().unwrap().root, Some(root));
+    bridge.update(id, nodes.clone());
+    assert_eq!(bridge.snapshot.get().unwrap().nodes, *nodes);
+    bridge.update(id, Arc::new(Vec::new()));
+    assert!(bridge.snapshot.get().is_none());
+    assert_eq!(bridge.snapshot().unwrap().root, None);
+    assert_eq!(Arc::strong_count(&nodes), 1);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
