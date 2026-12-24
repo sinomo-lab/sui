@@ -3,17 +3,28 @@ use bytemuck::Pod;
 
 const STAGING_CHUNK_BYTES: usize = 256 * 1024;
 
+struct PendingCopy {
+    source: wgpu::Buffer,
+    source_offset: u64,
+    target: wgpu::Buffer,
+    target_offset: u64,
+    size: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct GpuUploads {
     belt: Option<wgpu::util::StagingBelt>,
-    encoder: Option<wgpu::CommandEncoder>,
+    // The bytes live in the belt. Keep the copy descriptions until submit
+    // so a skipped surface or failed draw can retry with a new encoder.
+    pending: Vec<PendingCopy>,
     pub(crate) bytes_written: u64,
 }
 
 impl GpuUploads {
     /// Free the staging memory between frames; it is recreated on demand.
     pub(crate) fn release(&mut self) {
-        if self.encoder.is_none() {
+        if self.pending.is_empty() {
+            self.pending = Vec::new();
             self.belt = None;
         }
     }
@@ -32,32 +43,69 @@ impl GpuUploads {
         let belt = self.belt.get_or_insert_with(|| {
             wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES as u64)
         });
-        let encoder = self.encoder.get_or_insert_with(|| {
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("SUI frame uploads"),
-            })
-        });
         // The belt allocates oversized writes at their exact length. A text
         // stream growing a few glyphs each frame would strand a succession
         // of slightly smaller buffers. Keep every piece reusable.
         for (index, chunk) in bytes.chunks(STAGING_CHUNK_BYTES).enumerate() {
             let start = offset + (index * STAGING_CHUNK_BYTES) as u64;
             let size = wgpu::BufferSize::new(chunk.len() as u64).expect("nonempty chunk");
-            belt.write_buffer(encoder, target, start, size)
+            let source = belt.allocate(
+                size,
+                const { wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT).unwrap() },
+            );
+            source
+                .get_mapped_range_mut()
+                .expect("staging buffer mapped")
                 .copy_from_slice(chunk);
+            self.pending.push(PendingCopy {
+                source: source.buffer().clone(),
+                source_offset: source.offset(),
+                target: target.clone(),
+                target_offset: start,
+                size: size.get(),
+            });
         }
     }
 
-    pub(crate) fn finish(&mut self) -> Option<wgpu::CommandBuffer> {
-        let encoder = self.encoder.take()?;
-        // Keep copies separate from render-pass encoding: a recoverable render
-        // error must not discard uploads already recorded for cached resources.
-        // The caller submits these copies immediately, before the draw commands.
+    pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.encode_from(encoder, 0);
+    }
+
+    fn encode_from(&self, encoder: &mut wgpu::CommandEncoder, start: usize) {
+        for copy in &self.pending[start..] {
+            encoder.copy_buffer_to_buffer(
+                &copy.source,
+                copy.source_offset,
+                &copy.target,
+                copy.target_offset,
+                copy.size,
+            );
+        }
+    }
+
+    /// The output transform can change its uniform after scene encoding.
+    /// Place just that copy ahead of the pass that reads it.
+    pub(crate) fn write_uniform(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        bytes: &[u8],
+    ) {
+        let start = self.pending.len();
+        self.write_buffer(device, target, 0, bytes);
+        self.encode_from(encoder, start);
+    }
+
+    pub(crate) fn finish(&mut self, encoder: &wgpu::CommandEncoder) {
+        if self.pending.is_empty() {
+            return;
+        }
         self.belt
             .as_mut()
             .expect("upload belt initialized")
-            .finish_and_recall_on_submit(&encoder);
-        Some(encoder.finish())
+            .finish_and_recall_on_submit(encoder);
+        self.pending.clear();
     }
 }
 
@@ -267,7 +315,10 @@ mod tests {
         let mut uploads = super::GpuUploads::default();
         uploads.write_buffer(&shared.device, &target, 8, &data);
         assert_eq!(uploads.bytes_written, data.len() as u64);
-        shared.queue.submit(uploads.finish());
+        let mut encoder = shared.device.create_command_encoder(&Default::default());
+        uploads.encode(&mut encoder);
+        uploads.finish(&encoder);
+        shared.queue.submit([encoder.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
         let slice = target.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
@@ -304,6 +355,9 @@ mod tests {
         let written = uploads.bytes_written;
         buffer.upload(&shared.device, &mut uploads, "unchanged stream", &small);
         assert_eq!(uploads.bytes_written, written);
-        shared.queue.submit(uploads.finish());
+        let mut encoder = shared.device.create_command_encoder(&Default::default());
+        uploads.encode(&mut encoder);
+        uploads.finish(&encoder);
+        shared.queue.submit([encoder.finish()]);
     }
 }

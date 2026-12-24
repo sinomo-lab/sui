@@ -826,10 +826,10 @@ impl WgpuRenderer {
             .get_mut(&window_id)
             .expect("output transform resources allocated");
         if recreate || cached.uniform != uniform {
-            self.frame_resources.uploads.write_buffer(
+            self.frame_resources.uploads.write_uniform(
                 &shared.device,
+                encoder,
                 &cached.buffer,
-                0,
                 bytemuck::bytes_of(&uniform),
             );
             cached.uniform = uniform;

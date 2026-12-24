@@ -61,6 +61,9 @@ pub(crate) const FRAGMENT_TRANSLATION_SIZE: u64 = 16;
 /// a frame. Each window keeps its own buffer, so preparing one window cannot
 /// overwrite offsets another window has not submitted yet.
 pub(crate) struct FragmentTranslationBuffer {
+    // Last staged bytes, including uniform alignment padding. Slots beyond
+    // the current draw list remain valid until this buffer is replaced.
+    contents: Vec<u8>,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     capacity: usize,
@@ -77,6 +80,9 @@ pub(crate) struct PreparedFragmentTranslations {
 impl PreparedFragmentTranslations {
     /// The dynamic offset of `translation`, which `prepare` recorded.
     pub(crate) fn offset(&self, translation: sui_core::Vector) -> u32 {
+        if translation == sui_core::Vector::ZERO {
+            return 0;
+        }
         self.slots
             .iter()
             .find(|(slot, _)| *slot == translation)
@@ -88,6 +94,7 @@ impl PreparedFragmentTranslations {
     pub(crate) fn prepare(
         shared: &SharedRenderer,
         buffers: &mut HashMap<sui_core::WindowId, FragmentTranslationBuffer>,
+        uploads: &mut GpuUploads,
         window: sui_core::WindowId,
         translations: impl IntoIterator<Item = sui_core::Vector>,
         viewport: sui_core::Size,
@@ -95,17 +102,22 @@ impl PreparedFragmentTranslations {
     ) -> Self {
         let stride = (shared.device.limits().min_uniform_buffer_offset_alignment as u64)
             .max(FRAGMENT_TRANSLATION_SIZE);
-        let mut slots = vec![(sui_core::Vector::ZERO, 0_u32)];
+        // Most frames only use slot zero. Keep it implicit so they need
+        // neither a slot allocation nor a queue write.
+        let mut slots = Vec::new();
         for translation in translations {
-            if slots.iter().all(|(slot, _)| *slot != translation) {
-                slots.push((translation, (slots.len() as u64 * stride) as u32));
+            if translation != sui_core::Vector::ZERO
+                && slots.iter().all(|(slot, _)| *slot != translation)
+            {
+                slots.push((translation, ((slots.len() as u64 + 1) * stride) as u32));
             }
         }
+        let required = slots.len() + 1;
         if buffers
             .get(&window)
-            .is_none_or(|buffer| buffer.capacity < slots.len())
+            .is_none_or(|buffer| buffer.capacity < required)
         {
-            let capacity = slots.len().next_power_of_two().max(4);
+            let capacity = required.next_power_of_two().max(4);
             let buffer = shared.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("SUI fragment translations"),
                 size: capacity as u64 * stride,
@@ -127,14 +139,24 @@ impl PreparedFragmentTranslations {
             buffers.insert(
                 window,
                 FragmentTranslationBuffer {
+                    contents: Vec::new(),
                     buffer,
                     bind_group,
                     capacity,
                 },
             );
         }
-        let buffer = &buffers[&window];
-        let mut contents = vec![0_u8; slots.len() * stride as usize];
+        let buffer = buffers
+            .get_mut(&window)
+            .expect("translation buffer allocated");
+        let old_len = buffer.contents.len();
+        let needed = slots.len() * stride as usize + FRAGMENT_TRANSLATION_SIZE as usize;
+        let mut first = old_len;
+        let mut end = 0;
+        if needed > old_len {
+            buffer.contents.resize(needed, 0);
+            end = needed;
+        }
         for (translation, offset) in &slots {
             // NDC offset for geometry, framebuffer pixels for clip rectangles.
             let ndc = [
@@ -144,10 +166,22 @@ impl PreparedFragmentTranslations {
                 translation.y * framebuffer_size.1.max(1) as f32 / viewport.height.max(1.0),
             ];
             let start = *offset as usize;
-            contents[start..start + FRAGMENT_TRANSLATION_SIZE as usize]
-                .copy_from_slice(bytemuck::cast_slice(&ndc));
+            let bytes = bytemuck::bytes_of(&ndc);
+            let slot = &mut buffer.contents[start..start + bytes.len()];
+            if slot != bytes {
+                slot.copy_from_slice(bytes);
+                first = first.min(start);
+                end = end.max(start + bytes.len());
+            }
         }
-        shared.queue.write_buffer(&buffer.buffer, 0, &contents);
+        if first < end {
+            uploads.write_buffer(
+                &shared.device,
+                &buffer.buffer,
+                first as u64,
+                &buffer.contents[first..end],
+            );
+        }
         Self {
             bind_group: buffer.bind_group.clone(),
             slots,

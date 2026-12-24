@@ -422,11 +422,17 @@ impl WgpuRenderer {
             }
         }
 
+        let uploaded_vertex_bytes = self
+            .frame_resources
+            .uploads
+            .bytes_written
+            .wrapping_sub(upload_bytes_before);
         let fragment_translations = PreparedFragmentTranslations::prepare(
             self.shared
                 .as_ref()
                 .expect("renderer shared state initialized"),
             &mut self.frame_resources.fragment_translations,
+            &mut self.frame_resources.uploads,
             frame.window_id,
             prepared_fragments
                 .iter()
@@ -439,11 +445,6 @@ impl WgpuRenderer {
         if let Some(started) = batch_prepare_started {
             batch_prepare_time_us += started.elapsed().as_micros() as u64;
         }
-        let uploaded_vertex_bytes = self
-            .frame_resources
-            .uploads
-            .bytes_written
-            .wrapping_sub(upload_bytes_before);
         let mut frame_stats = if diagnostics_enabled {
             RendererFrameStats::from_prepared_counts(0, draw_count, uploaded_vertex_bytes)
                 .with_text_stats(text_frame_stats)
@@ -498,13 +499,16 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn frame_encoder(&self) -> wgpu::CommandEncoder {
-        self.shared
+        let mut encoder = self
+            .shared
             .as_ref()
             .expect("renderer initialized")
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("SUI frame encoder"),
-            })
+            });
+        self.frame_resources.uploads.encode(&mut encoder);
+        encoder
     }
 
     pub(crate) fn submit_frame_encoder(
@@ -513,7 +517,7 @@ impl WgpuRenderer {
         stats: &mut RendererFrameStats,
     ) {
         let started = self.runtime_diagnostics_enabled.then(Instant::now);
-        let uploads = self.frame_resources.uploads.finish();
+        self.frame_resources.uploads.finish(&encoder);
         let commands = encoder.finish();
         stats.command_finish_time_us += started
             .as_ref()
@@ -522,7 +526,7 @@ impl WgpuRenderer {
             .as_ref()
             .expect("renderer initialized")
             .queue
-            .submit(uploads.into_iter().chain(std::iter::once(commands)));
+            .submit([commands]);
         stats.queue_submit_count += 1;
         stats.queue_submit_time_us += started.map_or(0, |s| s.elapsed().as_micros() as u64);
     }

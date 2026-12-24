@@ -412,6 +412,107 @@ fn separate_draws_select_nonzero_instances_from_the_bound_stream() {
 }
 
 #[test]
+fn abandoned_encoder_keeps_staged_copies_for_the_cached_retry() {
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let window = WindowId::new(8971);
+    let content = frame(window, Color::srgba(0.0, 1.0, 0.0, 1.0), 4);
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let target = renderer
+        .ensure_offscreen_target(window, (32, 32), format)
+        .unwrap();
+
+    let mut failed = renderer.prepare_scene_submission(&content).unwrap();
+    for batch in &mut failed.encodable_passes {
+        batch.solid_buffer = None;
+    }
+    let staged = renderer.frame_resources.uploads.bytes_written;
+    assert!(staged > 0);
+    assert!(
+        renderer
+            .submit_prepared_scene(failed, format, &target)
+            .is_err()
+    );
+
+    // The CPU shadows already contain the new bytes. There will be no
+    // second upload if the original copies were lost with the encoder.
+    let retry = renderer.prepare_scene_submission(&content).unwrap();
+    assert_eq!(renderer.frame_resources.uploads.bytes_written, staged);
+    let stats = renderer
+        .submit_prepared_scene(retry, format, &target)
+        .unwrap();
+    assert_eq!(stats.queue_submit_count, 1);
+    assert_rgba_pixel_near(
+        &renderer.capture_rgba(window).unwrap(),
+        16,
+        16,
+        [0, 255, 0, 255],
+        1,
+    );
+}
+
+#[test]
+fn translation_uploads_follow_slot_contents_and_window_lifetime() {
+    use crate::resources::{FRAGMENT_TRANSLATION_SIZE, PreparedFragmentTranslations};
+    use sui_core::Vector;
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let first = WindowId::new(8972);
+    let second = WindowId::new(8973);
+    let zero = Vector::ZERO;
+    let a = Vector::new(8.0, 12.0);
+    let b = Vector::new(-4.0, 10.0);
+    let mut stage = |window, offsets: &[Vector], size| {
+        let resources = &mut renderer.frame_resources;
+        let before = resources.uploads.bytes_written;
+        let translations = PreparedFragmentTranslations::prepare(
+            renderer.shared.as_ref().unwrap(),
+            &mut resources.fragment_translations,
+            &mut resources.uploads,
+            window,
+            offsets.iter().copied(),
+            Size::new(32.0, 32.0),
+            size,
+        );
+        assert_eq!(translations.offset(zero), 0);
+        for offset in offsets {
+            assert_eq!(translations.offset(*offset) == 0, *offset == zero);
+        }
+        resources.uploads.bytes_written - before
+    };
+    let size = (32, 32);
+    assert_eq!(stage(first, &[zero], size), FRAGMENT_TRANSLATION_SIZE);
+    assert_eq!(stage(first, &[zero, zero], size), 0);
+    assert!(stage(first, &[a, b], size) > 0);
+    assert_eq!(stage(first, &[zero, a, b, a], size), 0);
+    assert_eq!(stage(first, &[zero], size), 0);
+    assert_eq!(stage(first, &[a, b], size), 0);
+    assert_eq!(stage(first, &[a, a], size), 0);
+    assert_eq!(
+        stage(first, &[a, Vector::new(8.0, 9.0)], size),
+        FRAGMENT_TRANSLATION_SIZE
+    );
+    assert!(stage(first, &[a], (64, 64)) > 0);
+    assert_eq!(stage(first, &[a], (64, 64)), 0);
+    assert!(stage(second, &[a], (64, 64)) > 0);
+    let encoder = renderer.frame_encoder();
+    renderer.submit_frame_encoder(encoder, &mut RendererFrameStats::default());
+    renderer.remove_window(first);
+    assert!(
+        !renderer
+            .frame_resources
+            .fragment_translations
+            .contains_key(&first)
+    );
+    assert!(
+        renderer
+            .frame_resources
+            .fragment_translations
+            .contains_key(&second)
+    );
+}
+
+#[test]
 fn queued_window_uploads_remain_independent_and_are_released_on_close() {
     let mut renderer = WgpuRenderer::new();
     let first = WindowId::new(8902);
