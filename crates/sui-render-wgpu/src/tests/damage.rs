@@ -68,6 +68,92 @@ fn last_region() -> RedrawRegion {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn swapchain_draws_reseed_before_reusing_pixels_after_a_full_redraw() {
+    let window = WindowId::new(9310);
+    let size = (256, 272);
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let mut reference = WgpuRenderer::new();
+    reference.ensure_shared(None).unwrap();
+    let reference_view = reference
+        .ensure_offscreen_target(window, size, format)
+        .unwrap();
+    let images = Arc::new(ImageRegistry::new());
+    let replacement = Arc::new(ImageRegistry::new());
+    let final_images = Arc::new(ImageRegistry::new());
+    for (index, (registry, highlight, direct)) in [
+        (&images, 100, false),
+        (&images, 37, false),
+        (&replacement, 170, true),
+        (&final_images, 100, true),
+        (&final_images, 100, false),
+        (&final_images, 37, false),
+        (&final_images, 37, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Each acquired surface can start with completely different pixels.
+        let surface =
+            renderer
+                .shared
+                .as_ref()
+                .unwrap()
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("test swapchain image"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+        let view = surface.create_view(&Default::default());
+        let frame = grid(window, registry, highlight, None, Vector::ZERO);
+        let prepared = renderer.prepare_scene_submission(&frame).unwrap();
+        let stats = renderer
+            .submit_swapchain_scene(window, prepared, format, &surface, &view)
+            .unwrap();
+        assert_eq!(stats.queue_submit_count, 1);
+        assert_eq!(
+            renderer.frame_resources.target_contents[&window]
+                .target
+                .is_none(),
+            direct
+        );
+        match index {
+            1 | 5 => assert!(matches!(last_region(), RedrawRegion::Partial(_))),
+            6 => assert_eq!(last_region(), RedrawRegion::Nothing),
+            _ => assert_eq!(last_region(), RedrawRegion::Full),
+        }
+        let prepared = reference.prepare_scene_submission(&frame).unwrap();
+        reference
+            .submit_prepared_scene(prepared, format, &reference_view)
+            .unwrap();
+        let read = |renderer: &WgpuRenderer, target: &wgpu::Texture| {
+            renderer
+                .readback_target_bytes(target, size, 4, "swapchain comparison")
+                .unwrap()
+        };
+        assert!(
+            read(&renderer, &surface)
+                == read(&reference, &reference.offscreen_targets[&window].texture),
+            "swapchain pixels differ on frame {index}"
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn partial_redraw_matches_full_redraw_through_edits_removals_and_moves() {
     let window = WindowId::new(9300);
     let images = Arc::new(ImageRegistry::new());

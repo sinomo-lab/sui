@@ -111,11 +111,11 @@ impl FrameInputs {
     }
 }
 
-/// What a persistent target last showed.
+/// What a frame showed, and whether a persistent texture still holds it.
 #[derive(Debug, Clone)]
 pub(crate) struct TargetContents {
-    /// The texture drawn into; state from one target never describes
-    /// another, such as after a window switches between SDR and HDR output.
+    /// None for a direct swapchain draw. Its placements can predict
+    /// damage, but no texture can reuse those pixels.
     pub(crate) target: Option<wgpu::Texture>,
     pub(crate) inputs: FrameInputs,
     pub(crate) placements: Vec<FragmentPlacement>,
@@ -141,6 +141,36 @@ pub(crate) fn plan_redraw(
     if previous.target.is_none() || previous.target != current.target {
         return RedrawRegion::Full;
     }
+    changed_region(previous, current)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwapchainRedraw {
+    Direct,
+    Persistent(RedrawRegion),
+}
+
+/// A full redraw can go straight to the acquired surface. Keep tracking
+/// the last frame's placements so the first small edit after a run of full
+/// redraws repopulates the persistent target, then partial redraws resume.
+pub(crate) fn plan_swapchain_redraw(
+    previous: Option<&TargetContents>,
+    current: &TargetContents,
+    persistent: &wgpu::Texture,
+) -> SwapchainRedraw {
+    let Some(previous) = previous else {
+        return SwapchainRedraw::Persistent(RedrawRegion::Full);
+    };
+    match changed_region(previous, current) {
+        RedrawRegion::Full => SwapchainRedraw::Direct,
+        region if previous.target.as_ref() == Some(persistent) => {
+            SwapchainRedraw::Persistent(region)
+        }
+        _ => SwapchainRedraw::Persistent(RedrawRegion::Full),
+    }
+}
+
+fn changed_region(previous: &TargetContents, current: &TargetContents) -> RedrawRegion {
     if !previous.inputs.same_as(&current.inputs) {
         return RedrawRegion::Full;
     }

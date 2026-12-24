@@ -551,28 +551,34 @@ impl WgpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
         persistent_target: Option<(sui_core::WindowId, &wgpu::Texture)>,
     ) -> Result<RendererFrameStats> {
-        let pass_encode_started = self.runtime_diagnostics_enabled.then(Instant::now);
-        // A target that keeps its pixels between frames only needs what
-        // changed since the frame it shows.
         let region = match persistent_target {
             Some((window, texture)) => {
                 prepared.contents.target = Some(texture.clone());
-                let region = plan_redraw(
+                plan_redraw(
                     self.frame_resources.target_contents.get(&window),
                     &prepared.contents,
-                );
-                let contents = crate::damage::TargetContents {
-                    target: prepared.contents.target.clone(),
-                    inputs: prepared.contents.inputs.clone(),
-                    placements: std::mem::take(&mut prepared.contents.placements),
-                };
-                self.frame_resources
-                    .target_contents
-                    .insert(window, contents);
-                region
+                )
             }
             None => RedrawRegion::Full,
         };
+        self.encode_scene_region(&mut prepared, target_format, view, encoder, region)?;
+        if let Some((window, _)) = persistent_target {
+            self.frame_resources
+                .target_contents
+                .insert(window, prepared.contents);
+        }
+        Ok(prepared.frame_stats)
+    }
+
+    pub(crate) fn encode_scene_region(
+        &mut self,
+        prepared: &mut PreparedSceneSubmission,
+        target_format: wgpu::TextureFormat,
+        view: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        region: RedrawRegion,
+    ) -> Result<()> {
+        let pass_encode_started = self.runtime_diagnostics_enabled.then(Instant::now);
         #[cfg(test)]
         LAST_REDRAW_REGION.with(|last| last.set(Some(region)));
         let pass_count = if region == RedrawRegion::Nothing {
@@ -660,10 +666,9 @@ impl WgpuRenderer {
             .map(|started| started.elapsed().as_micros() as u64)
             .unwrap_or(0);
 
-        let mut frame_stats = prepared.frame_stats;
-        frame_stats.pass_encode_time_us = pass_encode_time_us;
-        frame_stats.pass_count = pass_count.max(1);
-        Ok(frame_stats)
+        prepared.frame_stats.pass_encode_time_us = pass_encode_time_us;
+        prepared.frame_stats.pass_count = pass_count.max(1);
+        Ok(())
     }
 }
 

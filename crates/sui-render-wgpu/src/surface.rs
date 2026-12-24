@@ -1,5 +1,7 @@
 use crate::WgpuRenderer;
+use crate::damage::{RedrawRegion, SwapchainRedraw, plan_swapchain_redraw};
 use crate::diagnostics::RendererFrameStats;
+use crate::draw::PreparedSceneSubmission;
 use crate::output::ColorManagementMode;
 use crate::output::DisplayCapabilities;
 use crate::output::OutputStrategy;
@@ -54,6 +56,59 @@ impl WgpuRenderer {
         Ok(())
     }
 
+    pub(crate) fn submit_swapchain_scene(
+        &mut self,
+        window: WindowId,
+        mut prepared: PreparedSceneSubmission,
+        format: wgpu::TextureFormat,
+        surface: &wgpu::Texture,
+        view: &wgpu::TextureView,
+    ) -> Result<RendererFrameStats> {
+        let size = prepared.framebuffer_size;
+        let (persistent_view, texture) = self.ensure_swapchain_frame(window, size, format)?;
+        let plan = plan_swapchain_redraw(
+            self.frame_resources.target_contents.get(&window),
+            &prepared.contents,
+            &texture,
+        );
+        let mut encoder = self.frame_encoder();
+        match plan {
+            SwapchainRedraw::Direct => {
+                self.encode_scene_region(
+                    &mut prepared,
+                    format,
+                    view,
+                    &mut encoder,
+                    RedrawRegion::Full,
+                )?;
+            }
+            SwapchainRedraw::Persistent(region) => {
+                self.encode_scene_region(
+                    &mut prepared,
+                    format,
+                    &persistent_view,
+                    &mut encoder,
+                    region,
+                )?;
+                encoder.copy_texture_to_texture(
+                    texture.as_image_copy(),
+                    surface.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                prepared.contents.target = Some(texture);
+            }
+        }
+        self.submit_frame_encoder(encoder, &mut prepared.frame_stats);
+        self.frame_resources
+            .target_contents
+            .insert(window, prepared.contents);
+        Ok(prepared.frame_stats)
+    }
+
     pub(crate) fn render_surface(
         &mut self,
         frame: &SceneFrame,
@@ -62,7 +117,7 @@ impl WgpuRenderer {
         self.ensure_shared(None)?;
         self.resize_surface(frame.window_id, size)?;
 
-        let prepared = self.prepare_scene_submission(frame)?;
+        let mut prepared = self.prepare_scene_submission(frame)?;
 
         let Some((frame_texture, suboptimal, surface_acquire_time_us)) =
             self.acquire_surface_texture(frame.window_id, size)?
@@ -89,7 +144,18 @@ impl WgpuRenderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut frame_stats = if output_transform_requires_intermediate(strategy) {
+        let intermediate = output_transform_requires_intermediate(strategy);
+        if !intermediate {
+            // Damage comparisons must use the fit of this surface, even
+            // when the last window drawn on the device used another fit.
+            let fit = crate::output::SdrFit::for_tone_mapping(tone_mapping);
+            self.shared
+                .as_mut()
+                .expect("renderer shared state initialized")
+                .sdr_fit = fit;
+            prepared.contents.inputs.sdr_fit = fit;
+        }
+        let mut frame_stats = if intermediate {
             let intermediate_view = self.ensure_intermediate_target(frame.window_id, size)?;
             let (intermediate_format, intermediate_texture) = self
                 .intermediate_targets
@@ -124,38 +190,14 @@ impl WgpuRenderer {
                 .usage()
                 .contains(wgpu::TextureUsages::COPY_DST)
         {
-            // The swapchain does not keep pixels between frames, so redraw
-            // only what changed in a persistent frame and copy it over.
-            self.shared
-                .as_mut()
-                .expect("renderer shared state initialized")
-                .sdr_fit = crate::output::SdrFit::for_tone_mapping(tone_mapping);
-            let (persistent_view, persistent_texture) =
-                self.ensure_swapchain_frame(frame.window_id, size, format)?;
-            let mut encoder = self.frame_encoder();
-            let mut frame_stats = self.encode_prepared_scene(
+            self.submit_swapchain_scene(
+                frame.window_id,
                 prepared,
                 format,
-                &persistent_view,
-                &mut encoder,
-                Some((frame.window_id, &persistent_texture)),
-            )?;
-            encoder.copy_texture_to_texture(
-                persistent_texture.as_image_copy(),
-                frame_texture.texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.submit_frame_encoder(encoder, &mut frame_stats);
-            frame_stats
+                &frame_texture.texture,
+                &view,
+            )?
         } else {
-            self.shared
-                .as_mut()
-                .expect("renderer shared state initialized")
-                .sdr_fit = crate::output::SdrFit::for_tone_mapping(tone_mapping);
             // The swapchain does not keep pixels between frames, and the
             // persistent target no longer shows the latest frame.
             self.frame_resources

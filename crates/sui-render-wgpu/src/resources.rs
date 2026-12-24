@@ -34,8 +34,7 @@ pub(crate) struct FrameResources {
         HashMap<sui_core::WindowId, HashMap<crate::retained::RetainedPacketId, FragmentBuffers>>,
     pub(crate) output_transforms: HashMap<sui_core::WindowId, crate::output::CachedOutputTransform>,
     pub(crate) fragment_translations: HashMap<sui_core::WindowId, FragmentTranslationBuffer>,
-    /// What each window's persistent scene target shows, so the next frame
-    /// can redraw only what changed.
+    /// What each window drew last and whether its pixels can be reused.
     pub(crate) target_contents: HashMap<sui_core::WindowId, crate::damage::TargetContents>,
     /// Each packet's normalized-device bounds, kept until its geometry
     /// changes.
