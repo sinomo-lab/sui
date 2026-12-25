@@ -37,6 +37,7 @@ use crate::animation_demo::{ANIMATION_DEMO_TAB_LABEL, build_animation_demo};
 use crate::command_demo::{self, COMMAND_DEMO_TAB_LABEL, CommandDemoState, build_command_demo};
 #[cfg(test)]
 use crate::command_demo::{COMMAND_DEMO_SCROLL_NAME, SEND_LABEL};
+use crate::crt_monitor::build_monitor;
 #[cfg(test)]
 use crate::drag_drop_demo::DRAG_DROP_DEMO_SCROLL_NAME;
 use crate::drag_drop_demo::{DRAG_DROP_TAB_LABEL, build_drag_drop_demo};
@@ -92,6 +93,7 @@ const TEXT_RENDERING_TAB_LABEL: &str = "Text rendering";
 const TEXT_SHAPING_TAB_LABEL: &str = "Scripts and shaping";
 const TEXT_EDITOR_TAB_LABEL: &str = "Text editor";
 const MARKDOWN_RENDER_TAB_LABEL: &str = "Rich documents";
+const CRT_TAB_LABEL: &str = "CRT monitor";
 const HDR_VALIDATION_TAB_LABEL: &str = "HDR validation";
 const DEV_SHELL_TOOLBAR_HEIGHT: f32 = 44.0;
 const DEV_SHELL_LOGO_BUTTON_SIZE: f32 = 32.0;
@@ -1385,6 +1387,14 @@ fn build_dev_demo_entries(
             build_editorial_demo,
         ),
         DevDemo::lazy(
+            CRT_TAB_LABEL,
+            "Type on a green phosphor screen and toggle scanlines, glow, and curvature.",
+            IconGlyph::Monitor,
+            DecorativeHue::Green,
+            // Leave room for the prompt below the demo toolbar.
+            || build_monitor(17., 24.),
+        ),
+        DevDemo::lazy(
             HDR_VALIDATION_TAB_LABEL,
             "Headroom, highlight fitting, wide gamut, and banding, with capture.",
             IconGlyph::Sun,
@@ -1447,6 +1457,7 @@ pub(crate) fn dev_demo_label_for_slug(slug: &str) -> Option<&'static str> {
         "commands" | "command-routing" | "application-commands" => Some(COMMAND_DEMO_TAB_LABEL),
         "shrinkwrap" | "shrinkwrap-chat" => Some(SHRINKWRAP_TAB_LABEL),
         "editorial" | "editorial-engine" => Some(EDITORIAL_TAB_LABEL),
+        "crt" | "crt-monitor" => Some(CRT_TAB_LABEL),
         "text-rendering" | "text-comparison" | "comparison-surface" => {
             Some(TEXT_RENDERING_TAB_LABEL)
         }
@@ -6583,6 +6594,40 @@ final_max_luminance={final_max_luminance}
         println!(
             "DEV_WORKSPACE_PAGE_OPEN_BENCHMARK startup_ms={startup_ms:.3} layout_first_open_ms={layout_open_ms:.3} rich_document_first_open_ms={rich_document_open_ms:.3}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn crt_monitor_filters_a_live_editor_and_keeps_edits_across_tabs() -> Result<()> {
+        let app = TestApp::new(|| build_dev_application().build())?;
+        let window = app.main_window()?;
+        let button = |name: &str| window.get_by_role(SemanticsRole::Button).with_name(name);
+        let editor = window
+            .get_by_role(SemanticsRole::TextInput)
+            .with_name("Terminal buffer");
+        editor.expect().to_be_hidden()?;
+        open_dev_shell_demo(&window, CRT_TAB_LABEL)?;
+        let original = semantic_text_value(&window, SemanticsRole::TextInput, "Terminal buffer");
+        assert!(original.contains("HELLO, SUI!"));
+        let filtered = editor.capture_screenshot()?;
+        button("SCAN").click()?;
+        let plain = editor.capture_screenshot()?;
+        assert!(
+            filtered.pixels() != plain.pixels(),
+            "SCAN should change the screen"
+        );
+        editor.expect().to_have_value(&original)?;
+
+        button("CLEAR").click()?;
+        editor.expect().to_have_value("")?;
+        editor.fill("LIST")?;
+        button("Open demo").click()?;
+        editor.expect().to_be_hidden()?;
+        open_dev_shell_demo(&window, LAYOUT_TAB_LABEL)?;
+        button(CRT_TAB_LABEL).click()?;
+        editor.expect().to_have_value("LIST")?;
+        button("RESET").click()?;
+        editor.expect().to_have_value(original)?;
         Ok(())
     }
 

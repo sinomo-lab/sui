@@ -4,6 +4,9 @@ mod animation_demo;
 mod app;
 pub mod benchmarks;
 mod command_demo;
+// Keep the example self-contained in the published facade crate.
+#[path = "../../sui/examples/crt_monitor/mod.rs"]
+mod crt_monitor;
 mod demo_support;
 mod drag_drop_demo;
 mod editorial_demo;
@@ -3387,6 +3390,19 @@ mod tests {
 
         assert_eq!(mode.benchmark, Some(WebBenchmarkKind::DevWorkspace));
         assert_eq!(mode.dev_initial_demo.as_deref(), Some("paint"));
+    }
+
+    #[test]
+    fn crt_monitor_web_link_opens_the_editor_without_benchmark_mode() -> sui::Result<()> {
+        let mode = parse_web_launch_mode("?demo=crt");
+        assert_eq!(mode.benchmark, None);
+        let mut runtime = build_application_for_web_mode(&mode).build()?;
+        let frame = runtime.render(runtime.window_ids()[0])?;
+        assert!(frame.semantics.iter().any(|node| {
+            node.role == sui::SemanticsRole::TextInput
+                && node.name.as_deref() == Some("Terminal buffer")
+        }));
+        Ok(())
     }
 
     #[test]

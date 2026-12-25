@@ -1,6 +1,6 @@
 # Custom shaders and subtree effects
 
-[API guide](README.md) · [Custom widgets](custom-widgets.md) · [CRT example](../../crates/sui/examples/crt.rs)
+[API guide](README.md) · [Custom widgets](custom-widgets.md) · [CRT example](../../crates/sui/examples/crt_monitor/mod.rs)
 
 Applications can draw a procedural rectangle or filter a live widget
 subtree with the same WGSL function. SUI manages the device, texture lifetime,
@@ -131,7 +131,8 @@ bound the cost of a shader or guarantee that a loop terminates.
   procedural quads can share a draw. A fully reused frame needs no shader
   pass.
 
-Run the [CRT example](../../crates/sui/examples/crt.rs) with
+Open **CRT monitor** in the demo app or run the
+[standalone example](../../crates/sui/examples/crt.rs) with
 `cargo run -p sinomo-ui --example crt --release`. The screen samples an
 ordinary `TextArea` for curvature, glow, and scanlines. **SCAN** toggles the
 effect, **CLEAR** empties the editor, and **RESET** restores the sample text.

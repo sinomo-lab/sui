@@ -45,9 +45,14 @@ cargo run -p sinomo-ui --example stateful_form
 
 ### CRT monitor
 
-[`crt.rs`](../crates/sui/examples/crt.rs) draws a procedural grille with
-`PaintCtx::draw_custom_shader` and applies curvature, glow and scanlines to
-an editable `TextArea` with [`ShaderEffect`](api/shaders.md).
+Open **CRT monitor** in the [demo app](#demo-and-widget-book) or use
+`?demo=crt` in the browser. The [monitor widget](../crates/sui/examples/crt_monitor/mod.rs)
+draws a procedural grille with `PaintCtx::draw_custom_shader` and applies
+curvature, glow and scanlines to an editable `TextArea` with
+[`ShaderEffect`](api/shaders.md). **SCAN** toggles the effect, **CLEAR**
+empties the editor and **RESET** restores the sample text.
+
+To run the [standalone example](../crates/sui/examples/crt.rs), use
 
 ```bash
 cargo run -p sinomo-ui --example crt --release

@@ -73,6 +73,12 @@ A window that is being resized moves the mirror on the same schedule.
 `?semantic-dom=automation` and `?sui-debug=1` follow every frame, as tests
 that read the nodes need. `?canvas-only=1` turns the mirror off.
 
+Opening a demo directly
+
+Add `?demo=crt` to the page URL to open **CRT monitor** in the workspace.
+Type in the green display, use **SCAN** to toggle the shader, or press
+**CLEAR** and **RESET** to empty and restore the sample text.
+
 Benchmark mode
 
 The web build can launch focused benchmark surfaces by query string:
