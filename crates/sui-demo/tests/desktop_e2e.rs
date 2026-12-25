@@ -670,6 +670,19 @@ impl DesktopHarnessApp {
             return Ok(());
         };
 
+        // These hidden windows render offscreen. flush_pending_frames may
+        // already have serviced the request before winit delivers it. A
+        // duplicate redraw would replace the input frame's diagnostics
+        // with those of a fully cached frame.
+        if matches!(event, WinitWindowEvent::RedrawRequested)
+            && self
+                .windows
+                .get(&window_id)
+                .is_some_and(|w| !w.redraw_requested)
+        {
+            return Ok(());
+        }
+
         match event {
             WinitWindowEvent::CloseRequested => self.process_event(
                 event_loop,
