@@ -30,6 +30,9 @@ use crate::{
     NodeSizeMode, NodeWidgetRegistry, Viewport,
 };
 
+mod presentation;
+use presentation::{Picker, Presentation};
+
 const EDGE_HIT_RADIUS: f32 = 8.0;
 const EDGE_HIT_STEPS: usize = 24;
 
@@ -404,6 +407,9 @@ enum Interaction {
         pointer_id: u64,
         start_flow: Point,
         original_flow_bounds: Rect,
+        // Linear map from a model movement to its displayed movement in
+        // the graph's flow axes. Fixed-size nodes still follow the camera.
+        drag_axes: Option<sui_core::Transform>,
         last_pointer: Point,
         origins: Vec<(NodeId, Point)>,
     },
@@ -639,6 +645,10 @@ pub struct NodeGraph<N = (), E = ()> {
     edge_painter: Option<EdgePainter<E>>,
     node_widget_registry: NodeWidgetRegistry<N>,
     node_widgets: RetainedNodeWidgets<N>,
+    presentation: Presentation,
+    // Standalone surface queries can precede layout, or use a different
+    // viewport. Never replace the geometry being displayed with a query.
+    query_presentation: std::cell::Cell<Presentation>,
     world_layer: WidgetPod,
     world_layer_active: bool,
     node_world_layers: [WidgetPod; 2],
@@ -690,6 +700,8 @@ where
             edge_painter: None,
             node_widget_registry: NodeWidgetRegistry::new(),
             node_widgets: RetainedNodeWidgets::default(),
+            presentation: Presentation::default(),
+            query_presentation: std::cell::Cell::default(),
             world_layer: WidgetPod::new(GraphWorldLayerMarker),
             world_layer_active: false,
             node_world_layers: [
@@ -807,6 +819,12 @@ where
         self
     }
 
+    fn registry_mut(&mut self) -> &mut NodeWidgetRegistry<N> {
+        self.presentation = Presentation::default();
+        self.query_presentation.take();
+        &mut self.node_widget_registry
+    }
+
     /// Register a retained custom widget for nodes whose [`Node::kind`]
     /// matches `kind`.
     ///
@@ -817,12 +835,12 @@ where
         F: FnMut(&NodeId, crate::NodeSignal<N>) -> W + 'static,
         W: Widget + 'static,
     {
-        self.node_widget_registry.register(kind, factory);
+        self.registry_mut().register(kind, factory);
         self
     }
 
     pub fn node_types(mut self, registry: NodeWidgetRegistry<N>) -> Self {
-        self.node_widget_registry = registry;
+        *self.registry_mut() = registry;
         self
     }
 
@@ -833,7 +851,19 @@ where
         kind: impl Into<String>,
         behavior: CanvasZoomBehavior,
     ) -> Self {
-        self.node_widget_registry.set_zoom_behavior(kind, behavior);
+        self.registry_mut().set_zoom_behavior(kind, behavior);
+        self
+    }
+
+    /// Override the body and retained subtree's hit region for one node
+    /// kind. The resolver receives absolute flow bounds. A retained root
+    /// can also supply its own [`Widget::hit_test_region`] after arrangement.
+    pub fn node_hit_region(
+        mut self,
+        kind: impl Into<String>,
+        region: impl Fn(&Node<N>, Rect) -> sui_runtime::HitRegion + 'static,
+    ) -> Self {
+        self.registry_mut().set_hit_region(kind, region);
         self
     }
 
@@ -841,8 +871,36 @@ where
         self.state.clone()
     }
 
+    fn picker<'g>(&self, snapshot: &'g GraphSnapshot<N, E>, bounds: Rect) -> Picker<'g, '_, N, E> {
+        Picker {
+            snapshot,
+            bounds,
+            presentation: &self.presentation,
+            widgets: Some(&self.node_widgets),
+        }
+    }
+
+    /// Pick using this view's zoom policies, node regions and mounted
+    /// widgets. The position and bounds use the graph's event coordinates.
     pub fn hit_test(&self, bounds: Rect, position: Point) -> NodeGraphHit {
-        node_graph_hit_test(&self.state.snapshot(), bounds, position)
+        let snapshot = self.state.snapshot();
+        let picker = self.picker(&snapshot, bounds);
+        if !self.node_widget_registry.has_overrides()
+            || self.presentation.is_current(&snapshot, bounds)
+        {
+            return picker.hit_test(position);
+        }
+        let mut view = self.query_presentation.take();
+        if !view.is_current(&snapshot, bounds) {
+            view = Presentation::resolve(&snapshot, bounds, &self.node_widget_registry);
+        }
+        let hit = Picker {
+            presentation: &view,
+            ..picker
+        }
+        .hit_test(position);
+        self.query_presentation.set(view);
+        hit
     }
 
     /// Convert this interactive graph into a paint-only surface. Retained
@@ -1206,7 +1264,9 @@ where
             .config
             .connection_radius
             .max(handle_hit_radius(snapshot.viewport.zoom));
-        let hit = nearest_handle(snapshot, bounds, position, kind, radius);
+        let hit = self
+            .picker(snapshot, bounds)
+            .nearest_handle(position, kind, radius);
         self.hovered_handle = hit
             .as_ref()
             .map(|hit| (hit.node.id.clone(), hit.handle.id.clone(), hit.handle.kind));
@@ -1295,24 +1355,27 @@ where
                         .map(FocusedElement::Edge)
                 })
         });
-        let located = match element {
-            Some(FocusedElement::Node(id)) => snapshot
-                .graph
-                .absolute_node_bounds(&id)
-                .map(|flow| (NodeGraphHit::Node(id), flow)),
-            Some(FocusedElement::Edge(id)) => snapshot
-                .spatial
-                .edge_bounds(&id)
-                .map(|flow| (NodeGraphHit::Edge(id), flow)),
-            None => None,
-        };
-        match located {
-            Some((target, flow)) => (
-                target,
-                center(snapshot.viewport.flow_rect_to_screen(bounds, flow)),
-            ),
-            None => (NodeGraphHit::Pane, center(bounds)),
+        let center_on_screen = |flow| center(snapshot.viewport.flow_rect_to_screen(bounds, flow));
+        match element {
+            Some(FocusedElement::Node(id)) => {
+                if let Some(node) = self.presentation.get(&id) {
+                    return (NodeGraphHit::Node(id), center(node.screen));
+                }
+                if let Some(flow) = snapshot.spatial.node_bounds(&id) {
+                    return (NodeGraphHit::Node(id), center_on_screen(flow));
+                }
+            }
+            Some(FocusedElement::Edge(id)) => {
+                if let Some(edge) = self.presentation.edge(&id) {
+                    return (NodeGraphHit::Edge(id), edge.midpoint);
+                }
+                if let Some(flow) = snapshot.spatial.edge_bounds(&id) {
+                    return (NodeGraphHit::Edge(id), center_on_screen(flow));
+                }
+            }
+            None => {}
         }
+        (NodeGraphHit::Pane, center(bounds))
     }
 
     fn paint_retained_edge_world(
@@ -1350,7 +1413,12 @@ where
                 })
                 .collect::<HashMap<_, _>>();
             for edge in &snapshot.graph.edges {
-                if !edge_is_retained_world_candidate(edge, self.hovered_edge.as_ref(), focused_edge)
+                if self.presentation.edge(&edge.id).is_some()
+                    || !edge_is_retained_world_candidate(
+                        edge,
+                        self.hovered_edge.as_ref(),
+                        focused_edge,
+                    )
                 {
                     continue;
                 }
@@ -1451,7 +1519,7 @@ where
                 if !edge.animated || edge.hidden {
                     return None;
                 }
-                let geometry = edge_geometry(&snapshot.graph, edge, snapshot.viewport, bounds)?;
+                let geometry = self.presentation.edge_geometry(snapshot, edge, bounds)?;
                 // The spatial query includes an interaction margin; do not animate
                 // edges that cannot contribute any pixels to the clipped viewport.
                 geometry
@@ -1563,6 +1631,16 @@ where
         self
     }
 
+    /// Set the body and subtree mask, as in [`NodeGraph::node_hit_region`].
+    pub fn node_hit_region(
+        mut self,
+        kind: impl Into<String>,
+        region: impl Fn(&Node<N>, Rect) -> sui_runtime::HitRegion + 'static,
+    ) -> Self {
+        self.graph = self.graph.node_hit_region(kind, region);
+        self
+    }
+
     pub fn state_handle(&self) -> NodeGraphState<N, E> {
         self.graph.state_handle()
     }
@@ -1593,6 +1671,10 @@ where
     E: Clone + PartialEq + Default + 'static,
 {
     fn event(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
+
+    fn depends_on_global_position(&self) -> bool {
+        self.graph.depends_on_global_position()
+    }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         <NodeGraph<N, E> as Widget>::measure(&mut self.graph, ctx, constraints)
@@ -1778,7 +1860,11 @@ where
             self.last_primary_down =
                 (!is_double_click).then_some((ctx.current_time(), pointer.position));
             if is_double_click && config.zoom_on_double_click {
-                if let Some(node) = hit_node(&snapshot, ctx.bounds(), pointer.position) {
+                if let Some(node) = self
+                    .picker(&snapshot, ctx.bounds())
+                    .nodes_at(pointer.position, None, false)
+                    .node
+                {
                     self.emit(NodeGraphEvent::NodeDoubleClicked {
                         id: node.id.clone(),
                         position: pointer.position,
@@ -1867,17 +1953,13 @@ where
                     && ctx.bounds().contains(pointer.position) =>
             {
                 let bounds = ctx.bounds();
-                let resize_hit = hit_resize_handle(&snapshot, bounds, pointer.position);
-                let reconnect_hit = hit_reconnect_handle(&snapshot, bounds, pointer.position);
-                let source_hit = hit_handle(
-                    &snapshot,
-                    bounds,
+                let picker = self.picker(&snapshot, bounds);
+                let hits = picker.nodes_at(
                     pointer.position,
                     Some(HandleKind::Source),
+                    config.nodes_resizable,
                 );
-                if config.nodes_resizable
-                    && let Some(hit) = resize_hit
-                {
+                if let Some(hit) = hits.resize {
                     // The whole resize is one undo step.
                     self.state.begin_undo_group();
                     self.interaction = Some(Interaction::ResizeNode {
@@ -1893,7 +1975,7 @@ where
                         direction: hit.direction,
                     });
                 } else if config.edges_reconnectable
-                    && let Some(hit) = reconnect_hit
+                    && let Some(hit) = picker.reconnect_at(pointer.position)
                 {
                     let mut base = snapshot.graph.as_ref().clone();
                     base.remove_edge(&hit.edge.id);
@@ -1912,8 +1994,9 @@ where
                         endpoint: hit.endpoint,
                     });
                 } else if config.nodes_connectable
-                    && let Some(hit) =
-                        source_hit.filter(|hit| hit.node.connectable && hit.handle.connectable)
+                    && let Some(hit) = hits
+                        .handle
+                        .filter(|hit| hit.node.connectable && hit.handle.connectable)
                 {
                     self.end_connection();
                     self.interaction = Some(Interaction::Connect {
@@ -1930,7 +2013,7 @@ where
                         source: hit.node.id.clone(),
                         handle: hit.handle.id.clone(),
                     });
-                } else if let Some(node) = hit_node(&snapshot, bounds, pointer.position) {
+                } else if let Some(node) = hits.node {
                     let id = node.id.clone();
                     self.emit(NodeGraphEvent::NodeClicked {
                         id: id.clone(),
@@ -1964,16 +2047,30 @@ where
                             .map(|candidate| (candidate.id.clone(), candidate.position))
                             .collect::<Vec<_>>();
                         if !origins.is_empty() {
-                            let original_flow_bounds =
-                                dragged_subtree_bounds(&current.graph, &origins).unwrap_or_else(
-                                    || {
-                                        current
-                                            .graph
-                                            .node(&origins[0].0)
-                                            .and_then(|node| current.graph.node_bounds(node))
-                                            .unwrap_or(Rect::ZERO)
-                                    },
-                                );
+                            let drag_axes = self
+                                .presentation
+                                .transformed(&id)
+                                .filter(|p| !p.screen_space)
+                                .and_then(|p| {
+                                    current
+                                        .viewport
+                                        .transform(bounds)
+                                        .inverse()
+                                        .map(|inverse| p.transform.then(inverse))
+                                });
+                            let original_flow_bounds = dragged_subtree_bounds(
+                                &current,
+                                &self.presentation,
+                                bounds,
+                                &origins,
+                            )
+                            .unwrap_or_else(|| {
+                                current
+                                    .graph
+                                    .node(&origins[0].0)
+                                    .and_then(|node| current.graph.node_bounds(node))
+                                    .unwrap_or(Rect::ZERO)
+                            });
                             // The whole drag is one undo step.
                             self.state.begin_undo_group();
                             self.emit(NodeGraphEvent::NodeDragStarted(
@@ -1985,12 +2082,13 @@ where
                                     .viewport
                                     .screen_to_flow(bounds, pointer.position),
                                 original_flow_bounds,
+                                drag_axes,
                                 last_pointer: pointer.position,
                                 origins,
                             });
                         }
                     }
-                } else if let Some(edge) = hit_edge(&snapshot, bounds, pointer.position) {
+                } else if let Some(edge) = picker.edge_at(pointer.position) {
                     let id = edge.id.clone();
                     self.emit(NodeGraphEvent::EdgeClicked {
                         id: id.clone(),
@@ -2043,12 +2141,14 @@ where
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Move => {
                 let bounds = ctx.bounds();
                 let Some(interaction) = self.interaction.clone() else {
-                    let next_handle = hit_handle(&snapshot, bounds, pointer.position, None)
+                    let picker = self.picker(&snapshot, bounds);
+                    let hits = picker.nodes_at(pointer.position, None, false);
+                    let next_handle = hits
+                        .handle
                         .map(|hit| (hit.node.id.clone(), hit.handle.id.clone(), hit.handle.kind));
-                    let next_node =
-                        hit_node(&snapshot, bounds, pointer.position).map(|node| node.id.clone());
+                    let next_node = hits.node.map(|node| node.id.clone());
                     let next_edge = if next_node.is_none() {
-                        hit_edge(&snapshot, bounds, pointer.position).map(|edge| edge.id.clone())
+                        picker.edge_at(pointer.position).map(|edge| edge.id.clone())
                     } else {
                         None
                     };
@@ -2129,6 +2229,7 @@ where
                         pointer_id,
                         start_flow,
                         original_flow_bounds,
+                        drag_axes,
                         last_pointer,
                         origins,
                     } => {
@@ -2145,18 +2246,23 @@ where
                         {
                             post_pan_viewport.pan_by(delta);
                         }
-                        let mut flow_delta =
+                        let mut movement =
                             snapshot.viewport.screen_to_flow(bounds, pointer.position) - start_flow;
+                        let inverse = drag_axes.and_then(sui_core::Transform::inverse);
+                        let to_model = |delta| inverse.map_or(delta, |m| m.transform_vector(delta));
                         if let Some(grid) = config.snap_to_grid
                             && let Some((_, origin)) = origins.first()
                         {
-                            flow_delta = snap_point(*origin + flow_delta, grid) - *origin;
+                            let snapped = snap_point(*origin + to_model(movement), grid) - *origin;
+                            movement = drag_axes.map_or(snapped, |m| m.transform_vector(snapped));
                         }
-                        flow_delta = clamp_drag_delta_to_visible(
-                            flow_delta,
+                        // Clamp the displayed footprint, then store positions
+                        // back in model coordinates for undo and snapping.
+                        let flow_delta = to_model(clamp_drag_delta_to_visible(
+                            movement,
                             original_flow_bounds,
                             post_pan_viewport.visible_flow_rect(bounds),
-                        );
+                        ));
                         let mut changes = Vec::new();
                         self.state.update(|snapshot| {
                             for (id, origin) in &origins {
@@ -2180,6 +2286,7 @@ where
                             pointer_id,
                             start_flow,
                             original_flow_bounds,
+                            drag_axes,
                             last_pointer: pointer.position,
                             origins,
                         });
@@ -2193,9 +2300,11 @@ where
                         origin,
                     } => {
                         let delta = pointer.position - start;
-                        let flow_delta = Vector::new(
-                            delta.x / snapshot.viewport.zoom.max(0.001),
-                            delta.y / snapshot.viewport.zoom.max(0.001),
+                        let zoom = snapshot.viewport.zoom.max(0.001);
+                        let placement = self.presentation.transformed(&node);
+                        let flow_delta = placement.and_then(|p| p.inverse).map_or_else(
+                            || Vector::new(delta.x / zoom, delta.y / zoom),
+                            |inverse| inverse.transform_vector(delta),
                         );
                         if let Some(model) = snapshot.graph.node(&node) {
                             let (position, size) = resized_node_geometry(
@@ -2207,6 +2316,18 @@ where
                                 model.max_size,
                                 config.resize_keep_aspect_ratio || pointer.modifiers.shift,
                             );
+                            // The size of a screen-space node is in points, but
+                            // its upper-left anchor still moves in flow units.
+                            let position = if placement.is_some_and(|p| p.screen_space) {
+                                let offset =
+                                    Vector::new(origin.x * size.width, origin.y * size.height);
+                                let movement = position - original_bounds.origin - offset;
+                                original_bounds.origin
+                                    + Vector::new(movement.x / zoom, movement.y / zoom)
+                                    + offset
+                            } else {
+                                position
+                            };
                             if self.state.resize_node(&node, position, size) {
                                 self.emit(NodeGraphEvent::NodesChanged(vec![
                                     NodeChange::Dimensions {
@@ -2311,11 +2432,10 @@ where
                     Interaction::Pan { click_origin, .. } => {
                         self.emit(NodeGraphEvent::ViewportChangeEnded(self.state.viewport()));
                         if click_origin.is_some() && !cancelled {
-                            context_menu = Some(node_graph_hit_test(
-                                &snapshot,
-                                ctx.bounds(),
-                                pointer.position,
-                            ));
+                            context_menu = Some(
+                                self.picker(&snapshot, ctx.bounds())
+                                    .hit_test(pointer.position),
+                            );
                         }
                     }
                     Interaction::DragNodes { origins, .. } => {
@@ -2369,6 +2489,7 @@ where
                         self.state.update(|snapshot| {
                             apply_marquee_selection(
                                 snapshot.graph_mut(),
+                                &self.presentation,
                                 flow_selection,
                                 additive,
                                 config.selection_mode,
@@ -2815,6 +2936,12 @@ where
         let structure_changed = self
             .node_widgets
             .reconcile(&snapshot.graph.nodes, &mut self.node_widget_registry);
+        self.node_widgets.order_by(|id| {
+            snapshot
+                .spatial
+                .node_index(id)
+                .map(|index| node_paint_key(&snapshot, index))
+        });
         let mut measured_sizes = Vec::new();
         for node in snapshot.graph.nodes.iter().filter(|node| !node.hidden) {
             let Some(entry) = self.node_widgets.get_mut(&node.id) else {
@@ -2879,22 +3006,18 @@ where
         if snapshot.revisions.nodes != self.last_measured_nodes_revision {
             ctx.request_measure();
         }
-        let visible = snapshot.viewport.visible_flow_rect(bounds).inflate(
-            self.config.culling_margin / snapshot.viewport.zoom.max(0.001),
-            self.config.culling_margin / snapshot.viewport.zoom.max(0.001),
-        );
-        self.visible_node_indices = if self.config.cull_offscreen {
-            snapshot.spatial.query_node_indices(visible)
+        self.query_presentation.take();
+        self.presentation = Presentation::resolve(&snapshot, bounds, &self.node_widget_registry);
+        let visible = bounds.inflate(self.config.culling_margin, self.config.culling_margin);
+        if self.config.cull_offscreen {
+            self.visible_node_indices = self.presentation.nodes(&snapshot, bounds, visible);
+            self.visible_edge_indices = self.presentation.edges(&snapshot, bounds, visible);
         } else {
-            (0..snapshot.graph.nodes.len()).collect()
-        };
-        self.visible_edge_indices = if self.config.cull_offscreen {
-            snapshot.spatial.query_edge_indices(visible)
-        } else {
-            (0..snapshot.graph.edges.len()).collect()
-        };
-        sort_node_indices(&snapshot, &mut self.visible_node_indices);
-        sort_edge_indices(&snapshot, &mut self.visible_edge_indices);
+            self.visible_node_indices = (0..snapshot.graph.nodes.len()).collect();
+            self.visible_edge_indices = (0..snapshot.graph.edges.len()).collect();
+            sort_node_indices(&snapshot, &mut self.visible_node_indices);
+            sort_edge_indices(&snapshot, &mut self.visible_edge_indices);
+        }
 
         let foreground_start = node_foreground_start(&snapshot, &self.visible_node_indices);
         let (background_node_indices, foreground_node_indices) =
@@ -2941,29 +3064,38 @@ where
             .collect::<Vec<_>>();
         for id in leaving_node_widgets {
             if let Some(entry) = self.node_widgets.get_mut(&id) {
+                if let Some(mask) = &entry.mask {
+                    *mask.borrow_mut() = None;
+                }
+                entry.pod.set_inert(true);
                 entry.pod.arrange(ctx, Rect::ZERO);
             }
         }
 
-        let canvas_viewport = snapshot.viewport.to_canvas(bounds.size);
+        let uniform = snapshot
+            .viewport
+            .to_canvas(bounds.size)
+            .transform(bounds, Point::ZERO);
         for index in &self.visible_node_indices {
             let Some(node) = snapshot.graph.nodes.get(*index) else {
                 continue;
             };
+            if node.hidden {
+                continue;
+            }
             let Some(entry) = self.node_widgets.get_mut(&node.id) else {
                 continue;
             };
+            entry.pod.set_inert(false);
             let child_bounds = graph_node_bounds(&snapshot.graph, node);
-            let transform = self
-                .node_widget_registry
-                .zoom_behavior(&node.kind)
-                .transform(CanvasZoomContext {
-                    viewport: canvas_viewport,
-                    canvas_bounds: bounds,
-                    document_origin: Point::ZERO,
-                    content_bounds: child_bounds,
-                });
+            let placement = self.presentation.get(&node.id);
+            if let Some(mask) = &entry.mask {
+                *mask.borrow_mut() = placement.and_then(|p| p.region.clone());
+            }
+            let transform = placement.map_or(uniform, |p| p.transform);
             entry.pod.arrange_transformed(ctx, child_bounds, transform);
+            self.presentation
+                .include_widget_target(&snapshot, bounds, *index, &entry.pod, transform);
         }
         self.active_node_widgets = next_active_node_widgets;
         if self.visible_edge_indices.iter().any(|index| {
@@ -3011,6 +3143,7 @@ where
         let emphasis =
             |node: &Node<N>, handle: &Handle| self.handle_emphasis(&snapshot.graph, node, handle);
         let overlay = NodeOverlayOptions {
+            presentation: &self.presentation,
             appearance,
             theme: &theme,
             hovered_handle: self.hovered_handle.as_ref(),
@@ -3045,6 +3178,7 @@ where
             &self.visible_edge_indices,
             retained_edges.as_deref(),
             EdgePaintOptions {
+                presentation: &self.presentation,
                 appearance,
                 hovered_edge: self.hovered_edge.as_ref(),
                 theme: &theme,
@@ -3140,9 +3274,12 @@ where
             let mut node = SemanticsNode::new(
                 element_semantics_id(ctx.widget_id(), &element),
                 SemanticsRole::GenericContainer,
-                snapshot
-                    .viewport
-                    .flow_rect_to_screen(ctx.bounds(), flow_bounds),
+                self.presentation.node_rect(
+                    graph_node,
+                    snapshot.viewport,
+                    ctx.bounds(),
+                    flow_bounds,
+                ),
             );
             node.parent = Some(ctx.widget_id());
             node.name = Some(
@@ -3188,9 +3325,12 @@ where
                 .unwrap_or(&graph_node.label);
             let radius = handle_hit_radius(snapshot.viewport.zoom);
             for handle in &graph_node.handles {
-                let position = snapshot.viewport.flow_to_screen(
+                let position = self.presentation.handle_point(
+                    graph_node,
+                    handle,
+                    snapshot.viewport,
                     ctx.bounds(),
-                    handle_position(&snapshot.graph, graph_node, handle),
+                    graph_node_bounds(&snapshot.graph, graph_node),
                 );
                 let mut node = SemanticsNode::new(
                     handle_semantics_id(ctx.widget_id(), &graph_node.id, handle),
@@ -3239,9 +3379,19 @@ where
             let mut node = SemanticsNode::new(
                 element_semantics_id(ctx.widget_id(), &element),
                 SemanticsRole::GenericContainer,
-                snapshot
-                    .viewport
-                    .flow_rect_to_screen(ctx.bounds(), flow_bounds),
+                self.presentation.edge(&edge.id).map_or_else(
+                    || {
+                        snapshot
+                            .viewport
+                            .flow_rect_to_screen(ctx.bounds(), flow_bounds)
+                    },
+                    |geometry| {
+                        geometry
+                            .path
+                            .bounds()
+                            .inflate(EDGE_HIT_RADIUS, EDGE_HIT_RADIUS)
+                    },
+                ),
             );
             node.parent = Some(ctx.widget_id());
             node.name = Some(edge.aria_label.clone().unwrap_or_else(|| {
@@ -3270,6 +3420,12 @@ where
             };
             self.node_widgets.semantics_node(ctx, &graph_node.id);
         }
+    }
+
+    fn depends_on_global_position(&self) -> bool {
+        // The supplemental index holds points in the graph's event space.
+        // A translated graph must refresh them along with its child pods.
+        self.presentation.depends_on_origin()
     }
 
     fn accepts_focus(&self) -> bool {
@@ -3541,23 +3697,25 @@ fn select_all<N, E>(graph: &mut GraphModel<N, E>, changes: &mut ElementChanges) 
 
 fn apply_marquee_selection<N, E>(
     graph: &mut GraphModel<N, E>,
+    presentation: &Presentation,
     selection: Rect,
     additive: bool,
     mode: SelectionMode,
     changes: &mut ElementChanges,
 ) {
     for index in 0..graph.nodes.len() {
-        let bounds = {
+        let (selection, bounds) = {
             let node = &graph.nodes[index];
             if !node.selectable || node.hidden {
                 continue;
             }
-            graph_node_bounds(graph, node)
+            if let Some(placed) = presentation.transformed(&node.id) {
+                (presentation.project_rect(selection), placed.screen)
+            } else {
+                (selection, graph_node_bounds(graph, node))
+            }
         };
         let node = &mut graph.nodes[index];
-        if !node.selectable || node.hidden {
-            continue;
-        }
         let intersects = match mode {
             SelectionMode::Full => rect_contains_rect(selection, bounds),
             SelectionMode::Partial => bounds.intersection(selection).is_some(),
@@ -3580,7 +3738,12 @@ fn apply_marquee_selection<N, E>(
         .iter()
         .filter(|edge| edge.selectable && !edge.hidden)
         .map(|edge| {
-            let selected = edge_intersects_rect(graph, edge, selection, mode);
+            let selected = if let Some(edge) = presentation.edge(&edge.id) {
+                edge_intersects_rect(edge, presentation.project_rect(selection), mode)
+            } else {
+                edge_geometry(graph, edge, Viewport::default(), Rect::ZERO)
+                    .is_some_and(|geometry| edge_intersects_rect(&geometry, selection, mode))
+            };
             (edge.id.clone(), selected)
         })
         .collect::<Vec<_>>();
@@ -3600,16 +3763,7 @@ fn apply_marquee_selection<N, E>(
     }
 }
 
-fn edge_intersects_rect<N, E>(
-    graph: &GraphModel<N, E>,
-    edge: &Edge<E>,
-    selection: Rect,
-    mode: SelectionMode,
-) -> bool {
-    let bounds = Rect::new(0.0, 0.0, 1.0, 1.0);
-    let Some(geometry) = edge_geometry(graph, edge, Viewport::default(), bounds) else {
-        return false;
-    };
+fn edge_intersects_rect(geometry: &EdgeGeometry, selection: Rect, mode: SelectionMode) -> bool {
     match mode {
         SelectionMode::Full => {
             selection.contains(geometry.source) && selection.contains(geometry.target)
@@ -3696,118 +3850,20 @@ fn has_selected_ancestor<N, E>(graph: &GraphModel<N, E>, node: &Node<N>) -> bool
     false
 }
 
-fn hit_node<N, E>(
-    snapshot: &GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-) -> Option<&Node<N>> {
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let mut indices = snapshot.spatial.query_node_indices_at(flow_position);
-    sort_node_indices(snapshot, &mut indices);
-    indices
-        .into_iter()
-        .rev()
-        .filter_map(|index| snapshot.graph.nodes.get(index))
-        .find(|node| {
-            snapshot
-                .viewport
-                .flow_rect_to_screen(bounds, graph_node_bounds(&snapshot.graph, node))
-                .contains(position)
-        })
-}
-
-fn hit_resize_handle<N, E>(
-    snapshot: &GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-) -> Option<ResizeHit<'_, N>> {
-    let radius = 8.0;
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let flow_radius = radius / snapshot.viewport.zoom.max(0.001);
-    let query = Rect::new(
-        flow_position.x - flow_radius,
-        flow_position.y - flow_radius,
-        flow_radius * 2.0,
-        flow_radius * 2.0,
-    );
-    let mut indices = snapshot.spatial.query_node_indices(query);
-    sort_node_indices(snapshot, &mut indices);
-    indices
-        .into_iter()
-        .rev()
-        .filter_map(|index| snapshot.graph.nodes.get(index))
-        .filter(|node| node.selected && node.resizable && !node.hidden)
-        .find_map(|node| {
-            let rect = snapshot
-                .viewport
-                .flow_rect_to_screen(bounds, graph_node_bounds(&snapshot.graph, node));
-            resize_handle_points(rect)
-                .into_iter()
-                .find(|(_, handle)| vector_length(position - *handle) <= radius)
-                .map(|(direction, _)| ResizeHit { node, direction })
-        })
-}
-
-fn hit_reconnect_handle<N, E>(
-    snapshot: &GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-) -> Option<ReconnectHit<'_, E>> {
-    let radius = 10.0;
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let flow_radius = radius / snapshot.viewport.zoom.max(0.001);
-    let query = Rect::new(
-        flow_position.x - flow_radius,
-        flow_position.y - flow_radius,
-        flow_radius * 2.0,
-        flow_radius * 2.0,
-    );
-    let mut indices = snapshot.spatial.query_edge_indices(query);
-    sort_edge_indices(snapshot, &mut indices);
-    indices
-        .into_iter()
-        .rev()
-        .filter_map(|index| snapshot.graph.edges.get(index))
-        .filter(|edge| edge.selected && !edge.hidden)
-        .find_map(|edge| {
-            let geometry = edge_geometry(&snapshot.graph, edge, snapshot.viewport, bounds)?;
-            if edge.reconnectable.allows(HandleKind::Source)
-                && vector_length(position - geometry.source) <= radius
-            {
-                Some(ReconnectHit {
-                    edge,
-                    endpoint: HandleKind::Source,
-                    fixed_position: geometry.target,
-                    fixed_side: geometry.target_side,
-                })
-            } else if edge.reconnectable.allows(HandleKind::Target)
-                && vector_length(position - geometry.target) <= radius
-            {
-                Some(ReconnectHit {
-                    edge,
-                    endpoint: HandleKind::Target,
-                    fixed_position: geometry.source,
-                    fixed_side: geometry.source_side,
-                })
-            } else {
-                None
-            }
-        })
+fn node_paint_key<N, E>(snapshot: &GraphSnapshot<N, E>, index: usize) -> (i32, usize, bool, usize) {
+    let node = &snapshot.graph.nodes[index];
+    (
+        node.z_index,
+        node_depth_from_node(&snapshot.graph, node),
+        node.selected,
+        index,
+    )
 }
 
 fn sort_node_indices<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &mut [usize]) {
-    let mut keys = vec![(i32::MIN, 0, false, 0); snapshot.graph.nodes.len()];
-    for index in indices.iter().copied() {
-        if let Some(node) = snapshot.graph.nodes.get(index) {
-            keys[index] = (
-                node.z_index,
-                node_depth_from_node(&snapshot.graph, node),
-                node.selected,
-                index,
-            );
-        }
-    }
-    indices.sort_by_key(|index| keys.get(*index).copied().unwrap_or_default());
+    // Pointer queries usually return just a handful of candidates. Never
+    // allocate sort keys for the entire document for a local query.
+    indices.sort_by_cached_key(|&index| node_paint_key(snapshot, index));
 }
 
 fn node_foreground_start<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &[usize]) -> usize {
@@ -3877,167 +3933,24 @@ fn sort_edge_indices<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &mut [usize]
     });
 }
 
-fn hit_handle<'a, N, E>(
-    snapshot: &'a GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-    kind: Option<HandleKind>,
-) -> Option<HandleHit<'a, N>> {
-    let radius = handle_hit_radius(snapshot.viewport.zoom);
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let flow_radius = radius / snapshot.viewport.zoom.max(0.001);
-    let query = Rect::new(
-        flow_position.x - flow_radius,
-        flow_position.y - flow_radius,
-        flow_radius * 2.0,
-        flow_radius * 2.0,
-    );
-    let mut indices = snapshot.spatial.query_node_indices(query);
-    sort_node_indices(snapshot, &mut indices);
-    indices
-        .into_iter()
-        .rev()
-        .filter_map(|index| snapshot.graph.nodes.get(index))
-        .find_map(|node| {
-            if node.hidden {
-                return None;
-            }
-            node.handles.iter().find_map(|handle| {
-                if kind.is_some_and(|kind| kind != handle.kind) {
-                    return None;
-                }
-                let handle_position = snapshot
-                    .viewport
-                    .flow_to_screen(bounds, handle_position(&snapshot.graph, node, handle));
-                (vector_length(position - handle_position) <= radius).then_some(HandleHit {
-                    node,
-                    handle,
-                    position: handle_position,
-                })
-            })
-        })
-        .filter(|hit| !node_covered_at(snapshot, bounds, position, hit.node))
-}
-
-/// Whether a node stacked above `node` covers `position`, hiding whatever
-/// `node` shows there.
-fn node_covered_at<N, E>(
-    snapshot: &GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-    node: &Node<N>,
-) -> bool {
-    let Some(top) = hit_node(snapshot, bounds, position).filter(|top| top.id != node.id) else {
-        return false;
-    };
-    let index_of = |id: &NodeId| snapshot.graph.nodes.iter().position(|node| &node.id == id);
-    let (Some(top_index), Some(node_index)) = (index_of(&top.id), index_of(&node.id)) else {
-        return false;
-    };
-    let mut order = [node_index, top_index];
-    sort_node_indices(snapshot, &mut order);
-    order[1] == top_index
-}
-
-/// The nearest connectable handle of `kind` within `radius` screen pixels of
-/// `position`.
-fn nearest_handle<'a, N, E>(
-    snapshot: &'a GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-    kind: HandleKind,
-    radius: f32,
-) -> Option<HandleHit<'a, N>> {
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let flow_radius = radius / snapshot.viewport.zoom.max(0.001);
-    let query = Rect::new(
-        flow_position.x - flow_radius,
-        flow_position.y - flow_radius,
-        flow_radius * 2.0,
-        flow_radius * 2.0,
-    );
-    let mut nearest: Option<(f32, HandleHit<'a, N>)> = None;
-    for index in snapshot.spatial.query_node_indices(query) {
-        let Some(node) = snapshot.graph.nodes.get(index) else {
-            continue;
-        };
-        if node.hidden || !node.connectable {
-            continue;
-        }
-        for handle in node
-            .handles
-            .iter()
-            .filter(|handle| handle.kind == kind && handle.connectable)
-        {
-            let handle_position = snapshot
-                .viewport
-                .flow_to_screen(bounds, handle_position(&snapshot.graph, node, handle));
-            let distance = vector_length(position - handle_position);
-            if distance <= radius && nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
-                nearest = Some((
-                    distance,
-                    HandleHit {
-                        node,
-                        handle,
-                        position: handle_position,
-                    },
-                ));
-            }
-        }
-    }
-    nearest.map(|(_, hit)| hit)
-}
-
-/// Hit-test graph elements without invoking the built-in interaction system.
+/// Pick graph elements using only the model and its viewport. Use
+/// [`NodeGraph::hit_test`] or [`NodeGraphSurface::hit_test`] for a view
+/// that has registered widget shapes or non-uniform zoom policies.
 pub fn node_graph_hit_test<N, E>(
     snapshot: &GraphSnapshot<N, E>,
     bounds: Rect,
     position: Point,
 ) -> NodeGraphHit {
-    if let Some(hit) = hit_handle(snapshot, bounds, position, None) {
-        return NodeGraphHit::Handle {
-            node: hit.node.id.clone(),
-            handle: hit.handle.id.clone(),
-            kind: hit.handle.kind,
-        };
+    Picker {
+        snapshot,
+        bounds,
+        presentation: &Presentation::default(),
+        widgets: None,
     }
-    if let Some(node) = hit_node(snapshot, bounds, position) {
-        return NodeGraphHit::Node(node.id.clone());
-    }
-    if let Some(edge) = hit_edge(snapshot, bounds, position) {
-        return NodeGraphHit::Edge(edge.id.clone());
-    }
-    NodeGraphHit::Pane
+    .hit_test(position)
 }
 
-fn hit_edge<N, E>(
-    snapshot: &GraphSnapshot<N, E>,
-    bounds: Rect,
-    position: Point,
-) -> Option<&Edge<E>> {
-    let flow_position = snapshot.viewport.screen_to_flow(bounds, position);
-    let flow_radius = EDGE_HIT_RADIUS / snapshot.viewport.zoom.max(0.001);
-    let query = Rect::new(
-        flow_position.x - flow_radius,
-        flow_position.y - flow_radius,
-        flow_radius * 2.0,
-        flow_radius * 2.0,
-    );
-    let mut indices = snapshot.spatial.query_edge_indices(query);
-    sort_edge_indices(snapshot, &mut indices);
-    indices
-        .into_iter()
-        .rev()
-        .filter_map(|index| snapshot.graph.edges.get(index))
-        .find(|edge| {
-            if edge.hidden || !edge.selectable {
-                return false;
-            }
-            edge_geometry(&snapshot.graph, edge, snapshot.viewport, bounds)
-                .is_some_and(|geometry| edge_distance(&geometry, position) <= EDGE_HIT_RADIUS)
-        })
-}
-
+#[cfg(test)]
 fn handle_position<N, E>(graph: &GraphModel<N, E>, node: &Node<N>, handle: &Handle) -> Point {
     let bounds = graph_node_bounds(graph, node);
     handle_position_in_bounds(bounds, handle)
@@ -4713,6 +4626,7 @@ impl EdgeAnimationPath {
 }
 
 struct EdgePaintOptions<'a, E> {
+    presentation: &'a Presentation,
     appearance: ResolvedAppearance,
     hovered_edge: Option<&'a EdgeId>,
     theme: &'a DefaultTheme,
@@ -4742,6 +4656,7 @@ fn paint_edges<N, E>(
     options: EdgePaintOptions<'_, E>,
 ) {
     let EdgePaintOptions {
+        presentation,
         appearance,
         hovered_edge,
         theme,
@@ -4759,7 +4674,7 @@ fn paint_edges<N, E>(
         if retained_edges.is_some_and(|retained| retained.contains(&edge.id)) {
             continue;
         }
-        let Some(geometry) = edge_geometry(&snapshot.graph, edge, snapshot.viewport, bounds) else {
+        let Some(geometry) = presentation.edge_geometry(snapshot, edge, bounds) else {
             continue;
         };
         let hovered = hovered_edge == Some(&edge.id);
@@ -5133,14 +5048,33 @@ fn paint_nodes<N, E>(
         if node.hidden {
             continue;
         }
-        let rect = snapshot
-            .viewport
-            .flow_rect_to_screen(bounds, graph_node_bounds(&snapshot.graph, node));
+        let rect = overlay.presentation.node_rect(
+            node,
+            snapshot.viewport,
+            bounds,
+            graph_node_bounds(&snapshot.graph, node),
+        );
         if rect.intersection(bounds).is_none() {
             continue;
         }
         let hovered = hovered_node == Some(&node.id);
-        if custom_nodes.contains(&node.id) {
+        if let Some(placed) = overlay.presentation.transformed(&node.id) {
+            ctx.with_transform(placed.transform, |ctx| {
+                paint_default_node_body(
+                    ctx,
+                    node,
+                    placed.local,
+                    Viewport::default(),
+                    1.0,
+                    appearance,
+                    theme,
+                    hovered,
+                    false,
+                    &label_style,
+                );
+                custom_nodes.paint_node(ctx, &node.id);
+            });
+        } else if custom_nodes.contains(&node.id) {
             paint_default_node_body(
                 ctx,
                 node,
@@ -5239,6 +5173,7 @@ fn paint_default_node_body<N>(
 type HandleEmphasisFn<'a, N> = dyn Fn(&Node<N>, &Handle) -> HandleEmphasis + 'a;
 
 struct NodeOverlayOptions<'a, N> {
+    presentation: &'a Presentation,
     appearance: ResolvedAppearance,
     theme: &'a DefaultTheme,
     hovered_handle: Option<&'a (NodeId, HandleId, HandleKind)>,
@@ -5270,6 +5205,7 @@ fn paint_node_overlay<N, E>(
     options: NodeOverlayOptions<'_, N>,
 ) {
     let NodeOverlayOptions {
+        presentation,
         appearance,
         theme,
         hovered_handle,
@@ -5279,13 +5215,22 @@ fn paint_node_overlay<N, E>(
         emphasis,
     } = options;
     if node.selected || focused_node == Some(&node.id) {
-        ctx.stroke(
-            Path::rounded_rect(rect, 5.0),
-            appearance.selection,
-            StrokeStyle::new(2.25),
-        );
+        let outline = |ctx: &mut PaintCtx, rect| {
+            ctx.stroke(
+                Path::rounded_rect(rect, 5.0),
+                appearance.selection,
+                StrokeStyle::new(2.25),
+            )
+        };
+        if let Some(placed) = presentation.transformed(&node.id) {
+            ctx.push_transform(placed.transform);
+            outline(ctx, placed.local);
+            ctx.pop_transform();
+        } else {
+            outline(ctx, rect);
+        }
         if nodes_resizable && node.resizable {
-            for (_, point) in resize_handle_points(rect) {
+            for (_, point) in presentation.grips(&node.id, rect) {
                 let handle = Rect::new(point.x - 3.5, point.y - 3.5, 7.0, 7.0);
                 ctx.fill_rrect_bordered(
                     handle,
@@ -5300,9 +5245,13 @@ fn paint_node_overlay<N, E>(
         }
     }
     for handle in &node.handles {
-        let position = snapshot
-            .viewport
-            .flow_to_screen(bounds, handle_position(&snapshot.graph, node, handle));
+        let position = presentation.handle_point(
+            node,
+            handle,
+            snapshot.viewport,
+            bounds,
+            graph_node_bounds(&snapshot.graph, node),
+        );
         let radius = handle_paint_radius(snapshot.viewport.zoom);
         let hovered = hovered_handle.is_some_and(|(node_id, handle_id, kind)| {
             node_id == &node.id && handle_id == &handle.id && *kind == handle.kind
@@ -5614,27 +5563,37 @@ fn masked_auto_pan_delta(
 }
 
 fn dragged_subtree_bounds<N, E>(
-    graph: &GraphModel<N, E>,
+    snapshot: &GraphSnapshot<N, E>,
+    presentation: &Presentation,
+    bounds: Rect,
     origins: &[(NodeId, Point)],
 ) -> Option<Rect> {
-    let roots = origins
-        .iter()
-        .map(|(id, _)| id.clone())
-        .collect::<HashSet<_>>();
-    graph
+    let roots = origins.iter().map(|(id, _)| id).collect::<HashSet<_>>();
+    snapshot
+        .graph
         .nodes
         .iter()
         .filter(|node| {
-            let mut current = Some(&node.id);
-            while let Some(id) = current {
-                if roots.contains(id) {
+            let mut current = Some(*node);
+            while let Some(node) = current {
+                if roots.contains(&node.id) {
                     return true;
                 }
-                current = graph.node(id).and_then(|node| node.parent_id.as_ref());
+                current = node
+                    .parent_id
+                    .as_ref()
+                    .and_then(|id| snapshot.spatial.node_index(id))
+                    .and_then(|index| snapshot.graph.nodes.get(index));
             }
             false
         })
-        .filter_map(|node| graph.node_bounds(node))
+        .filter_map(|node| {
+            if let Some(placed) = presentation.transformed(&node.id) {
+                Some(snapshot.viewport.screen_rect_to_flow(bounds, placed.screen))
+            } else {
+                snapshot.spatial.node_bounds(&node.id)
+            }
+        })
         .reduce(Rect::union)
 }
 
@@ -5770,6 +5729,8 @@ mod tests {
     use sui_runtime::{Application, Runtime, WindowBuilder};
 
     use crate::NodeSignal;
+
+    mod picking;
 
     struct RetainedTestNode {
         node: NodeSignal<()>,
@@ -6141,7 +6102,15 @@ mod tests {
         let snapshot = GraphSnapshot::new(graph).viewport(viewport);
 
         assert_eq!(
-            hit_node(&snapshot, bounds, position).map(|node| node.id.clone()),
+            Picker {
+                snapshot: &snapshot,
+                bounds,
+                presentation: &Presentation::default(),
+                widgets: None
+            }
+            .nodes_at(position, None, false)
+            .node
+            .map(|node| node.id.clone()),
             Some(NodeId::from("front"))
         );
         assert_eq!(
@@ -6158,6 +6127,7 @@ mod tests {
 
         apply_marquee_selection(
             &mut graph,
+            &Presentation::default(),
             Rect::new(0.0, 0.0, 240.0, 160.0),
             true,
             SelectionMode::Partial,
@@ -6271,7 +6241,14 @@ mod tests {
                     assert!((drawn.midpoint.x - midpoint.x).abs() < 0.001);
                     assert!((drawn.midpoint.y - midpoint.y).abs() < 0.001);
                     assert_eq!(
-                        hit_edge(&zoomed, bounds, midpoint).map(|edge| &edge.id),
+                        Picker {
+                            snapshot: &zoomed,
+                            bounds,
+                            presentation: &Presentation::default(),
+                            widgets: None
+                        }
+                        .edge_at(midpoint)
+                        .map(|edge| &edge.id),
                         Some(&EdgeId::from("edge"))
                     );
                 }

@@ -50,6 +50,11 @@ painting and `shader_effect` or `shaderEffect` for a live child.
 - Rotated and sheared rectangles, gradients and clips keep their orientation
   through retained layers. On the web, pointer coordinates stay aligned
   when a browser reports CSS dimensions for a high-density canvas.
+- The vector editor keeps its rotation grip aligned with its target at
+  every zoom. The node editor respects custom widget hit regions and
+  positions ports, edges and selection grips using the displayed node.
+  Use [`node_hit_region`](docs/api/node-graphs.md#picking-custom-shapes)
+  to give a whole node kind a custom input shape.
 
 ### Custom widgets and painting
 

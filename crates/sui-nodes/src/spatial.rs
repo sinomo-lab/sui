@@ -77,7 +77,7 @@ impl GraphSpatialIndex {
         GraphSpatialIndexBuilder::new(graph, revision)
     }
 
-    fn empty(revision: u64) -> Self {
+    pub(crate) fn empty(revision: u64) -> Self {
         Self {
             cell_size: DEFAULT_CELL_SIZE,
             revision,
@@ -99,6 +99,10 @@ impl GraphSpatialIndex {
 
     pub fn node_bounds(&self, id: &NodeId) -> Option<Rect> {
         self.nodes.get(id).map(|entry| entry.bounds)
+    }
+
+    pub(crate) fn node_index(&self, id: &NodeId) -> Option<usize> {
+        self.nodes.get(id).map(|entry| entry.index)
     }
 
     pub fn edge_bounds(&self, id: &EdgeId) -> Option<Rect> {
@@ -215,7 +219,12 @@ impl GraphSpatialIndex {
         self.revision = revision;
     }
 
-    fn upsert_node_bounds<N>(&mut self, node: &Node<N>, index: usize, bounds: Option<Rect>) {
+    pub(crate) fn upsert_node_bounds<N>(
+        &mut self,
+        node: &Node<N>,
+        index: usize,
+        bounds: Option<Rect>,
+    ) {
         self.remove_node(&node.id);
         if node.hidden {
             return;
@@ -226,7 +235,7 @@ impl GraphSpatialIndex {
         self.insert_node_entry(node.id.clone(), bounds, index);
     }
 
-    fn insert_node_entry(&mut self, id: NodeId, bounds: Rect, index: usize) {
+    pub(crate) fn insert_node_entry(&mut self, id: NodeId, bounds: Rect, index: usize) {
         let cells = self.cells_for_rect(bounds);
         if let Some(cells) = &cells {
             for key in cells {
@@ -256,7 +265,7 @@ impl GraphSpatialIndex {
         self.insert_edge_entry(edge.id.clone(), bounds, index);
     }
 
-    fn insert_edge_entry(&mut self, id: EdgeId, bounds: Rect, index: usize) {
+    pub(crate) fn insert_edge_entry(&mut self, id: EdgeId, bounds: Rect, index: usize) {
         let cells = self.cells_for_rect(bounds);
         if let Some(cells) = &cells {
             for key in cells {

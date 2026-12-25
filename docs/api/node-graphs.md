@@ -97,6 +97,10 @@ layout is measured once in stable flow units; zoom transforms the complete
 subtree, including text, images, icons, controls, hit testing, and semantics.
 `NodeGraph::node_zoom_behavior` and `NodeWidgetRegistry::with_zoom_behavior`
 allow a node kind to remain screen-space or supply a custom Canvas transform.
+With `CanvasZoomBehavior::ScreenSpace`, the top-left anchor follows the viewport
+and the size stays in logical screen points. The graph places the node body,
+selection outline, resize grips, ports, connected edges and accessibility
+bounds using the same transform.
 
 `NodeGraph` combines this surface with SUI's built-in graph interaction model.
 Use `NodeGraphSurface` when rendering should be independent of those events.
@@ -105,9 +109,50 @@ widgets, but does not interpret pointer, keyboard, or semantic actions. Child
 widgets continue handling their own events normally.
 
 Applications with a different event model can wrap `NodeGraphSurface`, call
-`node_graph_hit_test` (or `NodeGraphSurface::hit_test`), and mutate the shared
-`NodeGraphState` through its public operations. `into_surface` and
+`NodeGraphSurface::hit_test`, and mutate the shared `NodeGraphState` through
+its public operations. `into_surface` and
 `into_interactive` convert between the convenience editor and paint-only forms.
+
+## Picking custom shapes
+
+An arranged node widget can implement [`Widget::hit_test_region`](custom-widgets.md#hit-testing-and-coordinate-spaces).
+The graph respects that shape when an event reaches the node body. To mask
+the entire retained subtree, or define a region for a custom painter, use
+`node_hit_region` on the graph or surface. A registry also accepts
+`set_hit_region` and `with_hit_region`.
+
+```rust
+use sui::prelude::*;
+use sui_nodes::prelude::*;
+
+let dot = Node::new("dot", Point::new(20., 20.), ())
+    .kind("round")
+    .size(Size::new(100., 100.));
+let state = NodeGraphState::<(), ()>::new(vec![dot], vec![])?;
+let graph = NodeGraph::new("Diagram", state)
+    .node_painter(|ctx, _, view| {
+        let b = view.bounds;
+        ctx.fill_rrect(b, [b.width() * 0.5; 4], Color::WHITE);
+    })
+    .node_hit_region("round", |_, bounds| HitRegion::ellipse(bounds));
+
+let bounds = Rect::new(0., 0., 500., 300.);
+assert_eq!(graph.hit_test(bounds, Point::new(24., 24.)), NodeGraphHit::Pane);
+assert_eq!(graph.hit_test(bounds, Point::new(70., 70.)), NodeGraphHit::Node("dot".into()));
+# Ok::<(), sui_nodes::GraphError>(())
+```
+
+The region resolver receives the node and its absolute flow rectangle,
+including any parent offset. Keep the resolver pure. Each view can reuse
+its result across queries. A registered region takes precedence for the
+graph body and gates child input. It leaves drawing unchanged. Misses can
+reach lower nodes and edges. Ports and resize grips keep separate targets.
+Marquee selection uses the displayed bounding rectangle.
+
+Use the graph or surface method with the bounds and pointer position from
+the same event space. The standalone `node_graph_hit_test` function has
+only a model snapshot and uses ordinary flow rectangles. It cannot see
+widget factories, per-view transforms or custom hit regions.
 
 ## Controlled state and snapshots
 
@@ -144,8 +189,9 @@ let state = NodeGraphState::from_snapshot(snapshot);
 ```
 
 Viewport culling is enabled by default. `NodeGraphConfig::culling_margin`
-retains a screen-space overscan around the viewport; offscreen retained widgets
-skip arrangement, painting, and semantics until they enter that range. Set
+retains a screen-space overscan around the viewport. Culled widgets keep
+their identity and state, but become inert and release focus and pointer
+capture. They rejoin input routing when they enter that range. Set
 `cull_offscreen` to `false` only when an application deliberately needs every
 element mounted into those phases.
 
@@ -156,8 +202,9 @@ changes. `retain_edge_world`, `retained_edge_world_min`, and
 `retained_edge_world_max` control the policy; the default range is 256 through
 4,096 edges. Smaller graphs avoid the fixed layer boundary, while larger graphs
 fall back to viewport culling instead of retaining one oversized packet. Custom
-edge painters always use the direct path. Retained markers scale uniformly with
-the Canvas viewport.
+edge painters always use the direct path. Edges attached to fixed-size or
+custom-transformed nodes follow their displayed ports on the direct path.
+Retained markers scale uniformly with the Canvas viewport.
 
 Built-in animated edge particles use a separate repaint layer. Animation ticks
 reuse the grid, nodes, labels, and static edge strokes; distance samples are

@@ -1597,6 +1597,15 @@ impl WidgetPod {
         self.layout_state.presentation_transform
     }
 
+    /// The widget's explicit input shape in its arranged coordinates.
+    /// A container with its own picking logic can use this to respect
+    /// holes in a child's target when an unhandled event bubbles up.
+    /// This queries the widget hook, without visiting descendants or
+    /// applying ancestor masks, transforms or pointer capture.
+    pub fn hit_test_region(&self) -> Option<HitRegion> {
+        self.widget.hit_test_region(self.bounds())
+    }
+
     pub fn set_bounds(&mut self, bounds: Rect) {
         let delta = bounds.origin - self.bounds().origin;
         crate::layout_work::record(|work| work.translations += u64::from(delta != Vector::ZERO));
