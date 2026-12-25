@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 use sui::{
     Border, InvalidationKind, InvalidationRequest, InvalidationTarget, KeyState, PointerButton,
@@ -236,39 +239,6 @@ impl VectorObject {
         ]
     }
 
-    fn contains(self, point: Point, zoom: f32) -> bool {
-        let Some(local) = self.document_to_local(point) else {
-            return false;
-        };
-        let bounds = self.local_bounds();
-        match self.kind {
-            VectorObjectKind::Ellipse => HitRegion::ellipse(bounds).contains(local),
-            VectorObjectKind::Artboard => {
-                HitRegion::rounded_rect(bounds, self.corner_radius).contains(local)
-            }
-            VectorObjectKind::Path => {
-                // Keep a usable target for thin strokes at every zoom.
-                let tolerance = (self.stroke_width * 2.0).max(10.0 / zoom.max(0.01));
-                let [start, ctrl1, ctrl2, end] = self.bezier_points();
-                if !vector_points_bounds(&[start, ctrl1, ctrl2, end])
-                    .inflate(tolerance, tolerance)
-                    .contains(local)
-                {
-                    return false;
-                }
-                let mut previous = start;
-                for step in 1..=48 {
-                    let current = vector_cubic_point(start, ctrl1, ctrl2, end, step as f32 / 48.0);
-                    if vector_distance_to_segment(local, previous, current) <= tolerance {
-                        return true;
-                    }
-                    previous = current;
-                }
-                false
-            }
-        }
-    }
-
     fn detail(self) -> String {
         match self.kind {
             VectorObjectKind::Artboard => {
@@ -298,13 +268,102 @@ enum VectorAlignment {
     Bottom,
 }
 
+// Placement changes independently of local shape geometry. In particular,
+// dragging, rotation and viewport zoom keep the same paths and hit samples.
+struct VectorItem {
+    object: VectorObject,
+    document: CanvasPlacement,
+    shape: OnceCell<VectorShape>,
+    outline: OnceCell<Path>,
+}
+
+enum VectorShape {
+    Artboard,
+    Ellipse { stroke: Path, fill: Path },
+    Stroke(CanvasPath),
+}
+
+impl VectorItem {
+    fn new(object: VectorObject) -> Self {
+        Self {
+            object,
+            document: CanvasPlacement::new(object.local_bounds(), object.local_to_document()),
+            shape: OnceCell::new(),
+            outline: OnceCell::new(),
+        }
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut VectorObject)) {
+        let before = self.object;
+        edit(&mut self.object);
+        let object = self.object;
+        if before.size != object.size
+            || before.center != object.center
+            || before.rotation_degrees != object.rotation_degrees
+        {
+            self.document = CanvasPlacement::new(object.local_bounds(), object.local_to_document());
+        }
+        if before.size != object.size {
+            self.outline.take();
+        }
+        if before.size != object.size
+            || before.kind != object.kind
+            || (object.kind == VectorObjectKind::Ellipse
+                && before.stroke_width != object.stroke_width)
+        {
+            self.shape.take();
+        }
+    }
+
+    fn shape(&self) -> &VectorShape {
+        self.shape.get_or_init(|| {
+            let object = self.object;
+            match object.kind {
+                VectorObjectKind::Artboard => VectorShape::Artboard,
+                VectorObjectKind::Ellipse => {
+                    let stroke = vector_ellipse_path(object);
+                    let fill = vector_ellipse_fill_path(object, object.stroke_width)
+                        .unwrap_or_else(|| stroke.clone());
+                    VectorShape::Ellipse { stroke, fill }
+                }
+                VectorObjectKind::Path => {
+                    let [start, ctrl1, ctrl2, end] = object.bezier_points();
+                    let mut path = Path::builder();
+                    path.move_to(start).cubic_to(ctrl1, ctrl2, end);
+                    VectorShape::Stroke(CanvasPath::new(path.build()))
+                }
+            }
+        })
+    }
+
+    fn contains(&self, point: Point, zoom: f32) -> bool {
+        let object = self.object;
+        let bounds = self.document.local_bounds();
+        match self.shape() {
+            VectorShape::Artboard => self.document.hit_test(
+                &HitRegion::rounded_rect(bounds, object.corner_radius),
+                point,
+            ),
+            VectorShape::Ellipse { .. } => {
+                self.document.hit_test(&HitRegion::ellipse(bounds), point)
+            }
+            VectorShape::Stroke(curve) => {
+                let radius = (object.stroke_width * 2.).max(10. / zoom.max(0.01));
+                self.document
+                    .screen_to_local(point)
+                    .is_some_and(|local| curve.hit_test_stroke(local, radius))
+            }
+        }
+    }
+}
+
 struct VectorDemoStateInner {
     selected_object: usize,
     // Visual layer order, frontmost first.
-    object_order: Vec<usize>,
+    object_order: [usize; VECTOR_OBJECT_LABELS.len()],
     object_visible: [bool; VECTOR_OBJECT_LABELS.len()],
     object_locked: [bool; VECTOR_OBJECT_LABELS.len()],
-    objects: [VectorObject; VECTOR_OBJECT_LABELS.len()],
+    objects: [VectorItem; VECTOR_OBJECT_LABELS.len()],
     fill_rule: usize,
 }
 
@@ -316,7 +375,7 @@ impl VectorDemoState {
                 object_order: vector_default_object_order(),
                 object_visible: [true; VECTOR_OBJECT_LABELS.len()],
                 object_locked: [true, false, false, false],
-                objects: vector_default_objects(),
+                objects: vector_default_objects().map(VectorItem::new),
                 fill_rule: 0,
             })),
         }
@@ -358,22 +417,21 @@ impl VectorDemoState {
         if from >= inner.object_order.len() || to >= inner.object_order.len() || from == to {
             return;
         }
-        let object = inner.object_order.remove(from);
-        inner.object_order.insert(to, object);
+        if from < to {
+            inner.object_order[from..=to].rotate_left(1);
+        } else {
+            inner.object_order[to..=from].rotate_right(1);
+        }
     }
 
-    fn object_order(&self) -> Vec<usize> {
-        self.inner.borrow().object_order.clone()
+    fn object_order(&self) -> [usize; VECTOR_OBJECT_LABELS.len()] {
+        self.inner.borrow().object_order
     }
 
-    fn object_paint_order(&self) -> Vec<usize> {
-        self.inner
-            .borrow()
-            .object_order
-            .iter()
-            .rev()
-            .copied()
-            .collect()
+    fn object_paint_order(&self) -> [usize; VECTOR_OBJECT_LABELS.len()] {
+        let mut order = self.object_order();
+        order.reverse();
+        order
     }
 
     fn selected_object_label(&self) -> &'static str {
@@ -420,7 +478,11 @@ impl VectorDemoState {
     }
 
     fn object(&self, index: usize) -> Option<VectorObject> {
-        self.inner.borrow().objects.get(index).copied()
+        self.inner
+            .borrow()
+            .objects
+            .get(index)
+            .map(|item| item.object)
     }
 
     fn selected_object_snapshot(&self) -> VectorObject {
@@ -437,8 +499,8 @@ impl VectorDemoState {
         if inner.object_locked.get(selected).copied().unwrap_or(false) {
             return;
         }
-        if let Some(object) = inner.objects.get_mut(selected) {
-            edit(object);
+        if let Some(item) = inner.objects.get_mut(selected) {
+            item.edit(edit);
         }
     }
 
@@ -551,17 +613,11 @@ impl VectorDemoState {
 
     fn hit_test(&self, point: Point, zoom: f32) -> Option<usize> {
         let inner = self.inner.borrow();
-        inner.object_order.iter().copied().find_map(|index| {
-            let object = inner.objects.get(index)?;
-            inner
-                .object_visible
-                .get(index)
-                .copied()
-                .unwrap_or(true)
-                .then_some(())
-                .filter(|_| object.contains(point, zoom))
-                .map(|_| index)
-        })
+        inner
+            .object_order
+            .iter()
+            .copied()
+            .find(|&i| inner.object_visible[i] && inner.objects[i].contains(point, zoom))
     }
 
     fn stroke_width(&self) -> f32 {
@@ -665,8 +721,8 @@ fn vector_default_objects() -> [VectorObject; VECTOR_OBJECT_LABELS.len()] {
     ]
 }
 
-fn vector_default_object_order() -> Vec<usize> {
-    (0..VECTOR_OBJECT_LABELS.len()).rev().collect()
+fn vector_default_object_order() -> [usize; VECTOR_OBJECT_LABELS.len()] {
+    std::array::from_fn(|i| VECTOR_OBJECT_LABELS.len() - 1 - i)
 }
 
 fn normalize_vector_rotation(rotation_degrees: f32) -> f32 {
@@ -678,34 +734,6 @@ fn normalize_vector_rotation(rotation_degrees: f32) -> f32 {
         rotation += 360.0;
     }
     rotation
-}
-
-fn vector_cubic_point(start: Point, ctrl1: Point, ctrl2: Point, end: Point, t: f32) -> Point {
-    let t = t.clamp(0.0, 1.0);
-    let one_minus = 1.0 - t;
-    let a = one_minus * one_minus * one_minus;
-    let b = 3.0 * one_minus * one_minus * t;
-    let c = 3.0 * one_minus * t * t;
-    let d = t * t * t;
-    Point::new(
-        (start.x * a) + (ctrl1.x * b) + (ctrl2.x * c) + (end.x * d),
-        (start.y * a) + (ctrl1.y * b) + (ctrl2.y * c) + (end.y * d),
-    )
-}
-
-fn vector_distance_to_segment(point: Point, start: Point, end: Point) -> f32 {
-    let segment = end - start;
-    let length_squared = (segment.x * segment.x) + (segment.y * segment.y);
-    if length_squared <= f32::EPSILON {
-        let delta = point - start;
-        return ((delta.x * delta.x) + (delta.y * delta.y)).sqrt();
-    }
-    let offset = point - start;
-    let t = ((offset.x * segment.x) + (offset.y * segment.y)) / length_squared;
-    let t = t.clamp(0.0, 1.0);
-    let projection = Point::new(start.x + segment.x * t, start.y + segment.y * t);
-    let delta = point - projection;
-    ((delta.x * delta.x) + (delta.y * delta.y)).sqrt()
 }
 
 pub(crate) fn build_vector_editor_demo() -> impl Widget {
@@ -1309,17 +1337,9 @@ where
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VectorResizeHandle {
-    NorthWest,
-    NorthEast,
-    SouthEast,
-    SouthWest,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VectorCanvasDragMode {
     Move,
-    Resize(VectorResizeHandle),
+    Resize(CanvasResizeHandle),
     Rotate,
 }
 
@@ -1341,35 +1361,31 @@ struct VectorCanvasPanDrag {
 /// The outline is drawn in object coordinates. The grips and their hit
 /// targets stay in logical screen points as the document zooms.
 struct VectorSelection {
-    transform: Transform,
-    corners: [Point; 4],
+    placement: CanvasPlacement,
+    outline: Path,
     stem: Rect,
 }
 
 impl VectorSelection {
-    fn resize_grips(&self) -> impl Iterator<Item = (VectorResizeHandle, Rect)> {
-        use VectorResizeHandle::*;
-        [NorthWest, NorthEast, SouthEast, SouthWest]
-            .into_iter()
-            .zip(self.corners)
-            .map(|(handle, corner)| {
-                let center = self.transform.transform_point(corner);
-                let half = VECTOR_HANDLE_SIZE * 0.5;
-                (
-                    handle,
-                    Rect::new(
-                        center.x - half,
-                        center.y - half,
-                        VECTOR_HANDLE_SIZE,
-                        VECTOR_HANDLE_SIZE,
-                    ),
-                )
-            })
+    fn resize_grips(&self) -> impl Iterator<Item = (CanvasResizeHandle, Rect)> {
+        CanvasResizeHandle::CORNERS.into_iter().map(|handle| {
+            let center = self.placement.handle_point(handle);
+            let half = VECTOR_HANDLE_SIZE * 0.5;
+            (
+                handle,
+                Rect::new(
+                    center.x - half,
+                    center.y - half,
+                    VECTOR_HANDLE_SIZE,
+                    VECTOR_HANDLE_SIZE,
+                ),
+            )
+        })
     }
 
     fn rotate_center(&self) -> Point {
-        self.transform
-            .transform_point(Point::new(0., self.stem.y()))
+        self.placement
+            .local_to_screen(Point::new(0., self.stem.y()))
     }
 
     fn hit_test(&self, point: Point) -> Option<VectorCanvasDragMode> {
@@ -1417,10 +1433,13 @@ impl VectorEditorCanvas {
         vector_canvas_viewport().world_to_screen(bounds, point, Point::ZERO)
     }
 
-    fn object_to_screen_transform(&self, bounds: Rect, object: VectorObject) -> Transform {
-        object
-            .local_to_document()
-            .then(self.viewport.transform(bounds, Point::ZERO))
+    fn placement(&self, bounds: Rect, item: &VectorItem) -> CanvasPlacement {
+        CanvasPlacement::new(
+            item.document.local_bounds(),
+            item.document
+                .transform()
+                .then(self.viewport.transform(bounds, Point::ZERO)),
+        )
     }
 
     fn screen_to_document(&self, bounds: Rect, point: Point) -> Point {
@@ -1499,22 +1518,18 @@ impl VectorEditorCanvas {
     }
 
     fn selection(&self, bounds: Rect) -> Option<VectorSelection> {
-        if !self.state.object_visible(self.state.selected_object()) {
+        let inner = self.state.inner.borrow();
+        if !inner.object_visible[inner.selected_object] {
             return None;
         }
-        let object = self.state.selected_object_snapshot();
-        let rect = object.local_bounds();
+        let item = &inner.objects[inner.selected_object];
+        let rect = item.document.local_bounds();
         let zoom = self.viewport.zoom.max(0.01);
         let length = VECTOR_ROTATE_HANDLE_OFFSET / zoom;
         let width = 1.2 / zoom;
         Some(VectorSelection {
-            transform: self.object_to_screen_transform(bounds, object),
-            corners: [
-                rect.origin,
-                Point::new(rect.max_x(), rect.y()),
-                Point::new(rect.max_x(), rect.max_y()),
-                Point::new(rect.x(), rect.max_y()),
-            ],
+            placement: self.placement(bounds, item),
+            outline: item.outline.get_or_init(|| Path::rect(rect)).clone(),
             stem: Rect::new(-width * 0.5, rect.y() - length, width, length),
         })
     }
@@ -1533,12 +1548,10 @@ impl VectorEditorCanvas {
                 let Some(local) = drag.start_object.document_to_local(document) else {
                     return;
                 };
-                let (sign_x, sign_y) = match handle {
-                    VectorResizeHandle::NorthWest => (-1.0, -1.0),
-                    VectorResizeHandle::NorthEast => (1.0, -1.0),
-                    VectorResizeHandle::SouthEast => (1.0, 1.0),
-                    VectorResizeHandle::SouthWest => (-1.0, 1.0),
-                };
+                let Vector {
+                    x: sign_x,
+                    y: sign_y,
+                } = handle.direction();
                 let width = (local.x * sign_x * 2.0)
                     .abs()
                     .clamp(VECTOR_MIN_OBJECT_SIZE, VECTOR_DOCUMENT_WIDTH);
@@ -1625,16 +1638,33 @@ impl VectorEditorCanvas {
         }
     }
 
-    fn paint_object(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        match object.kind {
-            VectorObjectKind::Artboard => self.paint_artboard(ctx, bounds, object),
-            VectorObjectKind::Ellipse => self.paint_ellipse(ctx, bounds, object),
-            VectorObjectKind::Path => self.paint_bezier(ctx, bounds, object),
+    fn paint_object(&self, ctx: &mut PaintCtx, bounds: Rect, item: &VectorItem) {
+        let object = item.object;
+        let transform = item
+            .document
+            .transform()
+            .then(self.viewport.transform(bounds, Point::ZERO));
+        let (path, fill_path) = match item.shape() {
+            VectorShape::Artboard => return self.paint_artboard(ctx, transform, object),
+            VectorShape::Ellipse { stroke, fill } => (stroke, Some(fill)),
+            VectorShape::Stroke(curve) => (curve.path(), None),
+        };
+        ctx.push_transform(transform);
+        if let (Some(fill), Some(path)) = (object.fill, fill_path) {
+            ctx.fill(
+                path.clone(),
+                vector_object_color_with_opacity(fill, object.opacity),
+            );
         }
+        ctx.stroke(
+            path.clone(),
+            vector_object_color_with_opacity(object.stroke, object.opacity),
+            StrokeStyle::new((object.stroke_width * self.viewport.zoom).max(1.)),
+        );
+        ctx.pop_transform();
     }
 
-    fn paint_artboard(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        let transform = self.object_to_screen_transform(bounds, object);
+    fn paint_artboard(&self, ctx: &mut PaintCtx, transform: Transform, object: VectorObject) {
         let rect = object.local_bounds();
         // The shadow offset stays in screen points as the artboard turns.
         ctx.push_transform(transform.then(Transform::translation(8., 10.)));
@@ -1657,50 +1687,13 @@ impl VectorEditorCanvas {
         ctx.pop_transform();
     }
 
-    fn paint_ellipse(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        let path = vector_ellipse_path(object);
-        let stroke_width = (object.stroke_width * self.viewport.zoom).max(1.0);
-        ctx.push_transform(self.object_to_screen_transform(bounds, object));
-        if let Some(fill) = object.fill {
-            let fill_path = vector_ellipse_fill_path(object, object.stroke_width)
-                .unwrap_or_else(|| path.clone());
-            ctx.fill(
-                fill_path,
-                vector_object_color_with_opacity(fill, object.opacity),
-            );
-        }
-        ctx.stroke(
-            path,
-            vector_object_color_with_opacity(object.stroke, object.opacity),
-            StrokeStyle::new(stroke_width),
-        );
-        ctx.pop_transform();
-    }
-
-    fn paint_bezier(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        let [start, ctrl1, ctrl2, end] = object.bezier_points();
-        let mut path = PathBuilder::new();
-        path.move_to(start).cubic_to(ctrl1, ctrl2, end);
-        ctx.push_transform(self.object_to_screen_transform(bounds, object));
-        ctx.stroke(
-            path.build(),
-            vector_object_color_with_opacity(object.stroke, object.opacity),
-            StrokeStyle::new((object.stroke_width * self.viewport.zoom).max(1.0)),
-        );
-        ctx.pop_transform();
-    }
-
     fn paint_selection(&self, ctx: &mut PaintCtx, bounds: Rect, theme: &DefaultTheme) {
         let Some(selection) = self.selection(bounds) else {
             return;
         };
         let accent = theme.palette.accent_border_focus;
-        ctx.push_transform(selection.transform);
-        ctx.stroke(
-            vector_closed_polyline_path(&selection.corners),
-            accent,
-            StrokeStyle::new(1.5),
-        );
+        ctx.push_transform(selection.placement.transform());
+        ctx.stroke(selection.outline.clone(), accent, StrokeStyle::new(1.5));
         ctx.fill_rect(selection.stem, accent.with_alpha(0.82));
         ctx.pop_transform();
 
@@ -1958,12 +1951,10 @@ impl Widget for VectorEditorCanvas {
         ctx.stroke_bounds(theme.palette.border, StrokeStyle::new(1.0));
         ctx.push_clip_rect(bounds);
         Self::paint_grid(ctx, bounds, self.viewport, &theme);
+        let inner = self.state.inner.borrow();
         for index in self.state.object_paint_order() {
-            if !self.state.object_visible(index) {
-                continue;
-            }
-            if let Some(object) = self.state.object(index) {
-                self.paint_object(ctx, bounds, object);
+            if inner.object_visible[index] {
+                self.paint_object(ctx, bounds, &inner.objects[index]);
             }
         }
         self.paint_selection(ctx, bounds, &theme);
@@ -1991,18 +1982,18 @@ impl Widget for VectorEditorCanvas {
         ];
         ctx.push(node);
 
-        for index in self.state.object_order() {
-            if !self.state.object_visible(index) {
+        let inner = self.state.inner.borrow();
+        for index in inner.object_order {
+            if !inner.object_visible[index] {
                 continue;
             }
-            let Some(object) = self.state.object(index) else {
-                continue;
-            };
-            let transform = self.object_to_screen_transform(ctx.bounds(), object);
+            let item = &inner.objects[index];
+            let object = item.object;
+            let placement = self.placement(ctx.bounds(), item);
             let mut object_node = SemanticsNode::new(
                 vector_object_semantics_id(ctx.widget_id(), index),
                 SemanticsRole::Image,
-                transform.transform_rect_bbox(object.local_bounds()),
+                placement.screen_bounds(),
             );
             object_node.parent = Some(ctx.widget_id());
             object_node.name = Some(VECTOR_OBJECT_LABELS[index].to_string());
@@ -2042,41 +2033,6 @@ fn vector_object_semantics_id(parent: WidgetId, index: usize) -> WidgetId {
             .wrapping_add(index as u64 + 1)
             & LOW_MASK),
     )
-}
-
-fn vector_closed_polyline_path(points: &[Point]) -> Path {
-    let mut path = PathBuilder::new();
-    if let Some(first) = points.first().copied() {
-        path.move_to(first);
-        for point in points.iter().skip(1).copied() {
-            path.line_to(point);
-        }
-        path.close();
-    }
-    path.build()
-}
-
-fn vector_points_bounds(points: &[Point]) -> Rect {
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for point in points {
-        min_x = min_x.min(point.x);
-        min_y = min_y.min(point.y);
-        max_x = max_x.max(point.x);
-        max_y = max_y.max(point.y);
-    }
-    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-        Rect::new(0.0, 0.0, 0.0, 0.0)
-    } else {
-        Rect::new(
-            min_x,
-            min_y,
-            (max_x - min_x).max(0.0),
-            (max_y - min_y).max(0.0),
-        )
-    }
 }
 
 fn vector_scroll_delta_to_offset(scroll_delta: Option<ScrollDelta>, fallback: Vector) -> Vector {
@@ -2170,8 +2126,8 @@ mod tests {
     #[test]
     fn vector_demo_state_supports_selection_and_transform_edits() {
         let state = VectorDemoState::new();
-        assert_eq!(state.object_order(), vec![3, 2, 1, 0]);
-        assert_eq!(state.object_paint_order(), vec![0, 1, 2, 3]);
+        assert_eq!(state.object_order(), [3, 2, 1, 0]);
+        assert_eq!(state.object_paint_order(), [0, 1, 2, 3]);
         assert_eq!(state.hit_test(Point::new(92.0, 44.0), 1.0), Some(2));
 
         state.set_selected_object(2);
@@ -2191,6 +2147,52 @@ mod tests {
         assert_eq!(state.selected_width(), 142.0);
         assert_eq!(state.selected_height(), 112.0);
         assert_eq!(state.selected_rotation(), 8.0);
+    }
+
+    #[test]
+    fn vector_item_reuses_local_geometry_and_invalidates_only_shape_edits() {
+        let mut curve = VectorItem::new(vector_default_objects()[3]);
+        let path = |item: &VectorItem| match item.shape() {
+            VectorShape::Stroke(path) => path.clone(),
+            _ => panic!("expected a stroke"),
+        };
+        let initial = path(&curve);
+        let old_start = initial.point_at(0.).unwrap();
+        curve.edit(|object| {
+            object.center = Point::new(200., 220.);
+            object.rotation_degrees = 90.;
+            object.stroke_width = 2.;
+            object.opacity = 0.5;
+        });
+        let moved = path(&curve);
+        assert!(std::ptr::eq(
+            initial.path().elements(),
+            moved.path().elements()
+        ));
+        assert!(curve.contains(
+            curve.object.local_to_document().transform_point(old_start),
+            1.
+        ));
+        curve.edit(|object| object.size.width *= 0.5);
+        let resized = path(&curve);
+        assert_ne!(resized.point_at(0.), Some(old_start));
+        assert!(
+            curve.contains(
+                curve
+                    .object
+                    .local_to_document()
+                    .transform_point(resized.point_at(0.).unwrap()),
+                1.
+            )
+        );
+        let mut ellipse = VectorItem::new(vector_default_objects()[1]);
+        let fill_width = |item: &VectorItem| match item.shape() {
+            VectorShape::Ellipse { fill, .. } => fill.bounds().width(),
+            _ => panic!("expected an ellipse"),
+        };
+        let before = fill_width(&ellipse);
+        ellipse.edit(|object| object.stroke_width += 3.);
+        assert!((fill_width(&ellipse) - before + 3.).abs() < 0.001);
     }
 
     #[test]
@@ -2516,14 +2518,15 @@ mod tests {
         curve.stroke_width = 1.;
         curve.rotation_degrees = 38.;
         let start = curve.bezier_points()[0];
+        let item = VectorItem::new(curve);
         for zoom in [0.5, 1., 3.] {
             let point = |dx| {
                 curve
                     .local_to_document()
                     .transform_point(start + Vector::new(dx / zoom, 0.))
             };
-            assert!(curve.contains(point(-8.), zoom));
-            assert!(!curve.contains(point(-12.), zoom));
+            assert!(item.contains(point(-8.), zoom));
+            assert!(!item.contains(point(-12.), zoom));
         }
     }
 
