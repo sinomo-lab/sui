@@ -178,9 +178,9 @@ impl TextBackground {
                     .max(border.map_or(0.0, |b| b.width));
                 (*rect, solid(brush), inset)
             }
-            SceneCommand::DrawImage { rect, .. } | SceneCommand::DrawShaderRect { rect, .. } => {
-                (*rect, None, 0.0)
-            }
+            SceneCommand::DrawImage { rect, .. }
+            | SceneCommand::DrawShaderRect { rect, .. }
+            | SceneCommand::DrawCustomShader { rect, .. } => (*rect, None, 0.0),
             SceneCommand::DrawImageQuad { points, .. } => {
                 let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
                 let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);

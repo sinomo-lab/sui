@@ -21,22 +21,6 @@ pub(crate) fn append_image(
     image_size: (u32, u32),
     viewport: Size,
 ) {
-    if rect.is_empty() || viewport.is_empty() {
-        return;
-    }
-
-    let transformed = state.current_transform.transform_rect_bbox(rect);
-    let Some(visible) = (match state.current_clip_bounds() {
-        Some(clip) => transformed.intersection(clip),
-        None => Some(transformed),
-    }) else {
-        return;
-    };
-
-    if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
-        return;
-    }
-
     let image_width = image_size.0 as f32;
     let image_height = image_size.1 as f32;
     let source_rect = source
@@ -56,20 +40,39 @@ pub(crate) fn append_image(
     let v1 = source_max_y / image_height;
     let tint = source.tint.unwrap_or(Color::WHITE).clamped().to_array();
 
+    append_uv_rect(vertices, state, rect, [u0, v0, u1, v1], tint, viewport);
+}
+
+/// A texture or fragment program uses local UVs regardless of its transform.
+pub(crate) fn append_uv_rect(
+    vertices: &mut Vec<Vertex>,
+    state: &SceneRasterState,
+    rect: Rect,
+    [u0, v0, u1, v1]: [f32; 4],
+    tint: [f32; 4],
+    viewport: Size,
+) {
+    if rect.is_empty() || viewport.is_empty() {
+        return;
+    }
+
+    let transformed = state.current_transform.transform_rect_bbox(rect);
+    let Some(visible) = (match state.current_clip_bounds() {
+        Some(clip) => transformed.intersection(clip),
+        None => Some(transformed),
+    }) else {
+        return;
+    };
+
+    if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
+        return;
+    }
+
     let axis_aligned = state.current_transform.yx.abs() < 0.0001
         && state.current_transform.xy.abs() < 0.0001
         && state.current_transform.xx >= 0.0
         && state.current_transform.yy >= 0.0;
     if !axis_aligned {
-        let transformed_bounds = state.current_transform.transform_rect_bbox(rect);
-        let visible = match state.current_clip_bounds() {
-            Some(clip) => transformed_bounds.intersection(clip),
-            None => Some(transformed_bounds),
-        };
-        if visible.is_none() {
-            return;
-        }
-
         let top_left = state.current_transform.transform_point(rect.origin);
         let top_right = state
             .current_transform

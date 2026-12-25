@@ -2794,6 +2794,10 @@ impl BindingWidget {
                 let child = child.into_runtime_widget(errors.with_theme(theme.clone()));
                 BindingRuntimeWidget::new(ThemeScope::new(theme.source(), child))
             }
+            BindingWidgetKind::ShaderEffect { child, shader } => BindingRuntimeWidget::new(
+                sui::ShaderEffect::new(shader.clone())
+                    .child(child.into_runtime_widget(errors.clone())),
+            ),
             BindingWidgetKind::CursorRegion { child, icon } => BindingRuntimeWidget::new(
                 CursorRegion::new(*icon, child.into_runtime_widget(errors.clone())),
             ),

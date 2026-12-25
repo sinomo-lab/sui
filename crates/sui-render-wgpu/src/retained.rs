@@ -821,6 +821,10 @@ impl<'a> RootViewport<'a> {
                 || r.x() > self.bounds.max_x()
         };
         match command {
+            // A visible sibling can keep the whole packet alive. Cull the
+            // effect itself before allocating or rasterizing its input.
+            // A partial intersection still needs the entire child texture.
+            SceneCommand::DrawCustomShader { rect, .. } => outside(*rect),
             // Leave inexpensive rectangle batches intact. Their stable
             // packet boundaries allow moving lists to reuse the whole batch.
             SceneCommand::FillPath { path, .. } => outside(path.bounds()),
@@ -1589,6 +1593,7 @@ impl RetainedCompositorState {
             | SceneCommand::DrawImage { .. }
             | SceneCommand::DrawImageQuad { .. }
             | SceneCommand::DrawShaderRect { .. }
+            | SceneCommand::DrawCustomShader { .. }
             | SceneCommand::Layer(_)
             | SceneCommand::FillRoundedRect { .. }
             | SceneCommand::Label { .. } => {}
@@ -2364,6 +2369,7 @@ fn command_has_draw_content(command: &SceneCommand) -> bool {
             | SceneCommand::DrawImage { .. }
             | SceneCommand::DrawImageQuad { .. }
             | SceneCommand::DrawShaderRect { .. }
+            | SceneCommand::DrawCustomShader { .. }
             | SceneCommand::FillRoundedRect { .. }
             | SceneCommand::Label { .. }
     )
@@ -2692,6 +2698,33 @@ pub(crate) fn hash_scene_command(command: &SceneCommand, hasher: &mut DefaultHas
                     hash_color(color, hasher);
                 })
                 .unwrap_or_else(|| 0u8.hash(hasher));
+        }
+        SceneCommand::DrawCustomShader {
+            rect,
+            shader,
+            input,
+        } => {
+            21u8.hash(hasher);
+            hash_rect(hasher, *rect);
+            shader.source().hash(hasher);
+            for (name, value) in shader.uniforms() {
+                use sui_scene::ShaderUniform::*;
+                name.hash(hasher);
+                std::mem::discriminant(value).hash(hasher);
+                let values: &[f32] = match value {
+                    Float(x) => std::slice::from_ref(x),
+                    Vec2(v) => v,
+                    Vec3(v) => v,
+                    Vec4(v) => v,
+                };
+                for x in values {
+                    x.to_bits().hash(hasher);
+                }
+            }
+            shader.textures().hash(hasher);
+            if let Some(scene) = input {
+                hash_scene(scene, hasher);
+            }
         }
         SceneCommand::DrawShaderRect { rect, shader } => {
             16u8.hash(hasher);

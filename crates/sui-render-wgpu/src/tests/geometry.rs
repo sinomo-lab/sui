@@ -294,6 +294,7 @@ pub(crate) fn batch_draw_ops_merges_consecutive_matching_state() {
             ],
             analytic_paths: std::collections::HashMap::new(),
             next_analytic_path_id: 0,
+            shaders: None,
         },
         Size::new(50.0, 40.0),
         (100, 80),

@@ -87,6 +87,7 @@ rust-widget SegmentedControl bound SegmentedControl
 rust-widget Select bound Select
 rust-widget SemanticRegion bound SemanticRegion
 rust-widget Separator bound Separator
+rust-widget ShaderEffect bound ShaderEffect
 rust-widget ShadowBox equivalent Surface
 rust-widget SideSheet manual-wrapper SideSheet
 rust-widget SignalMeter bound SignalMeter
@@ -1224,6 +1225,15 @@ widget ThemeScope
   js function js_theme_scope
   api function ThemeScope(child: Widget, theme: Theme): Widget;
   docs ThemeScope
+end
+
+widget ShaderEffect
+  core_kind ShaderEffect
+  core_constructor shader_effect
+  python function py_shader_effect
+  js function js_shader_effect
+  api function ShaderEffect(child: Widget, shader: Shader): Widget;
+  docs ShaderEffect
 end
 
 widget CursorRegion

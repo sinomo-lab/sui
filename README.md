@@ -114,7 +114,7 @@ platform host.
 | `desktop` | Desktop event loop and window integration; also enables `wgpu` |
 | `web` | Browser/WebAssembly integration; also enables `wgpu` |
 | `mobile` | Mobile integration, currently Android; also enables `wgpu` |
-| `wgpu` | Renderer facade and external texture integration |
+| `wgpu` | Renderer facade, [custom shaders and subtree effects](docs/api/shaders.md), and external textures |
 
 High-level test APIs live in `sinomo-ui-testing`.
 

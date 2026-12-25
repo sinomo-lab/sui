@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod shader;
+pub use shader::{Shader, ShaderUniform};
+
 use std::{collections::HashMap, sync::Arc};
 
 use sui_core::{
@@ -825,6 +828,13 @@ pub enum SceneCommand {
         rect: Rect,
         shader: WidgetShader,
     },
+    /// A fragment program covering `rect`. An input is an isolated scene in
+    /// the same logical coordinates, including any retained child layers.
+    DrawCustomShader {
+        rect: Rect,
+        shader: Shader,
+        input: Option<Arc<Scene>>,
+    },
     PushClip {
         rect: Rect,
     },
@@ -856,6 +866,25 @@ pub enum SceneCommand {
 }
 
 impl SceneCommand {
+    fn nested_scene(&self) -> Option<&Scene> {
+        match self {
+            Self::Layer(layer) => Some(&layer.scene),
+            Self::DrawCustomShader { input, .. } => input.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn nested_layers_mut(&mut self) -> Option<&mut Scene> {
+        let scene = match self {
+            Self::Layer(layer) => &mut layer.scene,
+            Self::DrawCustomShader {
+                input: Some(input), ..
+            } => input,
+            _ => return None,
+        };
+        scene.has_layers().then(|| Arc::make_mut(scene))
+    }
+
     /// Returns the command category used in diagnostic breakdowns and snapshots.
     ///
     /// Both image rectangles and image quads are grouped under `DrawImage`.
@@ -871,6 +900,7 @@ impl SceneCommand {
             Self::DrawShapedTextWindow(_) => "DrawShapedTextWindow",
             Self::DrawImage { .. } | Self::DrawImageQuad { .. } => "DrawImage",
             Self::DrawShaderRect { .. } => "DrawShaderRect",
+            Self::DrawCustomShader { .. } => "DrawCustomShader",
             Self::PushClip { .. } => "PushClip",
             Self::PushClipPath { .. } => "PushClipPath",
             Self::PopClip => "PopClip",
@@ -1036,8 +1066,8 @@ impl Scene {
     pub fn visit_commands(&self, visitor: &mut dyn FnMut(&SceneCommand)) {
         for command in self.commands.iter() {
             visitor(command);
-            if let SceneCommand::Layer(layer) = command {
-                layer.scene.visit_commands(visitor);
+            if let Some(scene) = command.nested_scene() {
+                scene.visit_commands(visitor);
             }
         }
     }
@@ -1055,7 +1085,9 @@ impl Scene {
         for command in self.commands.iter() {
             if let SceneCommand::Layer(layer) = command {
                 visitor(layer);
-                layer.scene.visit_layers(visitor);
+            }
+            if let Some(scene) = command.nested_scene() {
+                scene.visit_layers(visitor);
             }
         }
     }
@@ -1067,9 +1099,9 @@ impl Scene {
         for command in Arc::make_mut(&mut self.commands) {
             if let SceneCommand::Layer(layer) = command {
                 visitor(layer);
-                if layer.scene.has_layers() {
-                    Arc::make_mut(&mut layer.scene).visit_layers_mut(visitor);
-                }
+            }
+            if let Some(scene) = command.nested_layers_mut() {
+                scene.visit_layers_mut(visitor);
             }
         }
         self.rebuild_bounds();
@@ -1098,33 +1130,33 @@ impl Scene {
         }
     }
 
-    pub fn replace_layer(&mut self, widget_id: WidgetId, replacement: SceneLayer) -> bool {
+    // Follow both ordinary layer paths and layers nested inside an effect.
+    // Detach shared scenes on the path and update summaries on the way out.
+    fn edit_layer(&mut self, widget_id: WidgetId, edit: &mut dyn FnMut(&mut SceneLayer)) -> bool {
         if !self.has_layers() {
             return false;
         }
-        let mut replaced = false;
         for command in Arc::make_mut(&mut self.commands) {
-            match command {
-                SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
-                    *command = SceneCommand::Layer(replacement);
-                    replaced = true;
-                    break;
-                }
-                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
-                    if Arc::make_mut(&mut layer.scene).replace_layer(widget_id, replacement.clone())
-                    {
-                        replaced = true;
-                        break;
-                    }
-                }
-                _ => {}
+            if let SceneCommand::Layer(layer) = command
+                && layer.widget_id() == widget_id
+            {
+                edit(layer);
+            } else if !command
+                .nested_layers_mut()
+                .is_some_and(|scene| scene.edit_layer(widget_id, edit))
+            {
+                continue;
             }
-        }
-
-        if replaced {
             self.rebuild_bounds();
+            return true;
         }
-        replaced
+        false
+    }
+
+    pub fn replace_layer(&mut self, widget_id: WidgetId, mut replacement: SceneLayer) -> bool {
+        self.edit_layer(widget_id, &mut |layer| {
+            std::mem::swap(layer, &mut replacement)
+        })
     }
 
     pub fn translate(&mut self, delta: Vector) {
@@ -1143,87 +1175,61 @@ impl Scene {
         }
     }
 
-    pub fn translate_layer(&mut self, widget_id: WidgetId, delta: Vector) -> bool {
-        if !self.has_layers() {
-            return false;
+    /// Move the rendered scene by `delta` in its parent's coordinate system.
+    ///
+    /// Use this when changing the origin of a render target. In contrast
+    /// with moving the individual drawing commands, a scale or rotation
+    /// inside the scene must not scale or rotate the origin change.
+    pub fn translate_in_parent_space(&mut self, delta: Vector) {
+        if delta == Vector::ZERO {
+            return;
         }
-        let mut translated = false;
+        if !self.bounds.transformed && !self.has_layers() {
+            self.translate(delta);
+            return;
+        }
         for command in Arc::make_mut(&mut self.commands) {
             match command {
-                SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
-                    layer.translate(delta);
-                    translated = true;
-                    break;
+                SceneCommand::PushTransform { transform } => {
+                    // Moved geometry satisfies M'(p + d) = M(p) + d.
+                    let correction = delta - transform.transform_vector(delta);
+                    transform.dx += correction.x;
+                    transform.dy += correction.y;
                 }
-                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
-                    if Arc::make_mut(&mut layer.scene).translate_layer(widget_id, delta) {
-                        translated = true;
-                        break;
-                    }
+                SceneCommand::Layer(layer) => {
+                    layer.descriptor = layer.descriptor.clone().translate(delta);
+                    Arc::make_mut(&mut layer.scene).translate_in_parent_space(delta);
                 }
-                _ => {}
+                cmd => translate_command(cmd, delta),
             }
         }
+        self.rebuild_bounds();
+    }
 
-        if translated {
-            self.rebuild_bounds();
-        }
-        translated
+    pub fn translate_layer(&mut self, widget_id: WidgetId, delta: Vector) -> bool {
+        self.edit_layer(widget_id, &mut |layer| layer.translate(delta))
     }
 
     pub fn replace_layer_descriptor(
         &mut self,
         widget_id: WidgetId,
-        descriptor: SceneLayerDescriptor,
+        mut descriptor: SceneLayerDescriptor,
     ) -> bool {
-        if !self.has_layers() {
-            return false;
-        }
-        let mut replaced = false;
-        for command in Arc::make_mut(&mut self.commands) {
-            match command {
-                SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
-                    layer.descriptor = descriptor;
-                    replaced = true;
-                    break;
-                }
-                SceneCommand::Layer(layer) if layer.scene.has_layers() => {
-                    if Arc::make_mut(&mut layer.scene)
-                        .replace_layer_descriptor(widget_id, descriptor.clone())
-                    {
-                        replaced = true;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if replaced {
-            self.rebuild_bounds();
-        }
-        replaced
+        self.edit_layer(widget_id, &mut |layer| {
+            std::mem::swap(&mut layer.descriptor, &mut descriptor)
+        })
     }
 
     pub fn layer_scene(&self, widget_id: WidgetId) -> Option<&Scene> {
         if !self.has_layers() {
             return None;
         }
-        for command in self.commands.iter() {
-            match command {
-                SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
-                    return Some(&layer.scene);
-                }
-                SceneCommand::Layer(layer) => {
-                    if let Some(scene) = layer.scene.layer_scene(widget_id) {
-                        return Some(scene);
-                    }
-                }
-                _ => {}
+        self.commands.iter().find_map(|command| match command {
+            SceneCommand::Layer(layer) if layer.widget_id() == widget_id => {
+                Some(layer.scene.as_ref())
             }
-        }
-
-        None
+            _ => command.nested_scene()?.layer_scene(widget_id),
+        })
     }
 
     pub fn reorder_stack_surfaces(&mut self) {
@@ -1246,15 +1252,14 @@ impl Scene {
 
         let mut sorted_layers = stack_layers.into_iter().map(|(_, layer)| layer);
         for command in Arc::make_mut(&mut self.commands) {
-            if let SceneCommand::Layer(layer) = command {
-                if layer.scene.has_layers() {
-                    Arc::make_mut(&mut layer.scene).reorder_stack_surfaces();
-                }
-                if layer.descriptor.is_stack_surface
-                    && let Some(replacement) = sorted_layers.next()
-                {
-                    *layer = replacement;
-                }
+            if let SceneCommand::Layer(layer) = command
+                && layer.descriptor.is_stack_surface
+                && let Some(replacement) = sorted_layers.next()
+            {
+                *layer = replacement;
+            }
+            if let Some(scene) = command.nested_layers_mut() {
+                scene.reorder_stack_surfaces();
             }
         }
         self.rebuild_bounds();
@@ -1296,7 +1301,13 @@ impl SceneBoundsSummary {
 
     fn push(&mut self, command: &SceneCommand) {
         self.transformed |= matches!(command, SceneCommand::PushTransform { .. });
-        self.has_layers |= matches!(command, SceneCommand::Layer(_));
+        self.has_layers |= match command {
+            SceneCommand::Layer(_) => true,
+            SceneCommand::DrawCustomShader {
+                input: Some(input), ..
+            } => input.has_layers(),
+            _ => false,
+        };
         let (content, paint) = self.state.command_bounds(command);
         Self::include(&mut self.content, content);
         Self::include(&mut self.paint, paint);
@@ -1368,7 +1379,8 @@ impl SceneBoundsState {
             SceneCommand::DrawShapedTextWindow(text) => self.apply_rect(text.translated_bounds()),
             SceneCommand::DrawImage { rect, .. } => self.apply_rect(*rect),
             SceneCommand::DrawImageQuad { points, .. } => self.apply_points(*points),
-            SceneCommand::DrawShaderRect { rect, .. } => self.apply_rect(*rect),
+            SceneCommand::DrawShaderRect { rect, .. }
+            | SceneCommand::DrawCustomShader { rect, .. } => self.apply_rect(*rect),
             SceneCommand::PushClip { rect } => {
                 let clip = self.transform.transform_rect_bbox(*rect);
                 self.push_clip(clip);
@@ -1474,6 +1486,12 @@ fn translate_command(command: &mut SceneCommand, delta: Vector) {
         | SceneCommand::PushClip { rect }
         | SceneCommand::Label { rect, .. } => {
             *rect = rect.translate(delta);
+        }
+        SceneCommand::DrawCustomShader { rect, input, .. } => {
+            *rect = rect.translate(delta);
+            if let Some(scene) = input {
+                Arc::make_mut(scene).translate_in_parent_space(delta);
+            }
         }
         SceneCommand::DrawImageQuad { points, .. } => {
             for point in points {

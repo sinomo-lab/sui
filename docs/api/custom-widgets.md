@@ -426,7 +426,11 @@ without a context too. Call `follow` first thing in `measure` and in `paint`.
 - `draw_text_layout` or persistent-layout variants.
 - `draw_image`, `draw_image_source`, and image-quad variants.
 - balanced clip and transform pushes/pops.
-- `draw_shader_rect` for scene-level shader content.
+- `draw_shader_rect` for built-in shader programs.
+- `draw_custom_shader` for application WGSL, and `with_shader_effect` for
+  filtering an isolated group of draw commands. See
+  [Custom shaders and subtree effects](shaders.md) for the shader interface,
+  validation and the `ShaderEffect` container.
 
 For text in a rect, use the `sui-widgets` helpers rather than placing layouts
 by hand:

@@ -34,7 +34,8 @@ use sui_reactive::{Observable, Signal};
 use sui_scene::{
     Border, Brush, ImageRegistry, ImageSource, LayerCompositionMode, LayerProperties,
     RegisteredExternalImage, RegisteredImage, Scene, SceneCommand, SceneLayer,
-    SceneLayerDescriptor, SceneLayerId, ShadowParams, StrokeStyle, TextRenderPolicy, WidgetShader,
+    SceneLayerDescriptor, SceneLayerId, Shader, ShadowParams, StrokeStyle, TextRenderPolicy,
+    WidgetShader,
 };
 use sui_text::{
     FontRegistry, PersistentTextLayout, ShapedText, ShapedTextWindow, TextLayout, TextLayoutHandle,
@@ -5037,6 +5038,45 @@ impl PaintCtx {
     pub fn draw_shader_rect(&mut self, rect: Rect, shader: WidgetShader) {
         self.scene
             .push(SceneCommand::DrawShaderRect { rect, shader });
+    }
+
+    /// Shade a rectangle with application WGSL. The shader sees local UVs
+    /// even when an ancestor transforms the rectangle or clips part of it.
+    pub fn draw_custom_shader(&mut self, rect: Rect, shader: Shader) {
+        self.scene.push(SceneCommand::DrawCustomShader {
+            rect,
+            shader,
+            input: None,
+        });
+    }
+
+    /// Isolate the callback's drawing in `rect` and pass it to the shader as
+    /// `sample_child(uv)`. The outer clip applies to the result. Input and
+    /// semantics stay in the child's original coordinate system.
+    pub fn with_shader_effect<R>(
+        &mut self,
+        rect: Rect,
+        shader: Shader,
+        paint: impl FnOnce(&mut PaintCtx) -> R,
+    ) -> R {
+        let mut child = self.child(self.widget_id, rect, self.presentation_transform);
+        child.inherited = self.inherited.clone();
+        child.output_cache = self.output_cache.clone();
+        // A filter may sample elsewhere in the input, outside the visible
+        // portion of the output. Only the input extent can cull descendants.
+        child.inherited_clip = Some(rect);
+        let result = paint(&mut child);
+        self.output_reusable &= child.output_reusable;
+        let (input, images, bounds, ime) = child.into_parts();
+        self.scene.push(SceneCommand::DrawCustomShader {
+            rect,
+            shader,
+            input: Some(Arc::new(input)),
+        });
+        self.extend_widget_paint_bounds(bounds);
+        self.extend_images(images);
+        self.extend_ime_composition_rect(ime);
+        result
     }
 
     /// Fill a rounded rectangle (per-corner radii `[tl, tr, br, bl]`) with a brush.

@@ -122,8 +122,9 @@ JavaScript package, which runs on Node/Electron and in browsers, on npm:
 
 Both expose normal desktop execution and a host-driven mode for embedding or
 tests. They do not expose arbitrary runtime-graph mutation as the default API.
-Custom user WGSL and zero-copy external-surface composition remain roadmap
-items; see the [active binding plan](./plans/cross-language-bindings-plan.md).
+Both support [custom WGSL and subtree effects](api/shaders.md) with
+`Shader.wgsl`. Zero-copy external-surface composition remains on the
+[bindings roadmap](./plans/cross-language-bindings-plan.md).
 
 ## Stability boundary
 

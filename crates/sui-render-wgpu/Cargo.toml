@@ -22,6 +22,7 @@ half = "2.7.1"
 lru = { workspace = true }
 lyon_path = { workspace = true }
 lyon_tessellation = { workspace = true }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 pollster = { workspace = true }
 rustc-hash = { workspace = true }
 # Keep in step with the skrifa that swash uses; a newer one adds a second copy
@@ -40,4 +41,3 @@ web-time = { workspace = true }
 
 [dev-dependencies]
 fontdb = { workspace = true }
-naga = { version = "31.0.1", features = ["wgsl-in"] }

@@ -96,3 +96,59 @@ def test_unsized_windows_are_captured_at_their_content_size():
     app.window(sui.Window("No size").root(sui.button("Content")))
     width, height = png_size(screenshot(app.start()))
     assert 0 < width < 320 and 0 < height < 200
+
+
+def test_wgsl_drawing_and_effect_keep_local_images_and_semantics():
+    ink = sui.Shader.wgsl(
+        "fn shade(uv: vec2f) -> vec4f { return sample_tile(uv) * vec4f(uniforms.tint, uniforms.alpha); }",
+        uniforms={"tint": [1, 1, 1], "alpha": 1.0},
+        textures={"tile": sui.ImageHandle.local(2)},
+    )
+    flip = sui.Shader.wgsl("fn shade(uv: vec2f) -> vec4f { return sample_child(uv).bgra; }")
+
+    class Red:
+        name = "Swatch"
+
+        def measure(self, constraints):
+            return constraints.clamp(sui.Size(32, 16))
+
+        def paint(self, paint):
+            paint.rgba_image(2, 1, 1, bytes([255, 0, 0, 255]))
+            paint.draw_shader_rect(paint.bounds, ink)
+
+        def semantics(self, semantics):
+            semantics.node(role="button", name="Swatch")
+
+    class Blue(Red):
+        def paint(self, paint):
+            # A textured reference has the same edge coverage as the effect.
+            paint.draw_image(paint.bounds, paint.rgba_image(2, 1, 1, bytes([0, 0, 255, 255])))
+
+    filtered = start(sui.shader_effect(sui.Widget(Red()), flip), size=(32, 16))
+    assert len(filtered.render().find(role="button", name="Swatch")) == 1
+    assert screenshot(filtered) == screenshot(start(sui.Widget(Blue()), size=(32, 16)))
+
+
+def test_wgsl_errors_are_reported_before_rendering():
+    source = "fn shade(uv: vec2f) -> vec4f { return sample_child(uv); }"
+    with pytest.raises(ValueError, match="WGSL"):
+        sui.Shader.wgsl("invalid syntax")
+    with pytest.raises(ValueError, match="finite"):
+        sui.Shader.wgsl(source, {"gain": float("nan")})
+    with pytest.raises(ValueError, match="one to four"):
+        sui.Shader.wgsl(source, {"tint": [1, 2, 3, 4, 5]})
+    with pytest.raises(ValueError, match="wgsl"):
+        sui.shader_effect(sui.label("Test"), sui.Shader.hue_bar())
+    local = sui.Shader.wgsl(source, textures={"tile": sui.ImageHandle.local(0)})
+    with pytest.raises(ValueError, match="registered with the app"):
+        sui.shader_effect(sui.label("Test"), local)
+
+
+def test_shader_effect_keeps_child_state_bindings():
+    source = sui.State("before")
+    shader = sui.Shader.wgsl("fn shade(uv: vec2f) -> vec4f { return sample_child(uv); }")
+    running = start(sui.shader_effect(sui.button(source), shader))
+    assert running.render().get_one(role="button").name == "before"
+    source.set("after")
+    running.drain()
+    assert running.render().get_one(role="button").name == "after"

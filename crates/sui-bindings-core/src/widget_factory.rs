@@ -1701,6 +1701,17 @@ impl BindingWidget {
         Self::from_kind(BindingWidgetKind::ThemeScope { child, theme })
     }
 
+    /// Filter one live child with a validated application program.
+    pub fn shader_effect(
+        child: BindingWidget,
+        shader: &crate::BindingPaintShader,
+    ) -> crate::PaintValidationResult<Self> {
+        Ok(Self::from_kind(BindingWidgetKind::ShaderEffect {
+            child,
+            shader: shader.effect()?,
+        }))
+    }
+
     /// Shows the pointer cursor `icon` over `child`, wherever the child and
     /// the widgets under it choose none of their own. A region around a card
     /// shows its cursor over the card's labels and not over a text field

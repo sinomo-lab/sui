@@ -198,7 +198,7 @@ pub use services::{
     binding_clipboard_text, binding_file_dialog_mode_from_name, binding_open_url_unchecked,
     binding_set_clipboard_text, binding_url_allowed_by_default,
 };
-pub use shader::BindingShader;
+pub use shader::{BindingCustomShader, BindingPaintShader, BindingShader};
 pub use state::BindingState;
 pub use state::BindingStateSubscription;
 pub use support::widget_invalidation;

@@ -3785,6 +3785,13 @@ pub fn js_theme_scope(child: &JsWidget, theme: &JsTheme) -> Result<JsWidget> {
     )))
 }
 
+#[wasm_bindgen(js_name = ShaderEffect)]
+pub fn js_shader_effect(child: &JsWidget, shader: &JsShader) -> Result<JsWidget> {
+    BindingWidget::shader_effect(child.binding_widget()?, &shader.inner)
+        .map(JsWidget::from_binding)
+        .map_err(value_error)
+}
+
 #[wasm_bindgen(js_name = CursorRegion)]
 pub fn js_cursor_region(child: &JsWidget, cursor: String) -> Result<JsWidget> {
     Ok(JsWidget::from_binding(BindingWidget::cursor_region(

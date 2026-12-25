@@ -672,6 +672,10 @@ impl fmt::Debug for BindingWidget {
                 .debug_struct("BindingWidget::ThemeScope")
                 .field("child", child)
                 .finish(),
+            BindingWidgetKind::ShaderEffect { child, .. } => f
+                .debug_struct("BindingWidget::ShaderEffect")
+                .field("child", child)
+                .finish(),
             BindingWidgetKind::CursorRegion { child, icon } => f
                 .debug_struct("BindingWidget::CursorRegion")
                 .field("child", child)
@@ -1433,6 +1437,10 @@ pub(crate) enum BindingWidgetKind {
     ThemeScope {
         child: BindingWidget,
         theme: BindingTheme,
+    },
+    ShaderEffect {
+        child: BindingWidget,
+        shader: sui::Shader,
     },
     CursorRegion {
         child: BindingWidget,

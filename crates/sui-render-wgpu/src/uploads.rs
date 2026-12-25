@@ -71,7 +71,17 @@ impl GpuUploads {
         self.encode_from(encoder, 0);
     }
 
-    fn encode_from(&self, encoder: &mut wgpu::CommandEncoder, start: usize) {
+    /// A subtree can prepare new uploads after the parent's copies were
+    /// encoded. Record only those copies before drawing the subtree.
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(crate) fn discard_after(&mut self, checkpoint: usize) {
+        self.pending.truncate(checkpoint);
+    }
+
+    pub(crate) fn encode_from(&self, encoder: &mut wgpu::CommandEncoder, start: usize) {
         for copy in &self.pending[start..] {
             encoder.copy_buffer_to_buffer(
                 &copy.source,

@@ -287,6 +287,7 @@ export const {
   setErrorHandler,
   setMotionPreference,
   setUrlPolicy,
+  shaderEffect,
   sideSheet,
   signalMeter,
   simpleColorPicker,

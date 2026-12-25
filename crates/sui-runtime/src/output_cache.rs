@@ -183,6 +183,28 @@ impl PaintFragment {
                     bytes += 2 * std::mem::size_of_val(path.elements());
                     None
                 }
+                // Isolated subtrees retain their own child fragments. A
+                // procedural draw can share its immutable inputs directly.
+                SceneCommand::DrawCustomShader {
+                    shader,
+                    input: None,
+                    ..
+                } => {
+                    bytes += shader.source().len()
+                        + 2 * std::mem::size_of_val(shader.uniforms())
+                        + 2 * std::mem::size_of_val(shader.textures())
+                        + shader
+                            .uniforms()
+                            .iter()
+                            .map(|(name, _)| name.len())
+                            .sum::<usize>()
+                        + shader
+                            .textures()
+                            .iter()
+                            .map(|(name, _)| name.len())
+                            .sum::<usize>();
+                    None
+                }
                 SceneCommand::Clear(_)
                 | SceneCommand::DrawShapedText(_)
                 | SceneCommand::DrawShapedTextWindow(_)

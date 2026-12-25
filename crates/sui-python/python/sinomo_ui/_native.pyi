@@ -701,6 +701,12 @@ class ImageHandle:
 @final
 class Shader:
     @staticmethod
+    def wgsl(
+        source: str,
+        uniforms: dict[str, float | Sequence[float]] | None = ...,
+        textures: dict[str, ImageHandle] | None = ...,
+    ) -> Shader: ...
+    @staticmethod
     def color_wheel() -> Shader: ...
     @staticmethod
     def hue_bar() -> Shader: ...
@@ -1966,6 +1972,8 @@ def background(child: Widget, color: Color) -> Widget: ...
 
 def theme_scope(child: Widget, theme: Theme) -> Widget: ...
 
+def shader_effect(child: Widget, shader: Shader) -> Widget: ...
+
 def cursor_region(child: Widget, cursor: Literal["default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out"]) -> Widget: ...
 
 def sized_box(child: Widget | None = ..., width: float | None = ..., height: float | None = ...) -> Widget: ...
@@ -2265,6 +2273,7 @@ __all__ = [
     "set_exception_handler",
     "set_motion_preference",
     "set_url_policy",
+    "shader_effect",
     "side_sheet",
     "signal_meter",
     "simple_color_picker",

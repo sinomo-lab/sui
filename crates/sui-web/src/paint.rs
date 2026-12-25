@@ -232,7 +232,7 @@ impl JsPaint {
     pub fn draw_shader_rect(&self, rect: &JsRect, shader: &JsShader) -> Result<()> {
         self.with_builder(|builder| {
             builder
-                .draw_binding_shader_rect((*rect).into(), shader.inner)
+                .draw_binding_shader_rect((*rect).into(), shader.inner.clone())
                 .map(|_| ())
         })
     }
@@ -436,26 +436,56 @@ impl JsSemantics {
 }
 
 #[wasm_bindgen(js_name = Shader)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct JsShader {
-    pub(crate) inner: BindingShader,
+    pub(crate) inner: BindingPaintShader,
 }
 
 js_class!(JsShader => "Shader");
 
 #[wasm_bindgen(js_class = Shader)]
 impl JsShader {
+    #[wasm_bindgen]
+    pub fn wgsl(source: String, uniforms: JsValue, textures: JsValue) -> Result<Self> {
+        fn inputs<T>(
+            object: &JsValue,
+            convert: impl Fn(&JsValue) -> Result<T>,
+        ) -> Result<std::collections::BTreeMap<String, T>> {
+            if object.is_null_or_undefined() {
+                return Ok(Default::default());
+            }
+            let object = object
+                .dyn_ref::<Object>()
+                .ok_or_else(|| invalid_arg("expected a shader binding object"))?;
+            Object::entries(object)
+                .iter()
+                .map(|entry| {
+                    let entry = Array::from(&entry);
+                    Ok((String::from_js(&entry.get(0))?, convert(&entry.get(1))?))
+                })
+                .collect()
+        }
+        let values = inputs(&uniforms, |value| match value.as_f64() {
+            Some(x) => Ok(vec![x as f32]),
+            None => Vec::<f32>::from_js(value),
+        })?;
+        let images = inputs(&textures, |value| Ok(JsImageHandle::from_js(value)?.inner))?;
+        BindingPaintShader::wgsl(source, values, images)
+            .map(|inner| Self { inner })
+            .map_err(value_error)
+    }
+
     #[wasm_bindgen(js_name = colorWheel)]
     pub fn color_wheel() -> Self {
         Self {
-            inner: BindingShader::color_wheel(),
+            inner: BindingShader::color_wheel().into(),
         }
     }
 
     #[wasm_bindgen(js_name = hueBar)]
     pub fn hue_bar() -> Self {
         Self {
-            inner: BindingShader::hue_bar(),
+            inner: BindingShader::hue_bar().into(),
         }
     }
 
@@ -519,7 +549,9 @@ impl JsShader {
 
 impl From<BindingShader> for JsShader {
     fn from(value: BindingShader) -> Self {
-        Self { inner: value }
+        Self {
+            inner: value.into(),
+        }
     }
 }
 

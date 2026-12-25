@@ -273,6 +273,7 @@ impl WgpuRenderer {
                 shared.adapter.get_info(),
             );
         }
+        self.custom_shaders = None;
         self.shared = Some(shared);
     }
 

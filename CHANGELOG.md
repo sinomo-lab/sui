@@ -20,6 +20,17 @@ on absolute window coordinates may need changes.
 - If you pass textures or other GPU objects between your code and SUI,
   update your direct `wgpu` dependency to 31. Linux webview integrations
   that use GTK types directly should use `gtk` 0.19 with Wry 0.58.
+- If you match `SceneCommand` exhaustively, handle `DrawCustomShader`.
+  Its optional input holds the child scene in the same logical coordinates.
+
+### Custom shaders
+
+Rust widgets can draw WGSL with `PaintCtx::draw_custom_shader`. Wrap a
+child in `ShaderEffect` to sample its pixels while keeping its input,
+focus and accessibility behavior. The renderer reuses clean inputs when
+only uniforms change. Run `cargo run -p sinomo-ui --example crt --release`
+to see both APIs. Python and JavaScript expose `Shader.wgsl` for custom
+painting and `shader_effect` or `shaderEffect` for a live child.
 
 ### Custom widgets and painting
 

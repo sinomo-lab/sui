@@ -4043,6 +4043,59 @@ fn desktop_retained_text_scroll_upload_benchmark() -> Result<()> {
 }
 
 #[test]
+fn desktop_shader_effect_paints_ime_edits_and_keeps_editor_semantics() -> Result<()> {
+    if skip_without_desktop_display(
+        "desktop_shader_effect_paints_ime_edits_and_keeps_editor_semantics",
+    ) {
+        return Ok(());
+    }
+    let _guard = DESKTOP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let harness = DesktopHarness::launch(|| {
+        let green = sui::Shader::new(
+            "fn shade(uv: vec2f) -> vec4f { return vec4f(0., sample_child(uv).r, 0., 1.); }",
+        );
+        let editor = TextArea::new("Terminal")
+            .bare()
+            .text_style(sui::TextStyle::new(Color::WHITE));
+        let effect = sui::ShaderEffect::new(green).child(Background::new(Color::BLACK, editor));
+        App::new().main_window("CRT", effect).build()
+    })?;
+    let window_id = harness.main_window_id();
+    harness.dispatch(window_id, HostInputEvent::Focused(true))?;
+    let initial = harness.snapshot(window_id)?;
+    let editor = find_node(&initial, SemanticsRole::TextInput, "Terminal");
+    click_at(&harness, window_id, node_center(editor.bounds))?;
+    harness.dispatch(window_id, HostInputEvent::ImeStart)?;
+    let before = harness.capture(window_id)?;
+    harness.dispatch(
+        window_id,
+        HostInputEvent::ImeCommit {
+            text: "HELLO, SUI!".into(),
+        },
+    )?;
+    let edited = harness.snapshot(window_id)?;
+    assert_eq!(text_input_value(&edited, "Terminal"), "HELLO, SUI!");
+    assert!(
+        find_node(&edited, SemanticsRole::TextInput, "Terminal")
+            .state
+            .focused
+    );
+    let green_pixels = |frame: &CapturedFrame| {
+        frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] > 32 && p[0] < 8 && p[2] < 8)
+            .count()
+    };
+    assert!(green_pixels(&harness.capture(window_id)?) > green_pixels(&before));
+    Ok(())
+}
+
+#[test]
 fn desktop_text_editing_benchmark_reports_frame_samples() -> Result<()> {
     if skip_without_desktop_display("desktop_text_editing_benchmark_reports_frame_samples") {
         return Ok(());

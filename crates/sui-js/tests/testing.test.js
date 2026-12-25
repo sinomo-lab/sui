@@ -116,3 +116,53 @@ test("unsized windows are captured at their content size", (t) => {
   assert.ok(width > 0 && width < 320);
   assert.ok(height > 0 && height < 200);
 });
+
+test("WGSL drawing and subtree filtering keep local images and semantics", (t) => {
+  const ink = sui.Shader.wgsl(
+    "fn shade(uv: vec2f) -> vec4f { return sample_tile(uv) * vec4f(uniforms.tint, uniforms.alpha); }",
+    { tint: [1, 1, 1], alpha: 1 },
+    { tile: sui.ImageHandle.local(2) },
+  );
+  const flip = sui.Shader.wgsl("fn shade(uv: vec2f) -> vec4f { return sample_child(uv).bgra; }");
+  const swatch = (paint) => new sui.Widget({
+    name: "Swatch",
+    measure: (c) => c.clamp(new sui.Size(32, 16)),
+    paint,
+    semantics: (s) => s.node("button", "Swatch"),
+  });
+  const red = swatch((p) => {
+    p.rgbaImage(2, 1, 1, Uint8Array.from([255, 0, 0, 255]));
+    p.drawShaderRect(p.bounds, ink);
+  });
+  const filtered = start(sui.shaderEffect(red, flip), 32, 16);
+  assert.equal(filtered.render().find({ role: "button", name: "Swatch" }).length, 1);
+  if (backend !== "web") {
+    // Both reference and effect are sampled quads. A filled rectangle
+    // has different edge coverage when feathering is enabled.
+    const blue = swatch((p) => {
+      p.drawImage(p.bounds, p.rgbaImage(2, 1, 1, Uint8Array.from([0, 0, 255, 255])));
+    });
+    const pixels = screenshot(t, filtered);
+    if (pixels) assert.deepEqual(pixels, screenshot(t, start(blue, 32, 16)));
+  }
+});
+
+test("WGSL errors are reported before rendering", () => {
+  const source = "fn shade(uv: vec2f) -> vec4f { return sample_child(uv); }";
+  assert.throws(() => sui.Shader.wgsl("invalid syntax"), /WGSL/);
+  assert.throws(() => sui.Shader.wgsl(source, { gain: NaN }), /finite/);
+  assert.throws(() => sui.Shader.wgsl(source, { tint: [1, 2, 3, 4, 5] }), /one to four/);
+  assert.throws(() => sui.shaderEffect(sui.label("Test"), sui.Shader.hueBar()), /WGSL|wgsl/);
+  const local = sui.Shader.wgsl(source, {}, { tile: sui.ImageHandle.local(0) });
+  assert.throws(() => sui.shaderEffect(sui.label("Test"), local), /registered with the app/);
+});
+
+test("a shader effect keeps the child's state and input bindings", () => {
+  const source = new sui.State("before");
+  const shader = sui.Shader.wgsl("fn shade(uv: vec2f) -> vec4f { return sample_child(uv); }");
+  const running = start(sui.shaderEffect(sui.button(source), shader));
+  assert.equal(running.render().getOne({ role: "button" }).name, "before");
+  source.set("after");
+  running.drain();
+  assert.equal(running.render().getOne({ role: "button" }).name, "after");
+});

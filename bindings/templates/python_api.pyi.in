@@ -698,6 +698,12 @@ class ImageHandle:
 @final
 class Shader:
     @staticmethod
+    def wgsl(
+        source: str,
+        uniforms: dict[str, float | Sequence[float]] | None = ...,
+        textures: dict[str, ImageHandle] | None = ...,
+    ) -> Shader: ...
+    @staticmethod
     def color_wheel() -> Shader: ...
     @staticmethod
     def hue_bar() -> Shader: ...

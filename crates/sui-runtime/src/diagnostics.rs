@@ -997,6 +997,7 @@ impl SceneStatistics {
                 | SceneCommand::FillPath { .. }
                 | SceneCommand::StrokePath { .. }
                 | SceneCommand::DrawShaderRect { .. }
+                | SceneCommand::DrawCustomShader { .. }
                 | SceneCommand::FillRoundedRect { .. }
                 | SceneCommand::PushTextRenderPolicy { .. }
                 | SceneCommand::PopTextRenderPolicy

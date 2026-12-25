@@ -176,6 +176,7 @@ JDK or Android SDK build tools for it.
 The `wgpu` feature adds:
 
 - `WgpuRenderer` and `RendererCapabilities`.
+- Rendering and validation for [custom WGSL and subtree effects](shaders.md).
 - Renderer interop and external texture registry types.
 - `App::feathering(...)` and `feather_width(...)`.
 - `App::external_texture_registry(...)`.

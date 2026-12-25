@@ -8,6 +8,7 @@ use crate::draw::CachedDrawBatch;
 use crate::draw::CachedPassBatch;
 #[cfg(test)]
 use crate::draw::ClipState;
+use crate::draw::DrawBindings;
 use crate::draw::DrawOp;
 use crate::draw::DrawOpArena;
 use crate::draw::DrawOpKind;
@@ -63,14 +64,30 @@ impl WgpuRenderer {
         &mut self,
         frame: &SceneFrame,
     ) -> Result<PreparedSceneSubmission> {
+        let prepared = self.prepare_pass(frame, false)?;
+        if prepared.shader_inputs.is_none()
+            && let Some(cache) = self.custom_shaders.as_mut()
+        {
+            cache.remove_window(frame.window_id);
+        }
+        Ok(prepared)
+    }
+
+    pub(crate) fn prepare_pass(
+        &mut self,
+        frame: &SceneFrame,
+        isolated: bool,
+    ) -> Result<PreparedSceneSubmission> {
         // Drive completed staging-buffer map callbacks without waiting for GPU
         // work, so the upload belt can reuse its storage on this frame.
-        self.shared
-            .as_ref()
-            .expect("renderer shared state initialized")
-            .device
-            .poll(wgpu::PollType::Poll)
-            .map_err(|error| Error::new(format!("failed to poll frame uploads: {error}")))?;
+        if !isolated {
+            self.shared
+                .as_ref()
+                .expect("renderer shared state initialized")
+                .device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|error| Error::new(format!("failed to poll frame uploads: {error}")))?;
+        }
         let diagnostics_enabled = self.runtime_diagnostics_enabled;
         let feather_width = self.active_feather_width();
         let (text_render_mode, text_subpixel_order) = crate::text_policy::resolve_window_text_mode(
@@ -82,14 +99,16 @@ impl WgpuRenderer {
         let text_hinting = self.active_text_hinting();
         let stem_darkening = self.active_stem_darkening();
         let text_coverage_policy = self.active_text_coverage_policy();
-        let lcd_blending_supported =
-            self.shared
+        let lcd_blending_supported = !isolated
+            && self
+                .shared
                 .as_ref()
                 .expect("renderer initialized")
                 .dual_source_blending_enabled
-                && self.surfaces.get(&frame.window_id).is_none_or(|surface| {
-                    crate::output::output_allows_lcd(surface.output_strategy)
-                });
+            && self
+                .surfaces
+                .get(&frame.window_id)
+                .is_none_or(|surface| crate::output::output_allows_lcd(surface.output_strategy));
         let mut text_engine_init_time_us = 0;
         if self.text_engine.is_none() {
             let started = diagnostics_enabled.then(Instant::now);
@@ -112,7 +131,13 @@ impl WgpuRenderer {
             text_engine.set_text_coverage_policy(text_coverage_policy);
             text_engine.lcd_blending_supported = lcd_blending_supported;
             text_engine.set_diagnostics_enabled(diagnostics_enabled);
-            text_engine.begin_frame(frame.window_id);
+            if isolated {
+                // Keep the outer frame's atlas epoch. Parent and sibling
+                // packets must stay pinned until this encoder is submitted.
+                text_engine.frame_stats = TextFrameStats::default();
+            } else {
+                text_engine.begin_frame(frame.window_id);
+            }
             let compositor = self.compositors.entry(frame.window_id).or_default();
             compositor.set_diagnostics_enabled(diagnostics_enabled);
             let submission =
@@ -254,6 +279,7 @@ impl WgpuRenderer {
         );
         let live_packets: HashSet<_> = fragments.iter().map(|fragment| fragment.id).collect();
         buffers.retain(|id, _| live_packets.contains(id));
+        let mut shader_inputs = None;
         let mut shadow_budget = crate::uploads::MAX_WINDOW_VERTEX_SHADOW_BYTES;
         for fragment in fragments {
             let RetainedFrameFragment {
@@ -262,6 +288,9 @@ impl WgpuRenderer {
                 translation,
                 clip,
             } = fragment;
+            if let Some(draws) = &draw_ops.shaders {
+                crate::custom_shader::ShaderInputs::collect(&mut shader_inputs, frame, draws);
+            }
             let slots = analytic_path_resources
                 .as_ref()
                 .map(|resources| &resources.slots);
@@ -491,7 +520,11 @@ impl WgpuRenderer {
             framebuffer_size,
             encodable_passes,
             fragment_translations,
-            image_bind_groups,
+            bindings: DrawBindings {
+                images: image_bind_groups,
+                ..Default::default()
+            },
+            shader_inputs,
             text_atlas_bind_group,
             analytic_path_resources,
             frame_stats,
@@ -579,6 +612,11 @@ impl WgpuRenderer {
         region: RedrawRegion,
     ) -> Result<()> {
         let pass_encode_started = self.runtime_diagnostics_enabled.then(Instant::now);
+        if region != RedrawRegion::Nothing
+            && let Some(inputs) = prepared.shader_inputs.take()
+        {
+            self.prepare_custom_shaders(encoder, prepared, *inputs)?;
+        }
         #[cfg(test)]
         LAST_REDRAW_REGION.with(|last| last.set(Some(region)));
         let pass_count = if region == RedrawRegion::Nothing {
@@ -610,7 +648,7 @@ impl WgpuRenderer {
                 &prepared.encodable_passes,
                 &prepared.fragment_translations.bind_group,
                 stencil_view,
-                &prepared.image_bind_groups,
+                &prepared.bindings,
                 prepared.text_atlas_bind_group.as_ref(),
                 prepared.analytic_path_resources.as_ref(),
                 Some(damage),
@@ -656,7 +694,7 @@ impl WgpuRenderer {
                 &prepared.encodable_passes,
                 &prepared.fragment_translations.bind_group,
                 stencil_view,
-                &prepared.image_bind_groups,
+                &prepared.bindings,
                 prepared.text_atlas_bind_group.as_ref(),
                 prepared.analytic_path_resources.as_ref(),
                 None,
@@ -667,7 +705,7 @@ impl WgpuRenderer {
             .unwrap_or(0);
 
         prepared.frame_stats.pass_encode_time_us = pass_encode_time_us;
-        prepared.frame_stats.pass_count = pass_count.max(1);
+        prepared.frame_stats.pass_count += pass_count.max(1);
         Ok(())
     }
 }
@@ -1219,6 +1257,7 @@ pub(crate) fn prepared_draw_kind(draw_ops: &DrawOpArena, op: &DrawOp) -> Prepare
             resource_signature: draw_ops.analytic_paths[&id].resource_signature,
         },
         DrawOpKind::WidgetShader => PreparedDrawKind::WidgetShader,
+        DrawOpKind::CustomShader(id) => PreparedDrawKind::CustomShader(id),
         DrawOpKind::RoundedRect => PreparedDrawKind::RoundedRect,
         DrawOpKind::GradientRect => PreparedDrawKind::GradientRect,
     }
@@ -1253,7 +1292,7 @@ pub(crate) fn collect_draw_op_resources(
                     .entry(path.resource_signature)
                     .or_insert_with(|| path.clone());
             }
-            DrawOpKind::WidgetShader => {}
+            DrawOpKind::WidgetShader | DrawOpKind::CustomShader(_) => {}
             DrawOpKind::RoundedRect => {}
             DrawOpKind::GradientRect => {}
         }
@@ -1468,7 +1507,7 @@ pub(crate) fn encode_fragment_passes(
     passes: &[EncodablePassBatch],
     translation_bind_group: &wgpu::BindGroup,
     stencil_view: Option<&wgpu::TextureView>,
-    image_bind_groups: &HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    bindings: &DrawBindings,
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
@@ -1492,7 +1531,7 @@ pub(crate) fn encode_fragment_passes(
                 framebuffer_size,
                 &passes[start..index],
                 translation_bind_group,
-                image_bind_groups,
+                bindings,
                 text_atlas_bind_group,
                 analytic_path_resources,
                 damage,
@@ -1509,7 +1548,7 @@ pub(crate) fn encode_fragment_passes(
                 &passes[index],
                 translation_bind_group,
                 stencil_view,
-                image_bind_groups,
+                bindings,
                 text_atlas_bind_group,
                 analytic_path_resources,
                 damage,
@@ -1531,7 +1570,7 @@ pub(crate) fn encode_unclipped_pass_run(
     framebuffer_size: (u32, u32),
     passes: &[EncodablePassBatch],
     translation_bind_group: &wgpu::BindGroup,
-    image_bind_groups: &HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    bindings: &DrawBindings,
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
@@ -1570,7 +1609,7 @@ pub(crate) fn encode_unclipped_pass_run(
             translation_bind_group,
             batch.translation_offset,
             false,
-            image_bind_groups,
+            bindings,
             text_atlas_bind_group,
             analytic_path_resources,
             damage,
@@ -1590,7 +1629,7 @@ pub(crate) fn encode_clipped_pass(
     batch: &EncodablePassBatch,
     translation_bind_group: &wgpu::BindGroup,
     stencil_view: Option<&wgpu::TextureView>,
-    image_bind_groups: &HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    bindings: &DrawBindings,
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
@@ -1657,7 +1696,7 @@ pub(crate) fn encode_clipped_pass(
         translation_bind_group,
         batch.translation_offset,
         true,
-        image_bind_groups,
+        bindings,
         text_atlas_bind_group,
         analytic_path_resources,
         damage,
@@ -1768,7 +1807,7 @@ pub(crate) fn encode_draws_for_pass<'a>(
     translation_bind_group: &wgpu::BindGroup,
     translation_offset: u32,
     clipped: bool,
-    image_bind_groups: &HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    bindings: &DrawBindings,
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
@@ -1809,7 +1848,14 @@ pub(crate) fn encode_draws_for_pass<'a>(
 
         let pipeline_kind = draw.kind.pipeline_kind();
         if state.kind != Some(pipeline_kind) {
+            let custom;
             let pipeline = match (pipeline_kind, clipped) {
+                (PreparedDrawPipelineKind::CustomShader(id), _) => {
+                    let draw = &bindings.shaders[&id];
+                    custom = draw.pipeline(shared, target_format, clipped);
+                    render_pass.set_bind_group(1, &draw.bind_group, &[]);
+                    &custom
+                }
                 (PreparedDrawPipelineKind::Solid, true) => shared.clipped_pipeline(target_format),
                 (PreparedDrawPipelineKind::Solid, false) => shared.pipeline(target_format),
                 (PreparedDrawPipelineKind::Image, true) => {
@@ -1880,7 +1926,8 @@ pub(crate) fn encode_draws_for_pass<'a>(
                 raster_size,
             };
             if state.image != Some(key) {
-                let bind_group = image_bind_groups
+                let bind_group = bindings
+                    .images
                     .get(&key)
                     .expect("image bind group prepared before retained render pass");
                 render_pass.set_bind_group(1, bind_group, &[]);

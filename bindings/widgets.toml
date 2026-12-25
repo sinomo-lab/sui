@@ -1201,6 +1201,18 @@ ts_kind = "function"
 docs = ["ThemeScope"]
 
 [[item]]
+name = "ShaderEffect"
+kind = "widget"
+core_kind = "ShaderEffect"
+core_constructor = "shader_effect"
+python_kind = "function"
+python_rust = "py_shader_effect"
+js_kind = "function"
+js_rust = "js_shader_effect"
+ts_kind = "function"
+docs = ["ShaderEffect"]
+
+[[item]]
 name = "CursorRegion"
 kind = "widget"
 core_kind = "CursorRegion"
@@ -2237,6 +2249,11 @@ bindings = ["SemanticRegion"]
 name = "Separator"
 classification = "bound"
 bindings = ["Separator"]
+
+[[rust_widget]]
+name = "ShaderEffect"
+classification = "bound"
+bindings = ["ShaderEffect"]
 
 [[rust_widget]]
 name = "ShadowBox"

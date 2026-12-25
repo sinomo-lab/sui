@@ -115,6 +115,7 @@ pub mod reorderable;
 pub mod rich_document;
 pub mod rich_text;
 pub mod selection;
+mod shader_effect;
 mod text_align;
 pub mod text_command;
 pub mod text_surface;
@@ -237,6 +238,7 @@ pub use selection::{
     SelectionChange, SelectionClipboardBehavior, SelectionEntry, SelectionIntent, SelectionOrder,
     SelectionOwnerId, SelectionPayload, SelectionPoint, SelectionScope, TextSelectionInfo,
 };
+pub use shader_effect::ShaderEffect;
 pub use text_align::{
     ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign, paint_text,
     paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,

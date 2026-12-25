@@ -65,6 +65,12 @@ impl RetainedPacketRebuildStats {
 pub struct RendererFrameStats {
     /// Scene/output submissions; atlas resource preparation is reported separately.
     pub queue_submit_count: usize,
+    /// Custom shader draws prepared for the frame, including nested effects.
+    pub custom_shader_draws: usize,
+    /// Child textures rendered before the pass sampling them.
+    pub shader_input_renders: usize,
+    /// Retained child textures reused without rasterizing their contents.
+    pub shader_input_reuses: usize,
     pub text_atlas_allocate_time_us: u64,
     pub text_atlas_clear_time_us: u64,
     pub text_atlas_copy_time_us: u64,
@@ -179,6 +185,9 @@ impl RendererFrameStats {
     ) -> Self {
         Self {
             queue_submit_count: 0,
+            custom_shader_draws: 0,
+            shader_input_renders: 0,
+            shader_input_reuses: 0,
             text_atlas_allocate_time_us: 0,
             text_atlas_clear_time_us: 0,
             text_atlas_copy_time_us: 0,

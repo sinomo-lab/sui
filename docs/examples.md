@@ -43,6 +43,16 @@ invalidation, and editable text, password, and date/time fields. The
 cargo run -p sinomo-ui --example stateful_form
 ```
 
+### CRT monitor
+
+[`crt.rs`](../crates/sui/examples/crt.rs) draws a procedural grille with
+`PaintCtx::draw_custom_shader` and applies curvature, glow and scanlines to
+an editable `TextArea` with [`ShaderEffect`](api/shaders.md).
+
+```bash
+cargo run -p sinomo-ui --example crt --release
+```
+
 ### Rich document
 
 [`rich_document.rs`](../crates/sui/examples/rich_document.rs) renders selectable

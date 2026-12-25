@@ -90,3 +90,95 @@ impl From<BindingShader> for WidgetShader {
         value.widget_shader()
     }
 }
+
+/// The language bindings keep their built-in descriptors and validated WGSL
+/// in one class. The Rust built-in descriptor remains a small Copy value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BindingPaintShader {
+    BuiltIn(BindingShader),
+    Wgsl(BindingCustomShader),
+}
+
+/// Validated once at construction, including for paints recorded by a host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BindingCustomShader(pub(crate) sui::Shader);
+
+impl From<BindingShader> for BindingPaintShader {
+    fn from(value: BindingShader) -> Self {
+        Self::BuiltIn(value)
+    }
+}
+
+impl BindingPaintShader {
+    /// Use ordered maps so equivalent Python and JavaScript inputs produce
+    /// the same WGSL layout, regardless of property enumeration order.
+    pub fn wgsl(
+        source: String,
+        uniforms: std::collections::BTreeMap<String, Vec<f32>>,
+        textures: std::collections::BTreeMap<String, crate::BindingImageHandle>,
+    ) -> PaintValidationResult<Self> {
+        let mut shader = sui::Shader::new(source);
+        for (name, values) in uniforms {
+            match values.as_slice() {
+                [x] => shader.set_uniform(name, *x),
+                [x, y] => shader.set_uniform(name, [*x, *y]),
+                [x, y, z] => shader.set_uniform(name, [*x, *y, *z]),
+                [x, y, z, w] => shader.set_uniform(name, [*x, *y, *z, *w]),
+                _ => {
+                    return Err(invalid_shader(format!(
+                        "uniform {name:?} needs one to four numbers"
+                    )));
+                }
+            }
+        }
+        for (name, image) in textures {
+            shader.set_texture(name, image.into_sui());
+        }
+        #[cfg(any(feature = "desktop", feature = "web"))]
+        {
+            sui::WgpuRenderer::validate_shader(&shader)
+                .map_err(|e| invalid_shader(e.to_string()))?;
+            Ok(Self::Wgsl(BindingCustomShader(shader)))
+        }
+        #[cfg(not(any(feature = "desktop", feature = "web")))]
+        Err(invalid_shader("custom shaders require a WGPU host"))
+    }
+
+    pub(crate) fn effect(&self) -> PaintValidationResult<sui::Shader> {
+        match self {
+            Self::BuiltIn(_) => Err(invalid_shader(
+                "ShaderEffect requires a Shader.wgsl program",
+            )),
+            Self::Wgsl(program) => {
+                if program
+                    .0
+                    .textures()
+                    .iter()
+                    .any(|(_, id)| crate::handles::binding_local_image_slot(*id).is_some())
+                {
+                    return Err(invalid_shader(
+                        "ShaderEffect textures must be registered with the app",
+                    ));
+                }
+                Ok(program.0.clone())
+            }
+        }
+    }
+}
+
+fn invalid_shader(message: impl Into<String>) -> crate::PaintValidationError {
+    crate::PaintValidationError::new(crate::PaintValidationErrorKind::InvalidShader, message)
+}
+
+#[cfg(all(test, not(any(feature = "desktop", feature = "web"))))]
+#[test]
+fn custom_shader_creation_reports_an_unsupported_host() {
+    let result = BindingPaintShader::wgsl(
+        "fn shade(uv: vec2f) -> vec4f { return sample_child(uv); }".to_owned(),
+        Default::default(),
+        Default::default(),
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, crate::PaintValidationErrorKind::InvalidShader);
+    assert!(error.message.contains("WGPU host"));
+}

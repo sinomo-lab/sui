@@ -427,6 +427,7 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn invalidate_text_render_state(&mut self) {
+        self.custom_shaders = None;
         self.text_engine = None;
         self.text_atlas_array = None;
         self.compositors.clear();
@@ -443,6 +444,7 @@ impl WgpuRenderer {
     /// can be rebuilt, at the cost of rebuilding it on the next frame. Call
     /// it when the system reports memory pressure.
     pub fn trim_memory(&mut self, level: MemoryTrimLevel) {
+        self.custom_shaders = None;
         self.image_cache.clear();
         self.frame_resources.uploads.release();
         self.frame_resources.stencil = None;
@@ -505,6 +507,9 @@ impl WgpuRenderer {
     }
 
     pub fn remove_window(&mut self, window_id: WindowId) {
+        if let Some(cache) = self.custom_shaders.as_mut() {
+            cache.remove_window(window_id);
+        }
         self.prepared_surfaces.remove(&window_id);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if self
@@ -645,6 +650,7 @@ impl Default for WgpuRenderer {
             swapchain_frames: HashMap::new(),
             offscreen_outputs: HashMap::new(),
             frame_resources: FrameResources::default(),
+            custom_shaders: None,
             debug_captures_in_flight: Vec::new(),
             next_debug_capture_id: 1,
         }

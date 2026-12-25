@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod capture;
+mod custom_shader;
 mod damage;
 mod device;
 mod diagnostics;
@@ -132,6 +133,7 @@ pub struct WgpuRenderer {
     /// so a frame redraws only what changed.
     swapchain_frames: HashMap<WindowId, OffscreenTarget>,
     frame_resources: FrameResources,
+    custom_shaders: Option<Box<custom_shader::ShaderCache>>,
     /// Debug captures whose pixels are being copied back.
     debug_captures_in_flight: Vec<capture::InFlightCapture>,
     next_debug_capture_id: u64,

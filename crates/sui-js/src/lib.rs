@@ -37,22 +37,23 @@ use sui_bindings_core::{
     BindingInspectorSnapshot, BindingInvalidationTrace, BindingKeyState, BindingKeyboardEvent,
     BindingLabelOptions, BindingLayerListItem, BindingListItem, BindingMasterDetailState,
     BindingMenuItem, BindingMessageAction, BindingModifiers, BindingNotificationCenter,
-    BindingNumber, BindingNumberAction, BindingPixelCanvasExport, BindingPixelCanvasState,
-    BindingPointerButton, BindingPointerEvent, BindingPointerEventKind, BindingPointerKind,
-    BindingPumpStatus, BindingRawMouseMotionEvent, BindingReactiveInvalidationTrace,
-    BindingRenderOptions, BindingRenderSnapshot, BindingReorderAction,
-    BindingResponsiveSidebarState, BindingRichDocument, BindingRichDocumentUpdate, BindingRuntime,
-    BindingScrollAxes, BindingScrollController, BindingScrollDelta, BindingSegmentedControlItem,
-    BindingSelectAction, BindingSemanticNode, BindingSemanticQuery, BindingShader, BindingSpring,
-    BindingState, BindingStateSubscription, BindingStatusBarSegment, BindingStringAction,
-    BindingStringsAction, BindingTableColumn, BindingTableRow, BindingText,
-    BindingTextFieldOptions, BindingTextSpan, BindingTheme, BindingToolPaletteItem,
-    BindingTransition, BindingTreeItem, BindingUiHandle, BindingValue, BindingVirtualListItem,
-    BindingVirtualListModel, BindingWidget, BindingWidgetBuilder, BindingWidgetRebuildTrace,
-    BindingWidgetTiming, BindingWindow, BindingWindowEvent, BindingWindowId, ExternalBackendHandle,
-    ExternalSync, ExternalTextureDescriptor, ExternalTextureFormat, ExternalTextureValidationError,
-    ForeignArrangeCtx, ForeignCallbackFailure, ForeignCallbackResult, ForeignEventCtx,
-    ForeignMeasureCtx, ForeignPaintCtx, ForeignSemanticsCtx, ForeignWidget, ForeignWidgetCallbacks,
+    BindingNumber, BindingNumberAction, BindingPaintShader, BindingPixelCanvasExport,
+    BindingPixelCanvasState, BindingPointerButton, BindingPointerEvent, BindingPointerEventKind,
+    BindingPointerKind, BindingPumpStatus, BindingRawMouseMotionEvent,
+    BindingReactiveInvalidationTrace, BindingRenderOptions, BindingRenderSnapshot,
+    BindingReorderAction, BindingResponsiveSidebarState, BindingRichDocument,
+    BindingRichDocumentUpdate, BindingRuntime, BindingScrollAxes, BindingScrollController,
+    BindingScrollDelta, BindingSegmentedControlItem, BindingSelectAction, BindingSemanticNode,
+    BindingSemanticQuery, BindingShader, BindingSpring, BindingState, BindingStateSubscription,
+    BindingStatusBarSegment, BindingStringAction, BindingStringsAction, BindingTableColumn,
+    BindingTableRow, BindingText, BindingTextFieldOptions, BindingTextSpan, BindingTheme,
+    BindingToolPaletteItem, BindingTransition, BindingTreeItem, BindingUiHandle, BindingValue,
+    BindingVirtualListItem, BindingVirtualListModel, BindingWidget, BindingWidgetBuilder,
+    BindingWidgetRebuildTrace, BindingWidgetTiming, BindingWindow, BindingWindowEvent,
+    BindingWindowId, ExternalBackendHandle, ExternalSync, ExternalTextureDescriptor,
+    ExternalTextureFormat, ExternalTextureValidationError, ForeignArrangeCtx,
+    ForeignCallbackFailure, ForeignCallbackResult, ForeignEventCtx, ForeignMeasureCtx,
+    ForeignPaintCtx, ForeignSemanticsCtx, ForeignWidget, ForeignWidgetCallbacks,
     NativeGraphicsBackend, PaintCommand, PaintCommandBuilder, PaintValidationError,
     RendererInteropCapabilities, RendererInteropTier, binding_alignment_from_name,
     binding_aspect_ratio_fit_from_name, binding_button_appearance_from_name,
@@ -2303,7 +2304,7 @@ impl JsPaint {
     pub fn draw_shader_rect(&self, rect: &JsRect, shader: &JsShader) -> Result<()> {
         self.with_builder(|builder| {
             builder
-                .draw_binding_shader_rect((*rect).into(), shader.inner)
+                .draw_binding_shader_rect((*rect).into(), shader.inner.clone())
                 .map(|_| ())
         })
     }
@@ -2499,24 +2500,51 @@ impl JsSemantics {
 }
 
 #[napi(js_name = "Shader")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct JsShader {
-    inner: BindingShader,
+    inner: BindingPaintShader,
 }
 
 #[napi]
 impl JsShader {
+    #[napi(factory)]
+    pub fn wgsl(
+        source: String,
+        uniforms: Option<HashMap<String, Either<f64, Vec<f64>>>>,
+        textures: Option<HashMap<String, ClassInstance<'_, JsImageHandle>>>,
+    ) -> Result<Self> {
+        let values = uniforms
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| {
+                let components = match value {
+                    Either::A(x) => vec![x as f32],
+                    Either::B(xs) => xs.into_iter().map(|x| x as f32).collect(),
+                };
+                (name, components)
+            })
+            .collect();
+        let images = textures
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, image)| (name, image.inner))
+            .collect();
+        BindingPaintShader::wgsl(source, values, images)
+            .map(|inner| Self { inner })
+            .map_err(napi_value_error)
+    }
+
     #[napi(factory, js_name = "colorWheel")]
     pub fn color_wheel() -> Self {
         Self {
-            inner: BindingShader::color_wheel(),
+            inner: BindingShader::color_wheel().into(),
         }
     }
 
     #[napi(factory, js_name = "hueBar")]
     pub fn hue_bar() -> Self {
         Self {
-            inner: BindingShader::hue_bar(),
+            inner: BindingShader::hue_bar().into(),
         }
     }
 
@@ -2580,7 +2608,9 @@ impl JsShader {
 
 impl From<BindingShader> for JsShader {
     fn from(value: BindingShader) -> Self {
-        Self { inner: value }
+        Self {
+            inner: value.into(),
+        }
     }
 }
 

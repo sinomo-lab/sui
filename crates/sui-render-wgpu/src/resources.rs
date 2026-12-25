@@ -421,12 +421,8 @@ impl WgpuRenderer {
         key: ImageBindGroupKey,
         image: &RegisteredImage,
     ) -> Result<wgpu::BindGroup> {
-        let mipmapped = !image.is_svg() && image.mipmaps_enabled();
-        let texture_key = ImageTextureCacheKey {
-            handle: key.handle,
-            raster_size: image.is_svg().then_some(key.raster_size),
-            mipmapped,
-        };
+        let texture_key = ImageTextureCacheKey::new(key, image);
+        let mipmapped = texture_key.mipmapped;
         if let Some(cached) = self.image_cache.get_mut(&texture_key) {
             cached.last_used_frame = self.frames_rendered;
             cached.last_used_at = Instant::now();
@@ -514,7 +510,7 @@ impl WgpuRenderer {
             CachedImageTexture {
                 bytes: texture_bytes(&texture),
                 texture,
-                _view: view,
+                view,
                 linear_bind_group,
                 nearest_bind_group,
                 image: image.clone(),
@@ -526,12 +522,40 @@ impl WgpuRenderer {
         Ok(bind_group)
     }
 
-    pub(crate) fn ensure_external_image_bind_group(
+    /// Resolve through the same registry and upload path as a DrawImage.
+    pub(crate) fn shader_texture(
         &mut self,
+        registry: &sui_scene::ImageRegistry,
         handle: ImageHandle,
-        sampling: ImageSampling,
+    ) -> Result<wgpu::TextureView> {
+        if let Some(descriptor) = registry.get_external(handle) {
+            return Ok(self.resolve_external_image(handle, *descriptor)?.view);
+        }
+        let image = registry.get(handle).ok_or_else(|| {
+            Error::new(format!(
+                "shader image handle {} is not registered",
+                handle.get()
+            ))
+        })?;
+        let key = ImageBindGroupKey {
+            handle,
+            sampling: ImageSampling::Linear,
+            raster_size: crate::draw::ImageRasterSize {
+                width: image.width(),
+                height: image.height(),
+            },
+        };
+        self.ensure_image_bind_group(key, image)?;
+        Ok(self.image_cache[&ImageTextureCacheKey::new(key, image)]
+            .view
+            .clone())
+    }
+
+    fn resolve_external_image(
+        &self,
+        handle: ImageHandle,
         descriptor: RegisteredExternalImage,
-    ) -> Result<wgpu::BindGroup> {
+    ) -> Result<crate::interop::WgpuExternalTextureEntry> {
         let entry = self
             .external_texture_registry
             .as_ref()
@@ -552,7 +576,16 @@ impl WgpuRenderer {
                 entry.descriptor.height()
             )));
         }
+        Ok(entry)
+    }
 
+    pub(crate) fn ensure_external_image_bind_group(
+        &mut self,
+        handle: ImageHandle,
+        sampling: ImageSampling,
+        descriptor: RegisteredExternalImage,
+    ) -> Result<wgpu::BindGroup> {
+        let entry = self.resolve_external_image(handle, descriptor)?;
         if let Some(cached) = self.external_image_cache.get(&handle)
             && cached.binding_revision == entry.binding_revision
         {
@@ -1235,7 +1268,7 @@ impl AnalyticPathArena {
 
 pub(crate) struct CachedImageTexture {
     pub(crate) texture: wgpu::Texture,
-    pub(crate) _view: wgpu::TextureView,
+    pub(crate) view: wgpu::TextureView,
     pub(crate) linear_bind_group: wgpu::BindGroup,
     pub(crate) nearest_bind_group: wgpu::BindGroup,
     pub(crate) image: sui_scene::RegisteredImage,
@@ -1276,6 +1309,16 @@ pub(crate) struct ImageTextureCacheKey {
     pub(crate) handle: sui_core::ImageHandle,
     pub(crate) raster_size: Option<ImageRasterSize>,
     pub(crate) mipmapped: bool,
+}
+
+impl ImageTextureCacheKey {
+    fn new(key: ImageBindGroupKey, image: &RegisteredImage) -> Self {
+        Self {
+            handle: key.handle,
+            raster_size: image.is_svg().then_some(key.raster_size),
+            mipmapped: !image.is_svg() && image.mipmaps_enabled(),
+        }
+    }
 }
 
 pub(crate) struct CachedExternalTextureBindGroup {

@@ -40,20 +40,20 @@ use sui_bindings_core::{
     BindingInspectorSnapshot, BindingInvalidationTrace, BindingKeyState, BindingKeyboardEvent,
     BindingLabelOptions, BindingLayerListItem, BindingListItem, BindingMasterDetailState,
     BindingMenuItem, BindingMessageAction, BindingModifiers, BindingNotificationCenter,
-    BindingNumber, BindingNumberAction, BindingPixelCanvasExport, BindingPixelCanvasState,
-    BindingPointerButton, BindingPointerEvent, BindingPointerEventKind, BindingPointerKind,
-    BindingRawMouseMotionEvent, BindingReactiveInvalidationTrace, BindingRenderOptions,
-    BindingRenderSnapshot, BindingReorderAction, BindingResponsiveSidebarState,
-    BindingRichDocument, BindingRichDocumentUpdate, BindingRuntime, BindingScrollAxes,
-    BindingScrollController, BindingScrollDelta, BindingSegmentedControlItem, BindingSelectAction,
-    BindingSemanticNode, BindingSemanticQuery, BindingShader, BindingSpring, BindingState,
-    BindingStateSubscription, BindingStatusBarSegment, BindingStringAction, BindingStringsAction,
-    BindingTableColumn, BindingTableRow, BindingText, BindingTextFieldOptions, BindingTextSpan,
-    BindingTheme, BindingTimer, BindingToolPaletteItem, BindingTransition, BindingTreeItem,
-    BindingUiHandle, BindingValue, BindingVirtualListItem, BindingVirtualListModel, BindingWidget,
-    BindingWidgetBuilder, BindingWidgetRebuildTrace, BindingWidgetTiming, BindingWindow,
-    BindingWindowEvent, BindingWindowId, ExternalBackendHandle, ExternalSync,
-    ExternalTextureDescriptor, ExternalTextureFormat, ExternalTextureValidationError,
+    BindingNumber, BindingNumberAction, BindingPaintShader, BindingPixelCanvasExport,
+    BindingPixelCanvasState, BindingPointerButton, BindingPointerEvent, BindingPointerEventKind,
+    BindingPointerKind, BindingRawMouseMotionEvent, BindingReactiveInvalidationTrace,
+    BindingRenderOptions, BindingRenderSnapshot, BindingReorderAction,
+    BindingResponsiveSidebarState, BindingRichDocument, BindingRichDocumentUpdate, BindingRuntime,
+    BindingScrollAxes, BindingScrollController, BindingScrollDelta, BindingSegmentedControlItem,
+    BindingSelectAction, BindingSemanticNode, BindingSemanticQuery, BindingShader, BindingSpring,
+    BindingState, BindingStateSubscription, BindingStatusBarSegment, BindingStringAction,
+    BindingStringsAction, BindingTableColumn, BindingTableRow, BindingText,
+    BindingTextFieldOptions, BindingTextSpan, BindingTheme, BindingTimer, BindingToolPaletteItem,
+    BindingTransition, BindingTreeItem, BindingUiHandle, BindingValue, BindingVirtualListItem,
+    BindingVirtualListModel, BindingWidget, BindingWidgetBuilder, BindingWidgetRebuildTrace,
+    BindingWidgetTiming, BindingWindow, BindingWindowEvent, BindingWindowId, ExternalBackendHandle,
+    ExternalSync, ExternalTextureDescriptor, ExternalTextureFormat, ExternalTextureValidationError,
     ForeignArrangeCtx, ForeignCallbackFailure, ForeignCallbackResult, ForeignEventCtx,
     ForeignMeasureCtx, ForeignPaintCtx, ForeignSemanticsCtx, ForeignWidget, ForeignWidgetCallbacks,
     NativeGraphicsBackend, PaintCommand, PaintCommandBuilder, PaintValidationError,
@@ -2213,7 +2213,7 @@ impl PyPaint {
     pub fn draw_shader_rect(&self, rect: PyRect, shader: PyRef<'_, PyShader>) -> PyResult<()> {
         self.with_builder(|builder| {
             builder
-                .draw_binding_shader_rect(rect.into(), shader.inner)
+                .draw_binding_shader_rect(rect.into(), shader.inner.clone())
                 .map(|_| ())
         })
     }
@@ -2417,24 +2417,56 @@ impl PySemantics {
 }
 
 #[pyclass(name = "Shader", frozen, module = "sinomo_ui")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PyShader {
-    inner: BindingShader,
+    inner: BindingPaintShader,
 }
 
 #[pymethods]
 impl PyShader {
     #[staticmethod]
+    #[pyo3(signature = (source, uniforms=None, textures=None))]
+    pub fn wgsl(
+        source: String,
+        uniforms: Option<&Bound<'_, pyo3::types::PyDict>>,
+        textures: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Self> {
+        let mut values = std::collections::BTreeMap::new();
+        if let Some(uniforms) = uniforms {
+            for (name, value) in uniforms.iter() {
+                let components = if let Ok(x) = value.extract::<f32>() {
+                    vec![x]
+                } else {
+                    value.extract::<Vec<f32>>()?
+                };
+                values.insert(name.extract::<String>()?, components);
+            }
+        }
+        let mut images = std::collections::BTreeMap::new();
+        if let Some(textures) = textures {
+            for (name, image) in textures.iter() {
+                images.insert(
+                    name.extract::<String>()?,
+                    image.extract::<PyRef<'_, PyImageHandle>>()?.inner,
+                );
+            }
+        }
+        BindingPaintShader::wgsl(source, values, images)
+            .map(|inner| Self { inner })
+            .map_err(py_value_error)
+    }
+
+    #[staticmethod]
     pub fn color_wheel() -> Self {
         Self {
-            inner: BindingShader::color_wheel(),
+            inner: BindingShader::color_wheel().into(),
         }
     }
 
     #[staticmethod]
     pub fn hue_bar() -> Self {
         Self {
-            inner: BindingShader::hue_bar(),
+            inner: BindingShader::hue_bar().into(),
         }
     }
 
@@ -2485,7 +2517,9 @@ impl PyShader {
 
 impl From<BindingShader> for PyShader {
     fn from(value: BindingShader) -> Self {
-        Self { inner: value }
+        Self {
+            inner: value.into(),
+        }
     }
 }
 

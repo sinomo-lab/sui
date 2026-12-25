@@ -35,7 +35,9 @@ that keeps application code on the narrowest and most stable surface.
    themes, control sizing, widget-owned appearance, style values of your own,
    fonts, images, and icons.
 9. [Custom widgets](custom-widgets.md) walks through the `Widget` lifecycle,
-   accessible interaction, painting, and child ownership.
+   accessible interaction, painting, and child ownership. See
+   [Custom shaders and subtree effects](shaders.md) for programmable drawing
+   and filtering a live child.
 10. [Node graph editor](node-graphs.md) covers the separate `sui-nodes`
    package, graph state, viewport interaction, controls, minimap, and custom
    painting hooks.

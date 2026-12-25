@@ -1,5 +1,5 @@
 use crate::handles::BindingImageHandle;
-use crate::shader::BindingShader;
+use crate::shader::{BindingCustomShader, BindingPaintShader};
 use std::fmt;
 use sui::Border;
 use sui::Brush;
@@ -61,6 +61,10 @@ pub enum PaintCommand {
         rect: Rect,
         shader: WidgetShader,
     },
+    DrawCustomShader {
+        rect: Rect,
+        shader: BindingCustomShader,
+    },
     PushClipRect(Rect),
     PushClipPath(Path),
     PopClip,
@@ -101,6 +105,7 @@ impl PaintCommand {
             Self::DrawImage { rect, source } => ctx.draw_image_source(rect, source),
             Self::DrawImageQuad { points, source } => ctx.draw_image_quad_source(points, source),
             Self::DrawShaderRect { rect, shader } => ctx.draw_shader_rect(rect, shader),
+            Self::DrawCustomShader { rect, shader } => ctx.draw_custom_shader(rect, shader.0),
             Self::PushClipRect(rect) => ctx.push_clip_rect(rect),
             Self::PushClipPath(path) => ctx.push_clip(path),
             Self::PopClip => ctx.pop_clip(),
@@ -295,9 +300,16 @@ impl PaintCommandBuilder {
     pub fn draw_binding_shader_rect(
         &mut self,
         rect: Rect,
-        shader: BindingShader,
+        shader: impl Into<BindingPaintShader>,
     ) -> PaintValidationResult<&mut Self> {
-        self.draw_shader_rect(rect, shader.widget_shader())
+        match shader.into() {
+            BindingPaintShader::BuiltIn(shader) => {
+                self.draw_shader_rect(rect, shader.widget_shader())
+            }
+            BindingPaintShader::Wgsl(shader) => {
+                self.push(PaintCommand::DrawCustomShader { rect, shader })
+            }
+        }
     }
 
     pub fn push_clip_rect(&mut self, rect: Rect) -> PaintValidationResult<&mut Self> {
@@ -469,6 +481,7 @@ pub(crate) fn validate_paint_command_with_stack(
             validate_rect(*rect)?;
             validate_widget_shader(*shader)
         }
+        PaintCommand::DrawCustomShader { rect, .. } => validate_rect(*rect),
         PaintCommand::PushClipRect(rect) => {
             validate_rect(*rect)?;
             stack.clip_depth += 1;

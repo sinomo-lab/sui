@@ -10,6 +10,7 @@ pub(crate) const TEXTURED_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
+    include_str!("shaders/uv_vertex.wgsl"),
     include_str!("shaders/textured.wgsl")
 );
 pub(crate) const WIDGET_SHADER_SOURCE: &str = concat!(

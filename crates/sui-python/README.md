@@ -557,11 +557,38 @@ Children are painted after the custom paint commands and are automatically
 included in semantics unless the callback explicitly includes them.
 
 The paint surface supports styled text, paths and path clips, rounded
-rectangles, shadows, transforms, image quads, and validated built-in shaders.
+rectangles, shadows, transforms, image quads and shaders.
 Applications can register RGBA, PNG, or SVG images and TrueType, OpenType,
 WOFF, or WOFF2 fonts from bytes or files; a `FontHandle`'s `family` reads the
 font's family name. See [`examples/custom_widget.py`](https://github.com/sinomo-lab/sui/blob/main/crates/sui-python/examples/custom_widget.py) for a
 complete custom control.
+
+### Custom WGSL and ShaderEffect
+
+`Shader.wgsl(source, uniforms, textures)` validates a trusted fragment
+program at construction. Create it once and reuse it. Both input maps are
+optional. Uniforms accept a finite number or a sequence of one to four finite
+numbers. A texture named `tile` accepts an `ImageHandle` and exposes
+`sample_tile(uv)`. A subtree effect also receives `sample_child(uv)`.
+
+```python
+tint = sui.Shader.wgsl(
+    "fn shade(uv: vec2f) -> vec4f { return sample_child(uv) * uniforms.tint; }",
+    uniforms={"tint": [0.4, 1, 0.6, 1]},
+)
+screen = sui.shader_effect(sui.text_area("Console"), tint)
+```
+
+In a custom paint callback, use `paint.draw_shader_rect(paint.bounds, shader)`
+to draw a procedural rectangle. A direct draw can use images from
+`paint.rgba_image`. For `shader_effect`, use app-registered handles.
+
+The filter changes the appearance of the original child. Layout, input and
+accessibility continue to use the original bounds. See the [WGSL
+interface](https://github.com/sinomo-lab/sui/blob/main/docs/api/shaders.md) for color conventions,
+resource limits and caching. Only use application-controlled shader source.
+
+### External surfaces
 
 `ExternalSurface` accepts CPU-upload, shared-texture, and shared-render-target
 descriptors. The CPU-RGBA path renders today. Shared descriptors are validated
@@ -578,8 +605,6 @@ implemented yet.
   implementation details.
 - Desktop `run` entry points exist, but the repository does not yet have broad
   real-window smoke coverage for every supported platform.
-- Custom WGSL, arbitrary shader resources, and uniforms are not exposed;
-  custom paint can use only validated built-in shaders.
 - Shared textures and shared render targets are descriptor-level APIs today;
   only the portable CPU-upload external surface is rendered end to end.
 - The API is pre-release and may change before the first stable release.

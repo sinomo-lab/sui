@@ -3,7 +3,7 @@
 **Status:** Active. The native Python and Node/Electron alpha foundations, the
 browser WebAssembly build of the JavaScript package, generated API coverage,
 and the packages on PyPI and npm are implemented. Platform smoke coverage,
-exact editor-surface parity, a browser support matrix, custom WGSL, and
+exact editor-surface parity, a browser support matrix, and
 zero-copy binding composition remain open.
 
 This document tracks unfinished binding work. Current setup and examples live
@@ -25,7 +25,7 @@ release gates.
 | Native packages | Published alpha | Python: abi3 wheels for Windows x64, macOS arm64/x64, and Linux x64/aarch64 (`manylinux_2_28`) plus an sdist are built, tested from clean installs, and published by `.github/workflows/python.yml`. JavaScript: `sinomo-ui` and a prebuilt addon package for each of the same five platforms are built, tested from clean installs, and published by `.github/workflows/javascript.yml`. Supported Electron versions and signed or checksummed addons remain open. |
 | Desktop smoke coverage | Partial | Host-driven tests and examples exist; supported-platform real-window lifecycle/input/render coverage remains open. |
 | Browser JavaScript/WASM bindings | Implemented alpha | The JavaScript package's browser entry runs the same API on a WebAssembly build (`crates/sui-web`); a browser matrix, device-loss handling, browser accessibility, a bundler example, and a packed-package smoke test remain open. |
-| User shader registration | Not implemented | Built-in shader descriptors exist; custom WGSL validation, schemas, caching, and lifecycle handling remain open. |
+| User shader registration | Implemented | Trusted WGSL, numeric uniforms, image handles and subtree effects use the same renderer and validation contract across bindings. |
 | Zero-copy binding surfaces | Partial | Descriptors and synchronization types exist; only CPU RGBA composition is rendered through the bindings today. |
 | Stable compatibility policy | Partial | Guides and generated declarations exist; deprecation policy, package/platform support policy, and release gates remain open. |
 
@@ -40,7 +40,7 @@ The workspace currently includes:
 - normal desktop `run`/`run_with_handle` entry points and host-driven
   `start`, `render`, event, callback-posting, and drain APIs;
 - binding-safe custom widget callbacks, paths, clips, transforms, text, image
-  quads, built-in shader descriptors, and semantic nodes;
+  quads, built-in shaders, custom WGSL, subtree effects, and semantic nodes;
 - RGBA, PNG, SVG, and font resource registration;
 - explicit external-texture, synchronization, backend-handle, and capability
   descriptors, with a CPU RGBA fallback for `ExternalSurface`;
@@ -244,19 +244,17 @@ Remaining before the alpha exit criteria are met:
 
 ### 5. Extend safe shader support
 
-**Status: not implemented for user shaders.** Validated built-in shader
-descriptors are already available in both languages.
+The [shader interface](../api/shaders.md) supports validated application WGSL
+through `Shader.wgsl`, custom paint and `ShaderEffect`. The binding core orders
+the uniform and image names and checks component counts. The renderer
+validates WGSL and resource limits, caches pipeline variants per device,
+and releases window-owned inputs on close. A binding host without a WGPU
+renderer rejects custom shader creation. Existing built-in descriptors
+remain available.
 
-Bindings currently select validated built-in SUI shaders. User shader support
-requires a separate reviewed contract for:
-
-- WGSL validation and resource limits;
-- uniform and texture schemas;
-- pipeline caching and device-loss recreation;
-- deterministic errors across Python and JavaScript;
-- a fallback or explicit unsupported result on hosts without the capability.
-
-Raw render-pass access is not part of this milestone.
+Applications must trust the shader source. Raw render passes, arbitrary GPU
+resources and device-loss recovery beyond renderer reinitialization remain
+outside this interface.
 
 ### 6. Integrate zero-copy external surfaces
 
@@ -312,7 +310,7 @@ These are not required for the first native alpha release:
   [Node/Electron guide](../../crates/sui-js/README.md) and
   `crates/sui-js/package.json`.
 - Generation and coverage gates: `crates/xtask/src/main.rs`.
-- Built-in shader descriptors: `crates/sui-bindings-core/src/shader.rs`.
+- Shader descriptors and binding validation: `crates/sui-bindings-core/src/shader.rs`.
 - External-surface descriptors and binding composition:
   `crates/sui-bindings-core/src/interop.rs` and
   `crates/sui-bindings-core/src/widget_adapters.rs`.

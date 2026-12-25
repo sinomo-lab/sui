@@ -230,6 +230,9 @@ export function createFactories(native, { action, guard }) {
     themeScope(child, theme) {
       return native.ThemeScope(child, theme);
     },
+    shaderEffect(child, shader) {
+      return native.ShaderEffect(child, shader);
+    },
     cursorRegion(child, cursor) {
       return native.CursorRegion(child, cursor);
     },
@@ -542,6 +545,7 @@ export const EXPORTS = [
   "setErrorHandler",
   "setMotionPreference",
   "setUrlPolicy",
+  "shaderEffect",
   "sideSheet",
   "signalMeter",
   "simpleColorPicker",

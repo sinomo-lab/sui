@@ -371,6 +371,7 @@ impl BindingWidget {
             BindingWidgetKind::Padding { child, .. }
             | BindingWidgetKind::Align { child, .. }
             | BindingWidgetKind::Background { child, .. }
+            | BindingWidgetKind::ShaderEffect { child, .. }
             | BindingWidgetKind::CursorRegion { child, .. }
             | BindingWidgetKind::AspectRatio { child, .. }
             | BindingWidgetKind::SafeArea { child, .. }

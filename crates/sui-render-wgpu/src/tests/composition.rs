@@ -253,6 +253,7 @@ pub(crate) fn prepare_frame_batches_moves_clip_rects_into_vertices() {
             }],
             analytic_paths: std::collections::HashMap::new(),
             next_analytic_path_id: 0,
+            shaders: None,
         },
         Size::new(50.0, 40.0),
         (100, 80),

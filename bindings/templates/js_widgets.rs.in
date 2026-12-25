@@ -4112,6 +4112,13 @@ pub fn js_theme_scope(child: ClassInstance<'_, JsWidget>, theme: &JsTheme) -> Re
     )))
 }
 
+#[napi(js_name = "ShaderEffect")]
+pub fn js_shader_effect(child: ClassInstance<'_, JsWidget>, shader: &JsShader) -> Result<JsWidget> {
+    BindingWidget::shader_effect(child.binding_widget()?, &shader.inner)
+        .map(JsWidget::from_binding)
+        .map_err(napi_value_error)
+}
+
 #[napi(js_name = "CursorRegion")]
 pub fn js_cursor_region(child: ClassInstance<'_, JsWidget>, cursor: String) -> Result<JsWidget> {
     Ok(JsWidget::from_binding(BindingWidget::cursor_region(

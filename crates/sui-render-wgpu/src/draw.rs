@@ -38,6 +38,7 @@ pub(crate) enum DrawOpKind {
         id: u64,
     },
     WidgetShader,
+    CustomShader(usize),
     RoundedRect,
     GradientRect,
 }
@@ -88,6 +89,7 @@ pub(crate) struct DrawOpArena {
     pub(crate) draw_ops: Vec<DrawOp>,
     pub(crate) analytic_paths: HashMap<u64, Arc<AnalyticPathCpuData>>,
     pub(crate) next_analytic_path_id: u64,
+    pub(crate) shaders: Option<Arc<Vec<Arc<crate::custom_shader::ShaderDraw>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +132,7 @@ pub(crate) enum PreparedDrawKind {
         resource_signature: u64,
     },
     WidgetShader,
+    CustomShader(usize),
     RoundedRect,
     GradientRect,
 }
@@ -141,6 +144,7 @@ pub(crate) enum PreparedDrawPipelineKind {
     TextAtlas,
     AnalyticPath,
     WidgetShader,
+    CustomShader(usize),
     RoundedRect,
     GradientRect,
 }
@@ -153,6 +157,7 @@ impl PreparedDrawKind {
             Self::TextAtlas => PreparedDrawPipelineKind::TextAtlas,
             Self::AnalyticPath { .. } => PreparedDrawPipelineKind::AnalyticPath,
             Self::WidgetShader => PreparedDrawPipelineKind::WidgetShader,
+            Self::CustomShader(id) => PreparedDrawPipelineKind::CustomShader(id),
             Self::RoundedRect => PreparedDrawPipelineKind::RoundedRect,
             Self::GradientRect => PreparedDrawPipelineKind::GradientRect,
         }
@@ -202,13 +207,20 @@ pub(crate) struct PreparedSceneSubmission {
     pub(crate) framebuffer_size: (u32, u32),
     pub(crate) encodable_passes: Vec<EncodablePassBatch>,
     pub(crate) fragment_translations: crate::resources::PreparedFragmentTranslations,
-    pub(crate) image_bind_groups: HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    pub(crate) bindings: DrawBindings,
+    pub(crate) shader_inputs: Option<Box<crate::custom_shader::ShaderInputs>>,
     pub(crate) text_atlas_bind_group: Option<wgpu::BindGroup>,
     pub(crate) analytic_path_resources: Option<PreparedAnalyticPathResources>,
     /// What this frame shows, for redrawing only what changed in a target
     /// that keeps the previous frame's pixels.
     pub(crate) contents: crate::damage::TargetContents,
     pub(crate) frame_stats: RendererFrameStats,
+}
+
+#[derive(Default)]
+pub(crate) struct DrawBindings {
+    pub(crate) images: HashMap<ImageBindGroupKey, wgpu::BindGroup>,
+    pub(crate) shaders: rustc_hash::FxHashMap<usize, crate::custom_shader::PreparedShader>,
 }
 
 pub(crate) struct PreparedAnalyticPathResources {
@@ -508,7 +520,14 @@ impl DrawOpArena {
         id
     }
 
-    pub(crate) fn import_analytic_paths(&mut self, fragment: &DrawOpArena) -> HashMap<u64, u64> {
+    pub(crate) fn import_resources(&mut self, fragment: &DrawOpArena) -> HashMap<u64, u64> {
+        if let Some(shaders) = &fragment.shaders {
+            if let Some(existing) = &mut self.shaders {
+                Arc::make_mut(existing).extend(shaders.iter().cloned());
+            } else {
+                self.shaders = Some(shaders.clone());
+            }
+        }
         let mut id_map = HashMap::new();
         for (old_id, data) in &fragment.analytic_paths {
             let new_id = self.next_analytic_path_id;
@@ -656,7 +675,7 @@ impl DrawOpArena {
         let scene_delta = self.scene_vertices.len() as u32;
         let clip_delta = self.clip_vertices.len() as u32;
         let text_delta = self.text_instances.len() as u32;
-        let analytic_id_map = self.import_analytic_paths(&transformed);
+        let analytic_id_map = self.import_resources(&transformed);
         self.scene_vertices
             .extend_from_slice(&transformed.scene_vertices);
         self.clip_vertices
@@ -772,7 +791,7 @@ impl DrawOpArena {
         let clip_delta = self.clip_vertices.len() as u32;
         let text_delta = self.text_instances.len() as u32;
         let clip_state_delta = self.clip_states.len();
-        let analytic_id_map = self.import_analytic_paths(fragment);
+        let analytic_id_map = self.import_resources(fragment);
 
         self.scene_vertices
             .extend_from_slice(&fragment.scene_vertices);

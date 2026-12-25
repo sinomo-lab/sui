@@ -114,12 +114,17 @@ pub fn resolve_binding_image_slots(
 ) {
     for command in commands {
         match command {
-            PaintCommand::DrawImage { source, .. } => {
-                if let Some(slot) = binding_local_image_slot(source.image) {
-                    source.image = resolve(slot);
+            PaintCommand::DrawCustomShader { shader, .. } => {
+                // The same immutable descriptor can paint in different
+                // widgets. Resolve only the recorded command's bindings.
+                let original = shader.0.clone();
+                for (name, id) in original.textures() {
+                    if let Some(slot) = binding_local_image_slot(*id) {
+                        shader.0.set_texture(name, resolve(slot));
+                    }
                 }
             }
-            PaintCommand::DrawImageQuad { source, .. } => {
+            PaintCommand::DrawImage { source, .. } | PaintCommand::DrawImageQuad { source, .. } => {
                 if let Some(slot) = binding_local_image_slot(source.image) {
                     source.image = resolve(slot);
                 }

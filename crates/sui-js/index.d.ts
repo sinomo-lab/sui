@@ -697,6 +697,8 @@ export class ImageHandle {
 }
 
 export class Shader {
+  /** Build and validate a trusted WGSL fragment program. */
+  static wgsl(source: string, uniforms?: Record<string, number | readonly number[]>, textures?: Record<string, ImageHandle>): Shader;
   static colorWheel(): Shader;
   static hueBar(): Shader;
   static saturationValuePlane(hue: number, maxValue?: number, colorSpace?: string): Shader;
@@ -2029,6 +2031,8 @@ export function align(child: Widget, options?: AlignOptions): Widget;
 export function background(child: Widget, color: Color): Widget;
 
 export function themeScope(child: Widget, theme: Theme): Widget;
+
+export function shaderEffect(child: Widget, shader: Shader): Widget;
 
 export function cursorRegion(child: Widget, cursor: "default" | "context-menu" | "help" | "pointer" | "progress" | "wait" | "cell" | "crosshair" | "text" | "vertical-text" | "alias" | "copy" | "move" | "no-drop" | "not-allowed" | "grab" | "grabbing" | "e-resize" | "n-resize" | "ne-resize" | "nw-resize" | "s-resize" | "se-resize" | "sw-resize" | "w-resize" | "ew-resize" | "ns-resize" | "nesw-resize" | "nwse-resize" | "col-resize" | "row-resize" | "all-scroll" | "zoom-in" | "zoom-out"): Widget;
 

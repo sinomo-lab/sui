@@ -462,6 +462,43 @@ impl SceneDrawOpBuilder<'_> {
                 diagnostics.image_command_count += 1;
                 Ok(())
             }
+            SceneCommand::DrawCustomShader {
+                rect,
+                shader,
+                input,
+            } => {
+                if ![rect.x(), rect.y(), rect.max_x(), rect.max_y()]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(Error::new("custom shader bounds must be finite"));
+                }
+                self.scratch_vertices.clear();
+                crate::primitives::append_uv_rect(
+                    &mut self.scratch_vertices,
+                    state,
+                    *rect,
+                    [0., 0., 1., 1.],
+                    [1.; 4],
+                    viewport,
+                );
+                if !self.scratch_vertices.is_empty() {
+                    let id = draw_ops.shader_draw(
+                        *rect,
+                        shader,
+                        input.as_ref(),
+                        state.text_render_policy,
+                    );
+                    push_draw_op(
+                        draw_ops,
+                        DrawOpKind::CustomShader(id),
+                        &self.scratch_vertices,
+                        state,
+                    );
+                    diagnostics.rect_command_count += 1;
+                }
+                Ok(())
+            }
             SceneCommand::DrawShaderRect { rect, shader } => {
                 self.scratch_vertices.clear();
                 append_widget_shader_rect(
@@ -636,6 +673,7 @@ impl SceneDrawOpBuilder<'_> {
             | SceneCommand::FillRect { .. }
             | SceneCommand::StrokeRect { .. }
             | SceneCommand::DrawShaderRect { .. }
+            | SceneCommand::DrawCustomShader { .. }
             | SceneCommand::FillRoundedRect { .. }
             | SceneCommand::PushClip { .. } => {
                 diagnostics.rect_command_time_ms += elapsed_ms;

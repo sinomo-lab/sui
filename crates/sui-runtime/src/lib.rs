@@ -5410,6 +5410,13 @@ impl WindowState {
         }
         let mut last_stack_order = None;
         for command in scene.commands() {
+            if let SceneCommand::DrawCustomShader {
+                input: Some(input), ..
+            } = command
+                && !self.scene_stack_metadata_is_current(input)
+            {
+                return false;
+            }
             let SceneCommand::Layer(layer) = command else {
                 continue;
             };
@@ -6612,6 +6619,16 @@ fn scene_hit_test_for_phase(
     inherited_phase: HitTestCompositionPhase,
 ) -> Option<WidgetId> {
     for command in scene.commands().iter().rev() {
+        if let SceneCommand::DrawCustomShader {
+            input: Some(input),
+            rect,
+            ..
+        } = command
+            && rect.contains(point)
+            && let Some(hit) = scene_hit_test_for_phase(input, point, target_phase, inherited_phase)
+        {
+            return Some(hit);
+        }
         let SceneCommand::Layer(layer) = command else {
             continue;
         };

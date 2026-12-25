@@ -4629,6 +4629,13 @@ pub fn py_theme_scope(child: PyRef<'_, PyWidget>, theme: PyTheme) -> PyResult<Py
     )))
 }
 
+#[pyfunction(name = "shader_effect")]
+pub fn py_shader_effect(child: PyRef<'_, PyWidget>, shader: PyRef<'_, PyShader>) -> PyResult<PyWidget> {
+    BindingWidget::shader_effect(child.binding_widget()?, &shader.inner)
+        .map(PyWidget::from_binding)
+        .map_err(py_value_error)
+}
+
 #[pyfunction(name = "cursor_region")]
 pub fn py_cursor_region(child: PyRef<'_, PyWidget>, cursor: &str) -> PyResult<PyWidget> {
     Ok(PyWidget::from_binding(BindingWidget::cursor_region(
@@ -5211,6 +5218,7 @@ pub fn register_generated_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_align, m)?)?;
     m.add_function(wrap_pyfunction!(py_background, m)?)?;
     m.add_function(wrap_pyfunction!(py_theme_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(py_shader_effect, m)?)?;
     m.add_function(wrap_pyfunction!(py_cursor_region, m)?)?;
     m.add_function(wrap_pyfunction!(py_sized_box, m)?)?;
     m.add_function(wrap_pyfunction!(py_stack, m)?)?;
