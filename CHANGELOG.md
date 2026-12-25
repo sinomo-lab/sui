@@ -55,6 +55,13 @@ painting and `shader_effect` or `shaderEffect` for a live child.
   positions ports, edges and selection grips using the displayed node.
   Use [`node_hit_region`](docs/api/node-graphs.md#picking-custom-shapes)
   to give a whole node kind a custom input shape.
+- Rust editors can use [`CanvasPath`, `CanvasPlacement` and
+  `CanvasSpatialIndex`](docs/api/widgets-and-layout.md#picking-objects-on-a-canvas)
+  to draw and pick objects in a shared canvas. The graph reuses edge
+  outlines and finds node and edge candidates in one grid traversal.
+- Graph step offsets and corner radii scale with zoom in both direct and
+  retained painting. Partial marquee selection detects crossings between
+  curve samples.
 
 ### Custom widgets and painting
 

@@ -361,7 +361,9 @@ pub enum EdgeKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EdgePathOptions {
     pub curvature: f32,
+    /// Routing offset in flow units. It scales with the graph viewport.
     pub step_offset: f32,
+    /// Smooth-step corner radius in flow units.
     pub border_radius: f32,
 }
 

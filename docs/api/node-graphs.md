@@ -168,9 +168,26 @@ operations, and animated viewport transitions. `GraphDocument` is the
 persistence-facing form without runtime caches or in-flight transitions.
 
 Snapshots use a copy-on-write `Arc<GraphModel>` with separate node, edge,
-viewport, and document revisions. A uniform-grid `GraphSpatialIndex` updates
-only changed nodes and their affected edges. Painting and pointer hit testing
-query this index instead of scanning the full document.
+viewport, and document revisions. `GraphSpatialIndex::query_indices(area)`
+returns both node and edge indices in model order from one traversal of the
+flow-space grid. The graph uses the same search for the viewport, pointer
+targets and marquee candidates, then applies paint order for picking.
+Changing a label, selection, or application data advances the document
+revision and keeps the grid shared when the geometry stays the same.
+
+The first precise edge query prepares an outline. Pan, zoom, selection and
+reordering reuse that geometry. Changes to a route, either endpoint or an
+ancestor's position invalidate affected outlines. Each view keeps separate
+outlines for edges attached to independently transformed nodes. The
+standalone [canvas picking APIs](widgets-and-layout.md#picking-objects-on-a-canvas)
+are also available to custom editors. `ResizeDirection` re-exports
+`CanvasResizeHandle`.
+
+Step offsets and smooth-step corner radii use flow units. The route now
+scales consistently when a selected edge switches between direct painting
+and the retained layer. Stroke picking follows the rounded corners. Partial
+marquee selection detects crossings between outline samples, and full
+selection checks both endpoints.
 
 Large imports can build the grid incrementally on the UI thread. Creation
 resolves graph geometry once, and each `advance` call limits grid insertion to

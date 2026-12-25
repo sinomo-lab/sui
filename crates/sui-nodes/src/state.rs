@@ -151,8 +151,9 @@ where
     }
 
     fn refresh_from(&mut self, before: &Self) {
-        let nodes_changed = self.graph.nodes != before.graph.nodes;
-        let edges_changed = self.graph.edges != before.graph.edges;
+        let shared = Arc::ptr_eq(&self.graph, &before.graph);
+        let nodes_changed = !shared && self.graph.nodes != before.graph.nodes;
+        let edges_changed = !shared && self.graph.edges != before.graph.edges;
         let viewport_changed = self.viewport != before.viewport
             || self.viewport_size != before.viewport_size
             || self.viewport_transition != before.viewport_transition;
@@ -193,11 +194,11 @@ where
     E: PartialEq,
 {
     fn eq(&self, other: &Self) -> bool {
-        self.graph == other.graph
-            && self.viewport == other.viewport
+        self.viewport == other.viewport
             && self.viewport_transition == other.viewport_transition
             && self.viewport_size == other.viewport_size
             && self.interactive == other.interactive
+            && self.graph == other.graph
     }
 }
 
@@ -604,16 +605,31 @@ where
     }
 
     pub fn intersecting_nodes(&self, area: Rect, partially: bool) -> Vec<Node<N>> {
-        self.snapshot()
-            .graph
-            .intersecting_nodes(area, partially)
+        let snapshot = self.snapshot();
+        snapshot
+            .spatial
+            .query_node_indices(area)
             .into_iter()
-            .cloned()
+            .filter_map(|i| {
+                let node = &snapshot.graph.nodes[i];
+                if !partially {
+                    let bounds = snapshot.spatial.node_bounds(&node.id)?;
+                    if !area.contains(bounds.origin)
+                        || !area.contains(Point::new(bounds.max_x(), bounds.max_y()))
+                    {
+                        return None;
+                    }
+                }
+                Some(node.clone())
+            })
             .collect()
     }
 
     pub fn nodes_bounds(&self, ids: &[NodeId]) -> Option<Rect> {
-        self.snapshot().graph.bounds_for_nodes(ids)
+        let snapshot = self.snapshot();
+        ids.iter()
+            .filter_map(|id| snapshot.spatial.node_bounds(id))
+            .reduce(Rect::union)
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -1412,6 +1428,38 @@ mod tests {
         assert_eq!(state.incomers(&NodeId::from("b"))[0].id, NodeId::from("a"));
         assert_eq!(state.outgoers(&NodeId::from("b"))[0].id, NodeId::from("c"));
         assert_eq!(state.connected_edges(&[NodeId::from("b")]).len(), 2);
+    }
+
+    #[test]
+    fn state_bounds_and_intersections_match_model_for_nested_and_hidden_nodes() {
+        let mut hidden = Node::new("hidden", Point::new(50., 80.), ());
+        hidden.hidden = true;
+        let graph = GraphModel::<(), ()>::new(
+            vec![
+                Node::new("child", Point::new(10., 20.), ()).parent("outer"),
+                hidden,
+                Node::new("outer", Point::new(-40., 60.), ()),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let state = NodeGraphState::from_snapshot(GraphSnapshot::new(graph.clone()));
+        for area in [
+            Rect::new(-40., 60., 450., 300.),
+            Rect::new(100., 80., 80., 20.),
+            Rect::new(500., 500., 20., 20.),
+        ] {
+            for partial in [false, true] {
+                let expected = graph
+                    .intersecting_nodes(area, partial)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                assert_eq!(state.intersecting_nodes(area, partial), expected);
+            }
+        }
+        let ids = ["hidden", "child", "child", "missing"].map(NodeId::from);
+        assert_eq!(state.nodes_bounds(&ids), graph.bounds_for_nodes(&ids));
     }
 
     #[test]

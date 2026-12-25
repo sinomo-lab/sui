@@ -1,26 +1,28 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    sync::{Arc, OnceLock},
+};
 
-use sui_core::{Point, Rect, Vector};
+use sui_core::{Point, Rect};
+use sui_widgets::{CanvasItemId, CanvasPath, CanvasSpatialIndex};
 
-use crate::{Edge, EdgeId, EdgeKind, GraphModel, Handle, HandleKind, HandlePosition, Node, NodeId};
+use crate::{
+    Edge, EdgeId, EdgeKind, GraphModel, HandleKind, Node, NodeId,
+    geometry::{dot, endpoint_in_bounds, side_direction},
+};
 
-const DEFAULT_CELL_SIZE: f32 = 256.0;
-const MAX_CELLS_PER_ITEM: usize = 1024;
-const MAX_QUERY_CELLS: usize = 4096;
-
-type CellKey = (i32, i32);
-
-#[derive(Debug, Clone, Default)]
-struct SpatialCell {
-    nodes: Vec<NodeId>,
-    edges: Vec<EdgeId>,
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GraphItem {
+    Node(usize),
+    Edge(usize),
 }
 
 #[derive(Debug, Clone)]
-struct SpatialEntry {
-    bounds: Rect,
-    index: usize,
-    cells: Option<Vec<CellKey>>,
+struct EdgeEntry {
+    item: CanvasItemId,
+    // Picking is optional. A build, including a budgeted one, never samples
+    // curves. Cloning an index to edit a snapshot shares existing outlines.
+    outline: OnceLock<Arc<CanvasPath>>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,16 +61,22 @@ pub struct GraphSpatialIndexBuilder {
 /// Revisioned uniform-grid index used for graph culling and hit testing.
 #[derive(Debug, Clone)]
 pub struct GraphSpatialIndex {
-    cell_size: f32,
     revision: u64,
-    cells: HashMap<CellKey, SpatialCell>,
-    nodes: HashMap<NodeId, SpatialEntry>,
-    edges: HashMap<EdgeId, SpatialEntry>,
-    overflow_nodes: HashSet<NodeId>,
-    overflow_edges: HashSet<EdgeId>,
+    // A new document revision can share the entire grid when only labels,
+    // selection, colors or application data changed.
+    grid: Arc<GraphGrid>,
+}
+
+#[derive(Debug, Clone)]
+struct GraphGrid {
+    items: CanvasSpatialIndex<GraphItem>,
+    nodes: HashMap<NodeId, CanvasItemId>,
+    edges: HashMap<EdgeId, EdgeEntry>,
 }
 
 impl GraphSpatialIndex {
+    const CELL_SIZE: f32 = 256.;
+
     pub fn new<N, E>(graph: &GraphModel<N, E>, revision: u64) -> Self {
         Self::builder(graph, revision).finish()
     }
@@ -79,13 +87,12 @@ impl GraphSpatialIndex {
 
     pub(crate) fn empty(revision: u64) -> Self {
         Self {
-            cell_size: DEFAULT_CELL_SIZE,
             revision,
-            cells: HashMap::new(),
-            nodes: HashMap::new(),
-            edges: HashMap::new(),
-            overflow_nodes: HashSet::new(),
-            overflow_edges: HashSet::new(),
+            grid: Arc::new(GraphGrid {
+                items: CanvasSpatialIndex::new(Self::CELL_SIZE),
+                nodes: HashMap::new(),
+                edges: HashMap::new(),
+            }),
         }
     }
 
@@ -94,129 +101,120 @@ impl GraphSpatialIndex {
     }
 
     pub const fn cell_size(&self) -> f32 {
-        self.cell_size
+        Self::CELL_SIZE
     }
 
     pub fn node_bounds(&self, id: &NodeId) -> Option<Rect> {
-        self.nodes.get(id).map(|entry| entry.bounds)
+        self.grid.items.bounds(*self.grid.nodes.get(id)?)
     }
 
     pub(crate) fn node_index(&self, id: &NodeId) -> Option<usize> {
-        self.nodes.get(id).map(|entry| entry.index)
+        self.node_entry(id).map(|(index, _)| index)
+    }
+
+    pub(crate) fn node_entry(&self, id: &NodeId) -> Option<(usize, Rect)> {
+        self.grid.node_entry(id)
     }
 
     pub fn edge_bounds(&self, id: &EdgeId) -> Option<Rect> {
-        self.edges.get(id).map(|entry| entry.bounds)
+        self.grid.items.bounds(self.grid.edges.get(id)?.item)
+    }
+
+    pub(crate) fn edge_outline(
+        &self,
+        id: &EdgeId,
+        prepare: impl FnOnce() -> Option<CanvasPath>,
+    ) -> Option<&CanvasPath> {
+        let cache = &self.grid.edges.get(id)?.outline;
+        if let Some(outline) = cache.get() {
+            return Some(outline);
+        }
+        let outline = prepare()?;
+        Some(cache.get_or_init(|| Arc::new(outline)))
+    }
+
+    pub(crate) fn visit(&self, area: Rect, mut visit: impl FnMut(GraphItem)) {
+        self.grid.items.visit_rect(area, |_, &item| visit(item));
+    }
+
+    /// Return matching node and edge indices in model order in one traversal.
+    pub fn query_indices(&self, area: Rect) -> (Vec<usize>, Vec<usize>) {
+        let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+        self.visit(area, |item| match item {
+            GraphItem::Node(i) => nodes.push(i),
+            GraphItem::Edge(i) => edges.push(i),
+        });
+        nodes.sort_unstable();
+        edges.sort_unstable();
+        (nodes, edges)
     }
 
     pub fn query_node_indices(&self, area: Rect) -> Vec<usize> {
-        self.query_indices(area, true)
-    }
-
-    pub fn query_edge_indices(&self, area: Rect) -> Vec<usize> {
-        self.query_indices(area, false)
-    }
-
-    pub fn query_node_indices_at(&self, point: Point) -> Vec<usize> {
-        let key = self.cell_for(point);
-        let mut ids = HashSet::new();
-        if let Some(cell) = self.cells.get(&key) {
-            ids.extend(&cell.nodes);
-        }
-        ids.extend(&self.overflow_nodes);
-        let mut indices = ids
-            .into_iter()
-            .filter_map(|id| self.nodes.get(id))
-            .filter(|entry| entry.bounds.contains(point))
-            .map(|entry| entry.index)
-            .collect::<Vec<_>>();
+        let mut indices = Vec::new();
+        self.visit(area, |item| {
+            if let GraphItem::Node(i) = item {
+                indices.push(i)
+            }
+        });
         indices.sort_unstable();
-        indices.dedup();
         indices
     }
 
+    pub fn query_edge_indices(&self, area: Rect) -> Vec<usize> {
+        let mut indices = Vec::new();
+        self.visit(area, |item| {
+            if let GraphItem::Edge(i) = item {
+                indices.push(i)
+            }
+        });
+        indices.sort_unstable();
+        indices
+    }
+
+    pub fn query_node_indices_at(&self, point: Point) -> Vec<usize> {
+        let mut indices = Vec::new();
+        self.grid.items.visit_point(point, |_, &item| {
+            if let GraphItem::Node(i) = item {
+                indices.push(i)
+            }
+        });
+        indices.sort_unstable();
+        indices
+    }
+
+    /// Update an index of `before` to match `after`. Non-geometric edits
+    /// advance the revision and keep the grid and prepared paths shared.
     pub fn update<N, E>(
         &mut self,
         before: &GraphModel<N, E>,
         after: &GraphModel<N, E>,
         revision: u64,
-    ) where
-        N: PartialEq,
-        E: PartialEq,
-    {
-        let before_nodes = before
-            .nodes
-            .iter()
-            .map(|node| (&node.id, node))
-            .collect::<HashMap<_, _>>();
-        let absolute_bounds = absolute_node_bounds(after);
-        let after_nodes = after
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| {
-                absolute_bounds[index].map(|bounds| (&node.id, (node, bounds)))
-            })
-            .collect::<HashMap<_, _>>();
-        let mut changed_nodes = HashSet::new();
-
-        for id in self.nodes.keys().cloned().collect::<Vec<_>>() {
-            if !after_nodes.contains_key(&id) {
-                self.remove_node(&id);
-                changed_nodes.insert(id);
-            }
-        }
-        for (index, node) in after.nodes.iter().enumerate() {
-            let node_bounds = absolute_bounds[index];
-            let changed = before_nodes
-                .get(&node.id)
-                .is_none_or(|before| *before != node)
-                || self.nodes.get(&node.id).map(|entry| entry.bounds) != node_bounds;
-            let index_changed = self
-                .nodes
-                .get(&node.id)
-                .is_none_or(|entry| entry.index != index);
-            if changed {
-                self.upsert_node_bounds(node, index, node_bounds);
-                changed_nodes.insert(node.id.clone());
-            } else if index_changed && let Some(entry) = self.nodes.get_mut(&node.id) {
-                entry.index = index;
-            }
-        }
-
-        let before_edges = before
-            .edges
-            .iter()
-            .map(|edge| (&edge.id, edge))
-            .collect::<HashMap<_, _>>();
-        let after_edge_ids = after
-            .edges
-            .iter()
-            .map(|edge| edge.id.clone())
-            .collect::<HashSet<_>>();
-        for id in self.edges.keys().cloned().collect::<Vec<_>>() {
-            if !after_edge_ids.contains(&id) {
-                self.remove_edge(&id);
-            }
-        }
-        for (index, edge) in after.edges.iter().enumerate() {
-            let edge_changed = before_edges
-                .get(&edge.id)
-                .is_none_or(|before| *before != edge);
-            let endpoint_changed =
-                changed_nodes.contains(&edge.source) || changed_nodes.contains(&edge.target);
-            let index_changed = self
-                .edges
-                .get(&edge.id)
-                .is_none_or(|entry| entry.index != index);
-            if edge_changed || endpoint_changed {
-                let bounds = edge_flow_bounds_from_nodes(&after_nodes, edge);
-                self.upsert_edge_bounds(edge, index, bounds);
-            } else if index_changed && let Some(entry) = self.edges.get_mut(&edge.id) {
-                entry.index = index;
-            }
-        }
+    ) {
         self.revision = revision;
+        let same_nodes = before.nodes.len() == after.nodes.len()
+            && before
+                .nodes
+                .iter()
+                .zip(&after.nodes)
+                .all(|(a, b)| same_node_geometry(a, b));
+        let same_edges = before.edges.len() == after.edges.len()
+            && before
+                .edges
+                .iter()
+                .zip(&after.edges)
+                .all(|(a, b)| same_route(a, b));
+        if same_nodes && same_edges {
+            return;
+        }
+        let grid = Arc::make_mut(&mut self.grid);
+        let changed = if same_nodes {
+            HashSet::new()
+        } else {
+            grid.update_nodes(before, after)
+        };
+        if !same_edges || !changed.is_empty() {
+            grid.update_edges(before, after, &changed);
+        }
     }
 
     pub(crate) fn upsert_node_bounds<N>(
@@ -225,196 +223,229 @@ impl GraphSpatialIndex {
         index: usize,
         bounds: Option<Rect>,
     ) {
-        self.remove_node(&node.id);
-        if node.hidden {
-            return;
-        }
-        let Some(bounds) = bounds else {
-            return;
-        };
-        self.insert_node_entry(node.id.clone(), bounds, index);
+        Arc::make_mut(&mut self.grid).upsert_node_bounds(node, index, bounds);
     }
 
     pub(crate) fn insert_node_entry(&mut self, id: NodeId, bounds: Rect, index: usize) {
-        let cells = self.cells_for_rect(bounds);
-        if let Some(cells) = &cells {
-            for key in cells {
-                self.cells.entry(*key).or_default().nodes.push(id.clone());
-            }
-        } else {
-            self.overflow_nodes.insert(id.clone());
-        }
-        self.nodes.insert(
-            id,
-            SpatialEntry {
-                bounds,
-                index,
-                cells,
-            },
-        );
-    }
-
-    fn upsert_edge_bounds<E>(&mut self, edge: &Edge<E>, index: usize, bounds: Option<Rect>) {
-        self.remove_edge(&edge.id);
-        if edge.hidden {
-            return;
-        }
-        let Some(bounds) = bounds else {
-            return;
-        };
-        self.insert_edge_entry(edge.id.clone(), bounds, index);
+        Arc::make_mut(&mut self.grid).insert_node_entry(id, bounds, index);
     }
 
     pub(crate) fn insert_edge_entry(&mut self, id: EdgeId, bounds: Rect, index: usize) {
-        let cells = self.cells_for_rect(bounds);
-        if let Some(cells) = &cells {
-            for key in cells {
-                self.cells.entry(*key).or_default().edges.push(id.clone());
-            }
-        } else {
-            self.overflow_edges.insert(id.clone());
-        }
-        self.edges.insert(
-            id,
-            SpatialEntry {
-                bounds,
-                index,
-                cells,
-            },
-        );
+        Arc::make_mut(&mut self.grid).insert_edge_entry(id, bounds, index);
     }
+}
 
-    fn remove_node(&mut self, id: &NodeId) {
-        let Some(entry) = self.nodes.remove(id) else {
-            return;
-        };
-        self.overflow_nodes.remove(id);
-        if let Some(cells) = entry.cells {
-            for key in cells {
-                if let Some(cell) = self.cells.get_mut(&key) {
-                    cell.nodes.retain(|candidate| candidate != id);
-                }
-                self.remove_empty_cell(key);
-            }
-        }
-    }
+fn same_node_geometry<N>(a: &Node<N>, b: &Node<N>) -> bool {
+    a.id == b.id
+        && a.position == b.position
+        && a.size == b.size
+        && a.origin == b.origin
+        && a.parent_id == b.parent_id
+        && a.hidden == b.hidden
+        && same_ports(a, b)
+}
 
-    fn remove_edge(&mut self, id: &EdgeId) {
-        let Some(entry) = self.edges.remove(id) else {
-            return;
-        };
-        self.overflow_edges.remove(id);
-        if let Some(cells) = entry.cells {
-            for key in cells {
-                if let Some(cell) = self.cells.get_mut(&key) {
-                    cell.edges.retain(|candidate| candidate != id);
-                }
-                self.remove_empty_cell(key);
-            }
-        }
-    }
+fn same_ports<N>(a: &Node<N>, b: &Node<N>) -> bool {
+    a.handles.len() == b.handles.len()
+        && a.handles.iter().zip(&b.handles).all(|(a, b)| {
+            a.id == b.id && a.kind == b.kind && a.position == b.position && a.offset == b.offset
+        })
+}
 
-    fn remove_empty_cell(&mut self, key: CellKey) {
-        if self
-            .cells
-            .get(&key)
-            .is_some_and(|cell| cell.nodes.is_empty() && cell.edges.is_empty())
-        {
-            self.cells.remove(&key);
-        }
-    }
+fn same_route<E>(a: &Edge<E>, b: &Edge<E>) -> bool {
+    a.id == b.id
+        && a.source == b.source
+        && a.target == b.target
+        && a.source_handle == b.source_handle
+        && a.target_handle == b.target_handle
+        && a.kind == b.kind
+        && a.path_options == b.path_options
+        && a.hidden == b.hidden
+}
 
-    fn query_indices(&self, area: Rect, nodes: bool) -> Vec<usize> {
-        let keys = self.cells_for_query(area);
-        if nodes {
-            let mut ids = HashSet::new();
-            if let Some(keys) = keys {
-                for key in keys {
-                    if let Some(cell) = self.cells.get(&key) {
-                        ids.extend(&cell.nodes);
-                    }
-                }
-            } else {
-                ids.extend(self.nodes.keys());
-            }
-            ids.extend(&self.overflow_nodes);
-            let mut indices = ids
-                .into_iter()
-                .filter_map(|id| self.nodes.get(id))
-                .filter(|entry| entry.bounds.intersection(area).is_some())
-                .map(|entry| entry.index)
-                .collect::<Vec<_>>();
-            indices.sort_unstable();
-            indices.dedup();
-            indices
-        } else {
-            let mut ids = HashSet::new();
-            if let Some(keys) = keys {
-                for key in keys {
-                    if let Some(cell) = self.cells.get(&key) {
-                        ids.extend(&cell.edges);
-                    }
-                }
-            } else {
-                ids.extend(self.edges.keys());
-            }
-            ids.extend(&self.overflow_edges);
-            let mut indices = ids
-                .into_iter()
-                .filter_map(|id| self.edges.get(id))
-                .filter(|entry| entry.bounds.intersection(area).is_some())
-                .map(|entry| entry.index)
-                .collect::<Vec<_>>();
-            indices.sort_unstable();
-            indices.dedup();
-            indices
-        }
-    }
-
-    fn cell_for(&self, point: Point) -> CellKey {
-        (
-            (point.x / self.cell_size).floor() as i32,
-            (point.y / self.cell_size).floor() as i32,
-        )
-    }
-
-    fn cells_for_rect(&self, rect: Rect) -> Option<Vec<CellKey>> {
-        self.cells_for_rect_limited(rect, MAX_CELLS_PER_ITEM)
-    }
-
-    fn cells_for_query(&self, rect: Rect) -> Option<Vec<CellKey>> {
-        self.cells_for_rect_limited(rect, MAX_QUERY_CELLS)
-    }
-
-    fn cells_for_rect_limited(&self, rect: Rect, limit: usize) -> Option<Vec<CellKey>> {
-        let min = self.cell_for(rect.origin);
-        let max = self.cell_for(Point::new(rect.max_x(), rect.max_y()));
-        let width = (i64::from(max.0) - i64::from(min.0) + 1).max(0) as usize;
-        let height = (i64::from(max.1) - i64::from(min.1) + 1).max(0) as usize;
-        if width.saturating_mul(height) > limit {
+impl GraphGrid {
+    fn node_entry(&self, id: &NodeId) -> Option<(usize, Rect)> {
+        let item = *self.nodes.get(id)?;
+        let GraphItem::Node(index) = *self.items.get(item)? else {
             return None;
+        };
+        Some((index, self.items.bounds(item)?))
+    }
+
+    fn update_nodes<N, E>(
+        &mut self,
+        before: &GraphModel<N, E>,
+        after: &GraphModel<N, E>,
+    ) -> HashSet<NodeId> {
+        let mut changed = HashSet::new();
+        if before.nodes.len() != after.nodes.len()
+            || before
+                .nodes
+                .iter()
+                .zip(&after.nodes)
+                .any(|(a, b)| a.id != b.id)
+        {
+            let ids = after
+                .nodes
+                .iter()
+                .map(|node| &node.id)
+                .collect::<HashSet<_>>();
+            self.nodes.retain(|id, &mut item| {
+                if ids.contains(id) {
+                    return true;
+                }
+                self.items.remove(item);
+                changed.insert(id.clone());
+                false
+            });
         }
-        let mut cells = Vec::with_capacity(width.saturating_mul(height));
-        for y in min.1..=max.1 {
-            for x in min.0..=max.0 {
-                cells.push((x, y));
+        let bounds = absolute_node_bounds(after);
+        for (i, node) in after.nodes.iter().enumerate() {
+            // A child can move with any ancestor even when its own local
+            // rectangle has not changed. Root nodes need no further lookup.
+            if node.parent_id.is_none()
+                && before
+                    .nodes
+                    .get(i)
+                    .is_some_and(|a| same_node_geometry(a, node))
+            {
+                continue;
+            }
+            let old = self.node_entry(&node.id);
+            let new = bounds[i].filter(|_| !node.hidden);
+            if old.map(|(_, rect)| rect) != new
+                || old.is_some_and(|(index, _)| {
+                    before
+                        .nodes
+                        .get(index)
+                        .is_none_or(|old| !same_ports(old, node))
+                })
+            {
+                self.upsert_node_bounds(node, i, new);
+                changed.insert(node.id.clone());
+            } else if let Some((index, _)) = old
+                && index != i
+            {
+                *self.items.get_mut(self.nodes[&node.id]).unwrap() = GraphItem::Node(i);
             }
         }
-        Some(cells)
+        changed
+    }
+
+    fn update_edges<N, E>(
+        &mut self,
+        before: &GraphModel<N, E>,
+        after: &GraphModel<N, E>,
+        changed: &HashSet<NodeId>,
+    ) {
+        let reordered = before.edges.len() != after.edges.len()
+            || before
+                .edges
+                .iter()
+                .zip(&after.edges)
+                .any(|(a, b)| a.id != b.id);
+        if reordered {
+            let ids = after
+                .edges
+                .iter()
+                .map(|edge| &edge.id)
+                .collect::<HashSet<_>>();
+            self.edges.retain(|id, entry| {
+                if ids.contains(id) {
+                    return true;
+                }
+                self.items.remove(entry.item);
+                false
+            });
+        }
+        for (i, edge) in after.edges.iter().enumerate() {
+            let previous = if reordered {
+                self.edges
+                    .get(&edge.id)
+                    .and_then(|entry| match self.items.get(entry.item)? {
+                        GraphItem::Edge(index) => before.edges.get(*index),
+                        GraphItem::Node(_) => None,
+                    })
+            } else {
+                before.edges.get(i)
+            };
+            if previous.is_some_and(|a| same_route(a, edge))
+                && !changed.contains(&edge.source)
+                && !changed.contains(&edge.target)
+            {
+                if reordered && let Some(entry) = self.edges.get(&edge.id) {
+                    *self.items.get_mut(entry.item).unwrap() = GraphItem::Edge(i);
+                }
+                continue;
+            }
+            let bounds = edge_flow_bounds(edge, |id| {
+                let (index, bounds) = self.node_entry(id)?;
+                Some((after.nodes.get(index)?, bounds))
+            });
+            if let Some(bounds) = bounds {
+                self.insert_edge_entry(edge.id.clone(), bounds, i);
+            } else if let Some(entry) = self.edges.remove(&edge.id) {
+                self.items.remove(entry.item);
+            }
+        }
+    }
+
+    fn upsert_node_bounds<N>(&mut self, node: &Node<N>, index: usize, bounds: Option<Rect>) {
+        if let Some(bounds) = bounds.filter(|_| !node.hidden) {
+            self.insert_node_entry(node.id.clone(), bounds, index);
+        } else if let Some(item) = self.nodes.remove(&node.id) {
+            self.items.remove(item);
+        }
+    }
+
+    fn insert_node_entry(&mut self, id: NodeId, bounds: Rect, index: usize) {
+        let value = GraphItem::Node(index);
+        match self.nodes.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(self.items.insert(bounds, value));
+            }
+            Entry::Occupied(entry) => {
+                let item = *entry.get();
+                self.items.set_bounds(item, bounds);
+                *self.items.get_mut(item).unwrap() = value;
+            }
+        }
+    }
+
+    fn insert_edge_entry(&mut self, id: EdgeId, bounds: Rect, index: usize) {
+        let value = GraphItem::Edge(index);
+        match self.edges.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(EdgeEntry {
+                    item: self.items.insert(bounds, value),
+                    outline: OnceLock::new(),
+                });
+            }
+            Entry::Occupied(mut entry) => {
+                let edge = entry.get_mut();
+                self.items.set_bounds(edge.item, bounds);
+                *self.items.get_mut(edge.item).unwrap() = value;
+                edge.outline.take();
+            }
+        }
     }
 }
 
 impl GraphSpatialIndexBuilder {
     fn new<N, E>(graph: &GraphModel<N, E>, revision: u64) -> Self {
         let absolute_bounds = absolute_node_bounds(graph);
-        let nodes_by_id = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| {
-                absolute_bounds[index].map(|bounds| (&node.id, (node, bounds)))
-            })
-            .collect::<HashMap<_, _>>();
+        let nodes_by_id = if graph.edges.is_empty() {
+            HashMap::new()
+        } else {
+            graph
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, node)| {
+                    absolute_bounds[index].map(|bounds| (&node.id, (node, bounds)))
+                })
+                .collect::<HashMap<_, _>>()
+        };
         let nodes = graph
             .nodes
             .iter()
@@ -434,16 +465,23 @@ impl GraphSpatialIndexBuilder {
             .enumerate()
             .filter(|(_, edge)| !edge.hidden)
             .filter_map(|(index, edge)| {
-                edge_flow_bounds_from_nodes(&nodes_by_id, edge).map(|bounds| PendingSpatialEntry {
-                    id: edge.id.clone(),
-                    bounds,
-                    index,
+                edge_flow_bounds(edge, |id| nodes_by_id.get(id).copied()).map(|bounds| {
+                    PendingSpatialEntry {
+                        id: edge.id.clone(),
+                        bounds,
+                        index,
+                    }
                 })
             })
             .collect::<Vec<_>>();
         let total = nodes.len() + edges.len();
+        let mut index = GraphSpatialIndex::empty(revision);
+        let grid = Arc::make_mut(&mut index.grid);
+        grid.items.reserve(total);
+        grid.nodes.reserve(nodes.len());
+        grid.edges.reserve(edges.len());
         Self {
-            index: GraphSpatialIndex::empty(revision),
+            index,
             nodes: nodes.into_iter(),
             edges: edges.into_iter(),
             completed: 0,
@@ -464,14 +502,16 @@ impl GraphSpatialIndexBuilder {
 
     /// Insert at most `max_items` nodes or edges and return current progress.
     pub fn advance(&mut self, max_items: usize) -> GraphSpatialIndexBuildProgress {
+        if max_items == 0 || self.completed == self.total {
+            return self.progress();
+        }
+        let grid = Arc::make_mut(&mut self.index.grid);
         let mut remaining = max_items;
         while remaining > 0 {
             if let Some(entry) = self.nodes.next() {
-                self.index
-                    .insert_node_entry(entry.id, entry.bounds, entry.index);
+                grid.insert_node_entry(entry.id, entry.bounds, entry.index);
             } else if let Some(entry) = self.edges.next() {
-                self.index
-                    .insert_edge_entry(entry.id, entry.bounds, entry.index);
+                grid.insert_edge_entry(entry.id, entry.bounds, entry.index);
             } else {
                 break;
             }
@@ -490,6 +530,9 @@ impl GraphSpatialIndexBuilder {
 }
 
 fn absolute_node_bounds<N, E>(graph: &GraphModel<N, E>) -> Vec<Option<Rect>> {
+    if graph.nodes.iter().all(|node| node.parent_id.is_none()) {
+        return graph.nodes.iter().map(|node| Some(node.bounds())).collect();
+    }
     let node_indices = graph
         .nodes
         .iter()
@@ -497,37 +540,32 @@ fn absolute_node_bounds<N, E>(graph: &GraphModel<N, E>) -> Vec<Option<Rect>> {
         .map(|(index, node)| (&node.id, index))
         .collect::<HashMap<_, _>>();
     let mut resolved: Vec<Option<Rect>> = vec![None; graph.nodes.len()];
-
+    let mut visited = vec![false; graph.nodes.len()];
+    let mut chain = Vec::new();
     for start in 0..graph.nodes.len() {
-        if resolved[start].is_some() {
+        if visited[start] {
             continue;
         }
-        let mut chain = Vec::new();
-        let mut seen = HashSet::new();
-        let mut current = Some(start);
+        chain.clear();
+        let mut current = start;
         let base = loop {
-            let Some(index) = current else {
+            if visited[current] {
+                // An unresolved visited node belongs to a cycle or a
+                // previously visited chain with a missing parent.
+                break resolved[current].map(|rect| rect.origin);
+            }
+            visited[current] = true;
+            chain.push(current);
+            let Some(parent) = &graph.nodes[current].parent_id else {
                 break Some(Point::ZERO);
             };
-            if let Some(bounds) = resolved[index] {
-                break Some(bounds.origin);
-            }
-            if !seen.insert(index) {
+            let Some(&index) = node_indices.get(parent) else {
                 break None;
-            }
-            chain.push(index);
-            current = match graph.nodes[index].parent_id.as_ref() {
-                Some(parent) => node_indices.get(parent).copied(),
-                None => None,
             };
-            if graph.nodes[index].parent_id.is_some() && current.is_none() {
-                break None;
-            }
+            current = index;
         };
-        let Some(mut origin) = base else {
-            continue;
-        };
-        while let Some(index) = chain.pop() {
+        let Some(mut origin) = base else { continue };
+        for &index in chain.iter().rev() {
             let local = graph.nodes[index].bounds().origin;
             origin = Point::new(origin.x + local.x, origin.y + local.y);
             resolved[index] = Some(Rect::from_origin_size(origin, graph.nodes[index].size));
@@ -536,22 +574,25 @@ fn absolute_node_bounds<N, E>(graph: &GraphModel<N, E>) -> Vec<Option<Rect>> {
     resolved
 }
 
-fn edge_flow_bounds_from_nodes<N, E>(
-    nodes: &HashMap<&NodeId, (&Node<N>, Rect)>,
+fn edge_flow_bounds<'a, N: 'a, E>(
     edge: &Edge<E>,
+    get: impl Fn(&NodeId) -> Option<(&'a Node<N>, Rect)>,
 ) -> Option<Rect> {
-    let (source_node, source_bounds) = *nodes.get(&edge.source)?;
-    let (target_node, target_bounds) = *nodes.get(&edge.target)?;
+    if edge.hidden {
+        return None;
+    }
+    let (source_node, source_bounds) = get(&edge.source)?;
+    let (target_node, target_bounds) = get(&edge.target)?;
     if source_node.hidden || target_node.hidden {
         return None;
     }
-    let (source, source_side) = endpoint(
+    let (source, source_side) = endpoint_in_bounds(
         source_node,
         source_bounds,
         edge.source_handle.as_ref(),
         HandleKind::Source,
     );
-    let (target, target_side) = endpoint(
+    let (target, target_side) = endpoint_in_bounds(
         target_node,
         target_bounds,
         edge.target_handle.as_ref(),
@@ -571,6 +612,10 @@ fn edge_flow_bounds_from_nodes<N, E>(
         bounds = source_bounds
             .union(target_bounds)
             .inflate(clearance + 12.0, clearance + 12.0);
+    } else if matches!(edge.kind, EdgeKind::Step | EdgeKind::SmoothStep) {
+        // The offset can push the middle turn past either endpoint.
+        let offset = edge.path_options.step_offset.max(0.) * 0.25;
+        bounds = bounds.inflate(offset, offset);
     } else if matches!(edge.kind, EdgeKind::Bezier | EdgeKind::SimpleBezier) {
         let (control_1, control_2) = crate::geometry::bezier_control_points(
             source,
@@ -585,58 +630,6 @@ fn edge_flow_bounds_from_nodes<N, E>(
             .union(Rect::new(control_2.x, control_2.y, 0.01, 0.01));
     }
     Some(bounds.inflate(12.0, 12.0))
-}
-
-fn endpoint<N>(
-    node: &Node<N>,
-    bounds: Rect,
-    requested: Option<&crate::HandleId>,
-    kind: HandleKind,
-) -> (Point, HandlePosition) {
-    let handle = requested
-        .and_then(|id| node.handle_by_id(id, kind))
-        .or_else(|| node.first_handle(kind));
-    handle.map_or_else(
-        || match kind {
-            HandleKind::Source => (
-                Point::new(bounds.max_x(), bounds.y() + node.size.height * 0.5),
-                HandlePosition::Right,
-            ),
-            HandleKind::Target => (
-                Point::new(bounds.x(), bounds.y() + node.size.height * 0.5),
-                HandlePosition::Left,
-            ),
-        },
-        |handle| (handle_position(bounds, handle), handle.position),
-    )
-}
-
-fn handle_position(bounds: Rect, handle: &Handle) -> Point {
-    match handle.position {
-        HandlePosition::Left => {
-            Point::new(bounds.x(), bounds.y() + bounds.height() * handle.offset)
-        }
-        HandlePosition::Right => {
-            Point::new(bounds.max_x(), bounds.y() + bounds.height() * handle.offset)
-        }
-        HandlePosition::Top => Point::new(bounds.x() + bounds.width() * handle.offset, bounds.y()),
-        HandlePosition::Bottom => {
-            Point::new(bounds.x() + bounds.width() * handle.offset, bounds.max_y())
-        }
-    }
-}
-
-fn side_direction(side: HandlePosition) -> Vector {
-    match side {
-        HandlePosition::Left => Vector::new(-1.0, 0.0),
-        HandlePosition::Right => Vector::new(1.0, 0.0),
-        HandlePosition::Top => Vector::new(0.0, -1.0),
-        HandlePosition::Bottom => Vector::new(0.0, 1.0),
-    }
-}
-
-fn dot(first: Vector, second: Vector) -> f32 {
-    (first.x * second.x) + (first.y * second.y)
 }
 
 #[cfg(test)]
@@ -677,6 +670,84 @@ mod tests {
                 .query_edge_indices(Rect::new(500.0, -100.0, 600.0, 700.0))
                 .contains(&0)
         );
+    }
+
+    #[test]
+    fn non_geometric_edits_advance_the_revision_without_copying_the_grid() {
+        let before = GraphModel::new(
+            vec![
+                Node::new("a", Point::ZERO, 1),
+                Node::new("b", Point::new(300., 40.), 2),
+            ],
+            vec![Edge::new("ab", "a", "b", 3)],
+        )
+        .unwrap();
+        let mut after = before.clone();
+        after.nodes[0].data = 10;
+        after.nodes[0].handles[0].label = Some("renamed".to_string());
+        after.nodes[1].selected = true;
+        after.edges[0].selected = true;
+        after.edges[0].data = 11;
+        let original = GraphSpatialIndex::new(&before, 1);
+        let mut edited = original.clone();
+        edited.update(&before, &after, 2);
+        assert_eq!(edited.revision(), 2);
+        assert!(Arc::ptr_eq(&original.grid, &edited.grid));
+        let mut moved = after.clone();
+        moved.nodes[0].position.x = 130.;
+        edited.update(&after, &moved, 3);
+        assert!(!Arc::ptr_eq(&original.grid, &edited.grid));
+        assert_eq!(original.node_bounds(&"a".into()).unwrap().x(), 0.);
+        assert_eq!(edited.node_bounds(&"a".into()).unwrap().x(), 130.);
+    }
+
+    #[test]
+    fn joint_queries_stay_in_model_order_across_reorder_hide_and_reinsert() {
+        let mut graph = GraphModel::new(
+            vec![
+                Node::new("a", Point::new(-512., 0.), ()),
+                Node::new("b", Point::new(128., 0.), ()),
+                Node::new("c", Point::new(800., 0.), ()),
+            ],
+            vec![Edge::new("ab", "a", "b", ()), Edge::new("bc", "b", "c", ())],
+        )
+        .unwrap();
+        let mut grid = GraphSpatialIndex::new(&graph, 0);
+        for revision in 1..=5 {
+            let mut next = graph.clone();
+            match revision {
+                1 => {
+                    next.nodes.reverse();
+                    next.edges.reverse();
+                }
+                2 => next.nodes[1].hidden = true,
+                3 => {
+                    next.nodes[1].hidden = false;
+                    next.edges[1].hidden = true;
+                }
+                4 => {
+                    next.edges.remove(0);
+                    next.edges[0].hidden = false;
+                }
+                _ => next.edges.push(Edge::new("bc", "b", "c", ())),
+            }
+            grid.update(&graph, &next, revision);
+            let expected = GraphSpatialIndex::new(&next, revision);
+            for area in [
+                Rect::new(-600., -100., 2000., 300.),
+                Rect::new(-600., 0., 200., 100.),
+                Rect::new(640., 0., 340., 100.),
+            ] {
+                let (nodes, edges) = grid.query_indices(area);
+                assert_eq!(nodes, expected.query_node_indices(area));
+                assert_eq!(edges, expected.query_edge_indices(area));
+                assert_eq!(
+                    grid.query_node_indices_at(area.origin),
+                    expected.query_node_indices_at(area.origin)
+                );
+            }
+            graph = next;
+        }
     }
 
     #[test]

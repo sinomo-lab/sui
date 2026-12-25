@@ -1,25 +1,17 @@
 //! Geometry that belongs to a specific graph view. Two views can share a
 //! model and spatial index while presenting their widgets at different sizes.
 use super::*;
-use crate::{GraphSpatialIndex, SnapshotRevisions};
+use crate::{GraphSpatialIndex, SnapshotRevisions, spatial::GraphItem};
 use std::borrow::Cow;
 use sui_core::Transform;
 use sui_runtime::HitRegion;
+use sui_widgets::CanvasPlacement;
 
 pub(super) struct Placement {
-    pub local: Rect,
-    pub transform: Transform,
-    pub screen: Rect,
+    pub geometry: CanvasPlacement,
     pub region: Option<HitRegion>,
-    pub inverse: Option<Transform>,
     pub screen_space: bool,
     uniform: bool,
-}
-
-impl Placement {
-    pub fn point(&self, point: Point) -> Point {
-        self.transform.transform_point(point)
-    }
 }
 
 struct Overrides {
@@ -65,17 +57,16 @@ impl Presentation {
             if zoom.is_uniform() && region.is_none() {
                 continue;
             }
-            let transform = zoom.transform(CanvasZoomContext {
+            let geometry = zoom.placement(CanvasZoomContext {
                 viewport,
                 canvas_bounds: bounds,
                 document_origin: Point::ZERO,
                 content_bounds: local,
             });
-            let inverse = transform.inverse();
-            let screen = transform.transform_rect_bbox(local);
-            if inverse.is_some() {
+            if geometry.inverse().is_some() {
+                let screen = geometry.screen_bounds();
                 let extent = region.as_ref().map_or(screen, |region| {
-                    screen.union(transform.transform_rect_bbox(region.bounds()))
+                    screen.union(geometry.transform().transform_rect_bbox(region.bounds()))
                 });
                 view.spatial
                     .insert_node_entry(node.id.clone(), extent, index);
@@ -84,10 +75,7 @@ impl Presentation {
             view.nodes.insert(
                 node.id.clone(),
                 Placement {
-                    local,
-                    transform,
-                    inverse,
-                    screen,
+                    geometry,
                     region,
                     screen_space: matches!(zoom, CanvasZoomBehavior::ScreenSpace),
                     uniform: zoom.is_uniform(),
@@ -135,21 +123,19 @@ impl Presentation {
         if region.bounds().is_empty() || rect_contains_rect(local, region.bounds()) {
             return;
         }
-        let Some(inverse) = transform.inverse() else {
+        let geometry = CanvasPlacement::new(local, transform);
+        if geometry.inverse().is_none() {
             return;
-        };
+        }
         let node = &snapshot.graph.nodes[index];
         let view = self
             .0
             .get_or_insert_with(|| Box::new(Overrides::new(snapshot, bounds)));
-        let screen = transform.transform_rect_bbox(local);
+        let screen = geometry.screen_bounds();
         let extent = screen.union(transform.transform_rect_bbox(region.bounds()));
         view.spatial.upsert_node_bounds(node, index, Some(extent));
         view.nodes.entry(node.id.clone()).or_insert(Placement {
-            local,
-            transform,
-            inverse: Some(inverse),
-            screen,
+            geometry,
             region: None,
             screen_space: false,
             uniform: true,
@@ -191,7 +177,7 @@ impl Presentation {
         if let Some(geometry) = self.edge(&edge.id) {
             return Some(Cow::Borrowed(geometry));
         }
-        edge_geometry(&snapshot.graph, edge, snapshot.viewport, bounds).map(Cow::Owned)
+        edge_geometry(snapshot, edge, snapshot.viewport, bounds).map(Cow::Owned)
     }
 
     pub fn node_rect<N>(
@@ -201,16 +187,17 @@ impl Presentation {
         bounds: Rect,
         local: Rect,
     ) -> Rect {
-        self.get(&node.id)
-            .map_or_else(|| viewport.flow_rect_to_screen(bounds, local), |p| p.screen)
+        self.get(&node.id).map_or_else(
+            || viewport.flow_rect_to_screen(bounds, local),
+            |p| p.geometry.screen_bounds(),
+        )
     }
 
     pub fn grips(&self, id: &NodeId, screen: Rect) -> [(ResizeDirection, Point); 8] {
         if let Some(placed) = self.transformed(id) {
-            resize_handle_points(placed.local)
-                .map(|(direction, point)| (direction, placed.point(point)))
+            placed.geometry.resize_handles()
         } else {
-            resize_handle_points(screen)
+            ResizeDirection::ALL.map(|direction| (direction, direction.point(screen)))
         }
     }
 
@@ -225,46 +212,71 @@ impl Presentation {
         let p = handle_position_in_bounds(local, handle);
         self.get(&node.id).map_or_else(
             || viewport.flow_to_screen(bounds, p),
-            |placed| placed.point(p),
+            |placed| placed.geometry.local_to_screen(p),
         )
     }
 
     // Replace candidates for overridden nodes and their incident edges.
     // Every other node keeps using the shared flow-space index.
-    pub fn nodes<N, E>(
+    pub fn visit<N, E>(
         &self,
         snapshot: &GraphSnapshot<N, E>,
-        bounds: Rect,
-        area: Rect,
-    ) -> Vec<usize> {
-        let mut indices = snapshot
-            .spatial
-            .query_node_indices(snapshot.viewport.screen_rect_to_flow(bounds, area));
-        if let Some(view) = &self.0 {
-            indices.retain(|&i| !view.nodes.contains_key(&snapshot.graph.nodes[i].id));
-            indices.extend(view.spatial.query_node_indices(area));
-        }
-        sort_node_indices(snapshot, &mut indices);
-        indices
+        flow: Rect,
+        screen: Rect,
+        mut visit: impl FnMut(GraphItem),
+    ) {
+        let Some(view) = &self.0 else {
+            snapshot.spatial.visit(flow, visit);
+            return;
+        };
+        snapshot.spatial.visit(flow, |item| {
+            let replaced = match item {
+                GraphItem::Node(i) => view.nodes.contains_key(&snapshot.graph.nodes[i].id),
+                GraphItem::Edge(i) => view.edges.contains_key(&snapshot.graph.edges[i].id),
+            };
+            if !replaced {
+                visit(item);
+            }
+        });
+        view.spatial.visit(screen, visit);
     }
 
-    pub fn edges<N, E>(
+    pub fn candidates<N, E>(
         &self,
         snapshot: &GraphSnapshot<N, E>,
         bounds: Rect,
         area: Rect,
-    ) -> Vec<usize> {
-        let mut indices = snapshot
-            .spatial
-            .query_edge_indices(snapshot.viewport.screen_rect_to_flow(bounds, area));
+        nodes: &mut Vec<usize>,
+        edges: &mut Vec<usize>,
+    ) {
+        let flow = snapshot.viewport.screen_rect_to_flow(bounds, area);
+        self.visit(snapshot, flow, area, |item| match item {
+            GraphItem::Node(i) => nodes.push(i),
+            GraphItem::Edge(i) => edges.push(i),
+        });
+        sort_node_indices(snapshot, nodes);
+        sort_edge_indices(snapshot, edges);
+    }
+
+    // Invariant routes live in flow coordinates. An overridden endpoint
+    // changes the actual route, so that outline belongs to the view.
+    pub fn outline<'a, N, E>(
+        &'a self,
+        snapshot: &'a GraphSnapshot<N, E>,
+        edge: &Edge<E>,
+    ) -> Option<(&'a CanvasPath, bool)> {
         if let Some(view) = &self.0
-            && !view.edges.is_empty()
+            && let Some(geometry) = view.edges.get(&edge.id)
         {
-            indices.retain(|&i| !view.edges.contains_key(&snapshot.graph.edges[i].id));
-            indices.extend(view.spatial.query_edge_indices(area));
+            let path = view
+                .spatial
+                .edge_outline(&edge.id, || Some(geometry.outline()))?;
+            return Some((path, true));
         }
-        sort_edge_indices(snapshot, &mut indices);
-        indices
+        let path = snapshot.spatial.edge_outline(&edge.id, || {
+            Some(edge_geometry(snapshot, edge, Viewport::default(), Rect::ZERO)?.outline())
+        })?;
+        Some((path, false))
     }
 }
 
@@ -287,51 +299,23 @@ impl Overrides {
         snapshot: &GraphSnapshot<N, E>,
         edge: &Edge<E>,
     ) -> Option<EdgeGeometry> {
-        let end = |id: &NodeId, handle: Option<&HandleId>, kind| {
-            let node = snapshot.graph.nodes.get(snapshot.spatial.node_index(id)?)?;
-            let local = snapshot.spatial.node_bounds(id)?;
-            let (point, side) = endpoint_in_bounds(node, local, handle, kind);
-            let (point, obstacle) = if let Some(p) = self.nodes.get(id) {
-                (p.point(point), p.screen)
-            } else {
+        routed_edge(
+            snapshot,
+            edge,
+            self.viewport,
+            self.bounds,
+            |id, point, rect| {
+                let Some(placed) = self.nodes.get(id).filter(|p| !p.uniform) else {
+                    return (point, rect);
+                };
                 (
-                    self.viewport.flow_to_screen(self.bounds, point),
-                    self.viewport.flow_rect_to_screen(self.bounds, local),
+                    self.viewport
+                        .screen_to_flow(self.bounds, placed.geometry.local_to_screen(point)),
+                    self.viewport
+                        .screen_rect_to_flow(self.bounds, placed.geometry.screen_bounds()),
                 )
-            };
-            Some((point, side, obstacle))
-        };
-        let (source, source_side, from) = end(
-            &edge.source,
-            edge.source_handle.as_ref(),
-            HandleKind::Source,
-        )?;
-        let (target, target_side, to) = end(
-            &edge.target,
-            edge.target_handle.as_ref(),
-            HandleKind::Target,
-        )?;
-        let (c1, c2) = crate::geometry::bezier_control_points(
-            self.viewport.screen_to_flow(self.bounds, source),
-            source_side,
-            self.viewport.screen_to_flow(self.bounds, target),
-            target_side,
-            edge.kind,
-            edge.path_options,
-        );
-        Some(make_edge_geometry_with_obstacles(
-            source,
-            source_side,
-            target,
-            target_side,
-            edge.kind,
-            edge.path_options,
-            Some((from, to)),
-            Some((
-                self.viewport.flow_to_screen(self.bounds, c1),
-                self.viewport.flow_to_screen(self.bounds, c2),
-            )),
-        ))
+            },
+        )
     }
 }
 
@@ -341,6 +325,7 @@ pub(super) struct NodeHits<'a, N> {
     pub node: Option<&'a Node<N>>,
     pub handle: Option<HandleHit<'a, N>>,
     pub resize: Option<ResizeHit<'a, N>>,
+    pub edges: Vec<usize>,
 }
 
 pub(super) struct Picker<'a, 'view, N, E> {
@@ -349,6 +334,8 @@ pub(super) struct Picker<'a, 'view, N, E> {
     pub presentation: &'view Presentation,
     pub widgets: Option<&'view RetainedNodeWidgets<N>>,
 }
+
+const RECONNECT_RADIUS: f32 = 10.;
 
 fn around(position: Point, radius: f32) -> Rect {
     Rect::new(
@@ -362,10 +349,10 @@ fn around(position: Point, radius: f32) -> Rect {
 impl<'a, N, E> Picker<'a, '_, N, E> {
     fn contains(&self, node: &Node<N>, local: Rect, position: Point) -> bool {
         let (point, shape) = if let Some(placed) = self.presentation.get(&node.id) {
-            let Some(inverse) = placed.inverse else {
+            let Some(local) = placed.geometry.screen_to_local(position) else {
                 return false;
             };
-            (inverse.transform_point(position), placed.region.as_ref())
+            (local, placed.region.as_ref())
         } else {
             (
                 self.snapshot.viewport.screen_to_flow(self.bounds, position),
@@ -395,13 +382,23 @@ impl<'a, N, E> Picker<'a, '_, N, E> {
             node: None,
             handle: None,
             resize: None,
+            edges: Vec::new(),
         };
         let radius = handle_hit_radius(snapshot.viewport.zoom);
         const RESIZE_RADIUS: f32 = 8.;
-        let candidates = self.presentation.nodes(
+        let mut candidates = Vec::new();
+        self.presentation.candidates(
             snapshot,
             self.bounds,
-            around(position, radius.max(RESIZE_RADIUS)),
+            around(
+                position,
+                radius
+                    .max(RESIZE_RADIUS)
+                    .max(EDGE_HIT_RADIUS)
+                    .max(RECONNECT_RADIUS),
+            ),
+            &mut candidates,
+            &mut hits.edges,
         );
         for index in candidates.into_iter().rev() {
             let Some(node) = snapshot.graph.nodes.get(index) else {
@@ -454,33 +451,37 @@ impl<'a, N, E> Picker<'a, '_, N, E> {
         hits
     }
 
-    pub fn edge_at(&self, position: Point) -> Option<&'a Edge<E>> {
+    pub fn edge_at(&self, position: Point, indices: &[usize]) -> Option<&'a Edge<E>> {
         let snapshot = self.snapshot;
-        self.presentation
-            .edges(snapshot, self.bounds, around(position, EDGE_HIT_RADIUS))
-            .into_iter()
+        let flow = snapshot.viewport.screen_to_flow(self.bounds, position);
+        let radius = EDGE_HIT_RADIUS / snapshot.viewport.zoom.max(0.001);
+        indices
+            .iter()
             .rev()
-            .filter_map(|i| snapshot.graph.edges.get(i))
+            .filter_map(|&i| snapshot.graph.edges.get(i))
             .find(|edge| {
-                !edge.hidden
-                    && edge.selectable
-                    && self
-                        .presentation
-                        .edge_geometry(snapshot, edge, self.bounds)
-                        .is_some_and(|geometry| {
-                            edge_distance(&geometry, position) <= EDGE_HIT_RADIUS
-                        })
+                if edge.hidden || !edge.selectable {
+                    return false;
+                }
+                self.presentation
+                    .outline(snapshot, edge)
+                    .is_some_and(|(path, screen)| {
+                        if screen {
+                            path.hit_test_stroke(position, EDGE_HIT_RADIUS)
+                        } else {
+                            path.hit_test_stroke(flow, radius)
+                        }
+                    })
             })
     }
 
-    pub fn reconnect_at(&self, position: Point) -> Option<ReconnectHit<'a, E>> {
+    pub fn reconnect_at(&self, position: Point, indices: &[usize]) -> Option<ReconnectHit<'a, E>> {
         let snapshot = self.snapshot;
-        let radius = 10.;
-        self.presentation
-            .edges(snapshot, self.bounds, around(position, radius))
-            .into_iter()
+        let radius = RECONNECT_RADIUS;
+        indices
+            .iter()
             .rev()
-            .filter_map(|i| snapshot.graph.edges.get(i))
+            .filter_map(|&i| snapshot.graph.edges.get(i))
             .filter(|edge| edge.selected && !edge.hidden)
             .find_map(|edge| {
                 let geometry = self
@@ -524,9 +525,19 @@ impl<'a, N, E> Picker<'a, '_, N, E> {
         let snapshot = self.snapshot;
         let mut nearest = None;
         let mut distance = radius;
-        let candidates = self
-            .presentation
-            .nodes(snapshot, self.bounds, around(position, radius));
+        let area = around(position, radius);
+        let mut candidates = Vec::new();
+        self.presentation.visit(
+            snapshot,
+            snapshot.viewport.screen_rect_to_flow(self.bounds, area),
+            area,
+            |item| {
+                if let GraphItem::Node(i) = item {
+                    candidates.push(i);
+                }
+            },
+        );
+        sort_node_indices(snapshot, &mut candidates);
         for (order, &index) in candidates.iter().enumerate().rev() {
             let Some(node) = snapshot.graph.nodes.get(index) else {
                 continue;
@@ -584,7 +595,7 @@ impl<'a, N, E> Picker<'a, '_, N, E> {
             }
         } else if let Some(node) = hits.node {
             NodeGraphHit::Node(node.id.clone())
-        } else if let Some(edge) = self.edge_at(position) {
+        } else if let Some(edge) = self.edge_at(position, &hits.edges) {
             NodeGraphHit::Edge(edge.id.clone())
         } else {
             NodeGraphHit::Pane

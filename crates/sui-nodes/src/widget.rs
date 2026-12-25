@@ -19,15 +19,18 @@ use sui_runtime::{
 use sui_scene::{Border, Brush, Scene, SceneCommand, StrokeStyle};
 use sui_text::{TextAlign, TextStyle};
 use sui_widgets::{
-    CanvasGridStyle, CanvasSurface, CanvasZoomBehavior, CanvasZoomContext, DefaultTheme,
-    WidgetTheme, paint_text_line,
+    CanvasGridStyle, CanvasPath, CanvasSurface, CanvasZoomBehavior, CanvasZoomContext,
+    DefaultTheme, WidgetTheme, paint_text_line,
 };
 
-use crate::node_widget::RetainedNodeWidgets;
 use crate::{
     Connection, Edge, EdgeId, EdgeKind, EdgeMarker, EdgePathOptions, FitViewOptions, GraphModel,
     GraphSnapshot, Handle, HandleId, HandleKind, HandlePosition, Node, NodeGraphState, NodeId,
     NodeSizeMode, NodeWidgetRegistry, Viewport,
+};
+use crate::{
+    geometry::{dot, endpoint_in_bounds, handle_position_in_bounds, side_direction},
+    node_widget::RetainedNodeWidgets,
 };
 
 mod presentation;
@@ -51,17 +54,7 @@ pub enum SelectionMode {
     Partial,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResizeDirection {
-    North,
-    NorthEast,
-    East,
-    SouthEast,
-    South,
-    SouthWest,
-    West,
-    NorthWest,
-}
+pub use sui_widgets::CanvasResizeHandle as ResizeDirection;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeChange {
@@ -510,7 +503,7 @@ struct EdgeAnimationCacheKey {
 }
 
 struct AnimatedEdge {
-    path: EdgeAnimationPath,
+    path: CanvasPath,
     speed: f32,
     color: Color,
 }
@@ -537,7 +530,9 @@ impl Widget for EdgeAnimationLayer {
         for edge in &animation.edges {
             for particle in 0..3 {
                 let t = edge_particle_phase(animation.time, edge.speed, particle);
-                let point = edge.path.point_at(t);
+                let Some(point) = edge.path.point_at(t) else {
+                    continue;
+                };
                 // A circular rounded rect uses the renderer's analytic primitive
                 // instead of uploading a new curve path for each moving dot.
                 ctx.fill_rrect(
@@ -1359,7 +1354,10 @@ where
         match element {
             Some(FocusedElement::Node(id)) => {
                 if let Some(node) = self.presentation.get(&id) {
-                    return (NodeGraphHit::Node(id), center(node.screen));
+                    return (
+                        NodeGraphHit::Node(id),
+                        center(node.geometry.screen_bounds()),
+                    );
                 }
                 if let Some(flow) = snapshot.spatial.node_bounds(&id) {
                     return (NodeGraphHit::Node(id), center_on_screen(flow));
@@ -1401,17 +1399,6 @@ where
         if cache.key.as_ref() != Some(&key) {
             let mut scene = Scene::new();
             let mut retained_edges = HashSet::new();
-            let node_lookup = snapshot
-                .graph
-                .nodes
-                .iter()
-                .filter_map(|node| {
-                    snapshot
-                        .spatial
-                        .node_bounds(&node.id)
-                        .map(|bounds| (&node.id, (node, bounds)))
-                })
-                .collect::<HashMap<_, _>>();
             for edge in &snapshot.graph.edges {
                 if self.presentation.edge(&edge.id).is_some()
                     || !edge_is_retained_world_candidate(
@@ -1422,13 +1409,11 @@ where
                 {
                     continue;
                 }
-                let Some(geometry) = edge_geometry_from_lookup(&node_lookup, edge) else {
+                let Some(geometry) = edge_geometry(snapshot, edge, Viewport::default(), Rect::ZERO)
+                else {
                     continue;
                 };
-                let color = node_lookup
-                    .get(&edge.source)
-                    .and_then(|(node, _)| source_handle_color(node, edge))
-                    .unwrap_or(color);
+                let color = edge_source_color(snapshot, edge).unwrap_or(color);
                 scene.push(SceneCommand::StrokePath {
                     path: geometry.path.clone(),
                     brush: Brush::Solid(color),
@@ -1528,14 +1513,14 @@ where
                     .inflate(2.4, 2.4)
                     .intersection(bounds)?;
                 Some(AnimatedEdge {
-                    path: EdgeAnimationPath::new(&geometry.path),
+                    path: CanvasPath::with_curve_steps(geometry.path.clone(), 64),
                     speed: edge.animation_speed,
                     color: if edge.selected || focused_edge == Some(&edge.id) {
                         appearance.edge_selected
                     } else if self.hovered_edge.as_ref() == Some(&edge.id) {
                         appearance.edge_selected.with_alpha(0.72)
                     } else {
-                        edge_source_color(&snapshot.graph, edge).unwrap_or(appearance.edge)
+                        edge_source_color(snapshot, edge).unwrap_or(appearance.edge)
                     },
                 })
             })
@@ -1727,15 +1712,17 @@ struct EdgeGeometry {
     path: Path,
     source: Point,
     target: Point,
-    control_1: Point,
-    control_2: Point,
     midpoint: Point,
     source_tangent: Vector,
     target_tangent: Vector,
     source_side: HandlePosition,
     target_side: HandlePosition,
-    kind: EdgeKind,
-    polyline: Option<EdgePolyline>,
+}
+
+impl EdgeGeometry {
+    fn outline(&self) -> CanvasPath {
+        CanvasPath::with_curve_steps(self.path.clone(), EDGE_HIT_STEPS)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1975,7 +1962,7 @@ where
                         direction: hit.direction,
                     });
                 } else if config.edges_reconnectable
-                    && let Some(hit) = picker.reconnect_at(pointer.position)
+                    && let Some(hit) = picker.reconnect_at(pointer.position, &hits.edges)
                 {
                     let mut base = snapshot.graph.as_ref().clone();
                     base.remove_edge(&hit.edge.id);
@@ -2056,7 +2043,7 @@ where
                                         .viewport
                                         .transform(bounds)
                                         .inverse()
-                                        .map(|inverse| p.transform.then(inverse))
+                                        .map(|inverse| p.geometry.transform().then(inverse))
                                 });
                             let original_flow_bounds = dragged_subtree_bounds(
                                 &current,
@@ -2088,7 +2075,7 @@ where
                             });
                         }
                     }
-                } else if let Some(edge) = picker.edge_at(pointer.position) {
+                } else if let Some(edge) = picker.edge_at(pointer.position, &hits.edges) {
                     let id = edge.id.clone();
                     self.emit(NodeGraphEvent::EdgeClicked {
                         id: id.clone(),
@@ -2148,7 +2135,9 @@ where
                         .map(|hit| (hit.node.id.clone(), hit.handle.id.clone(), hit.handle.kind));
                     let next_node = hits.node.map(|node| node.id.clone());
                     let next_edge = if next_node.is_none() {
-                        picker.edge_at(pointer.position).map(|edge| edge.id.clone())
+                        picker
+                            .edge_at(pointer.position, &hits.edges)
+                            .map(|edge| edge.id.clone())
                     } else {
                         None
                     };
@@ -2302,7 +2291,7 @@ where
                         let delta = pointer.position - start;
                         let zoom = snapshot.viewport.zoom.max(0.001);
                         let placement = self.presentation.transformed(&node);
-                        let flow_delta = placement.and_then(|p| p.inverse).map_or_else(
+                        let flow_delta = placement.and_then(|p| p.geometry.inverse()).map_or_else(
                             || Vector::new(delta.x / zoom, delta.y / zoom),
                             |inverse| inverse.transform_vector(delta),
                         );
@@ -2488,7 +2477,7 @@ where
                         let mut changes = ElementChanges::default();
                         self.state.update(|snapshot| {
                             apply_marquee_selection(
-                                snapshot.graph_mut(),
+                                snapshot,
                                 &self.presentation,
                                 flow_selection,
                                 additive,
@@ -3009,12 +2998,21 @@ where
         self.query_presentation.take();
         self.presentation = Presentation::resolve(&snapshot, bounds, &self.node_widget_registry);
         let visible = bounds.inflate(self.config.culling_margin, self.config.culling_margin);
+        self.visible_node_indices.clear();
+        self.visible_edge_indices.clear();
         if self.config.cull_offscreen {
-            self.visible_node_indices = self.presentation.nodes(&snapshot, bounds, visible);
-            self.visible_edge_indices = self.presentation.edges(&snapshot, bounds, visible);
+            self.presentation.candidates(
+                &snapshot,
+                bounds,
+                visible,
+                &mut self.visible_node_indices,
+                &mut self.visible_edge_indices,
+            );
         } else {
-            self.visible_node_indices = (0..snapshot.graph.nodes.len()).collect();
-            self.visible_edge_indices = (0..snapshot.graph.edges.len()).collect();
+            self.visible_node_indices
+                .extend(0..snapshot.graph.nodes.len());
+            self.visible_edge_indices
+                .extend(0..snapshot.graph.edges.len());
             sort_node_indices(&snapshot, &mut self.visible_node_indices);
             sort_edge_indices(&snapshot, &mut self.visible_edge_indices);
         }
@@ -3087,12 +3085,12 @@ where
                 continue;
             };
             entry.pod.set_inert(false);
-            let child_bounds = graph_node_bounds(&snapshot.graph, node);
+            let child_bounds = graph_node_bounds(&snapshot, node);
             let placement = self.presentation.get(&node.id);
             if let Some(mask) = &entry.mask {
                 *mask.borrow_mut() = placement.and_then(|p| p.region.clone());
             }
-            let transform = placement.map_or(uniform, |p| p.transform);
+            let transform = placement.map_or(uniform, |p| p.geometry.transform());
             entry.pod.arrange_transformed(ctx, child_bounds, transform);
             self.presentation
                 .include_widget_target(&snapshot, bounds, *index, &entry.pod, transform);
@@ -3330,7 +3328,7 @@ where
                     handle,
                     snapshot.viewport,
                     ctx.bounds(),
-                    graph_node_bounds(&snapshot.graph, graph_node),
+                    graph_node_bounds(&snapshot, graph_node),
                 );
                 let mut node = SemanticsNode::new(
                     handle_semantics_id(ctx.widget_id(), &graph_node.id, handle),
@@ -3695,36 +3693,67 @@ fn select_all<N, E>(graph: &mut GraphModel<N, E>, changes: &mut ElementChanges) 
     }
 }
 
-fn apply_marquee_selection<N, E>(
-    graph: &mut GraphModel<N, E>,
+fn apply_marquee_selection<N: Clone + PartialEq, E: Clone + PartialEq>(
+    snapshot: &mut GraphSnapshot<N, E>,
     presentation: &Presentation,
     selection: Rect,
     additive: bool,
     mode: SelectionMode,
     changes: &mut ElementChanges,
 ) {
-    for index in 0..graph.nodes.len() {
-        let (selection, bounds) = {
-            let node = &graph.nodes[index];
-            if !node.selectable || node.hidden {
-                continue;
+    use crate::spatial::GraphItem;
+    let screen = presentation.project_rect(selection);
+    let mut nodes = HashSet::new();
+    let mut edges = HashSet::new();
+    presentation.visit(snapshot, selection, screen, |item| match item {
+        GraphItem::Node(i) => {
+            let node = &snapshot.graph.nodes[i];
+            if node.hidden || !node.selectable {
+                return;
             }
-            if let Some(placed) = presentation.transformed(&node.id) {
-                (presentation.project_rect(selection), placed.screen)
+            let (area, bounds) = if let Some(placed) = presentation.transformed(&node.id) {
+                (screen, placed.geometry.screen_bounds())
+            } else if let Some(bounds) = snapshot.spatial.node_bounds(&node.id) {
+                (selection, bounds)
             } else {
-                (selection, graph_node_bounds(graph, node))
+                return;
+            };
+            let matches = match mode {
+                SelectionMode::Full => rect_contains_rect(area, bounds),
+                SelectionMode::Partial => bounds.intersection(area).is_some(),
+            };
+            if matches {
+                nodes.insert(i);
             }
-        };
-        let node = &mut graph.nodes[index];
-        let intersects = match mode {
-            SelectionMode::Full => rect_contains_rect(selection, bounds),
-            SelectionMode::Partial => bounds.intersection(selection).is_some(),
-        };
-        let selected = if additive {
-            node.selected || intersects
-        } else {
-            intersects
-        };
+        }
+        GraphItem::Edge(i) => {
+            let edge = &snapshot.graph.edges[i];
+            if edge.hidden || !edge.selectable {
+                return;
+            }
+            let Some((path, in_view)) = presentation.outline(snapshot, edge) else {
+                return;
+            };
+            let area = if in_view { screen } else { selection };
+            let matches = match mode {
+                SelectionMode::Full => [0., 1.]
+                    .into_iter()
+                    .all(|t| path.point_at(t).is_some_and(|p| area.contains(p))),
+                SelectionMode::Partial => path.intersects_rect(area),
+            };
+            if matches {
+                edges.insert(i);
+            }
+        }
+    });
+    // Apply in model order, including deselection outside the marquee,
+    // without looking up every matching edge by ID a second time.
+    let graph = snapshot.graph_mut();
+    for (i, node) in graph.nodes.iter_mut().enumerate() {
+        if node.hidden || !node.selectable {
+            continue;
+        }
+        let selected = (additive && node.selected) || nodes.contains(&i);
         if node.selected != selected {
             node.selected = selected;
             changes.nodes.push(NodeChange::Selected {
@@ -3733,61 +3762,18 @@ fn apply_marquee_selection<N, E>(
             });
         }
     }
-    let selected_edges = graph
-        .edges
-        .iter()
-        .filter(|edge| edge.selectable && !edge.hidden)
-        .map(|edge| {
-            let selected = if let Some(edge) = presentation.edge(&edge.id) {
-                edge_intersects_rect(edge, presentation.project_rect(selection), mode)
-            } else {
-                edge_geometry(graph, edge, Viewport::default(), Rect::ZERO)
-                    .is_some_and(|geometry| edge_intersects_rect(&geometry, selection, mode))
-            };
-            (edge.id.clone(), selected)
-        })
-        .collect::<Vec<_>>();
-    for (id, intersects) in selected_edges {
-        let Some(edge) = graph.edge_mut(&id) else {
+    for (i, edge) in graph.edges.iter_mut().enumerate() {
+        if edge.hidden || !edge.selectable {
             continue;
-        };
-        let selected = if additive {
-            edge.selected || intersects
-        } else {
-            intersects
-        };
+        }
+        let selected = (additive && edge.selected) || edges.contains(&i);
         if edge.selected != selected {
             edge.selected = selected;
-            changes.edges.push(EdgeChange::Selected { id, selected });
+            changes.edges.push(EdgeChange::Selected {
+                id: edge.id.clone(),
+                selected,
+            });
         }
-    }
-}
-
-fn edge_intersects_rect(geometry: &EdgeGeometry, selection: Rect, mode: SelectionMode) -> bool {
-    match mode {
-        SelectionMode::Full => {
-            selection.contains(geometry.source) && selection.contains(geometry.target)
-        }
-        SelectionMode::Partial => match geometry.kind {
-            EdgeKind::Straight => {
-                segment_intersects_rect(geometry.source, geometry.target, selection)
-            }
-            EdgeKind::Step | EdgeKind::SmoothStep => geometry.polyline.is_some_and(|polyline| {
-                polyline
-                    .as_slice()
-                    .windows(2)
-                    .any(|segment| segment_intersects_rect(segment[0], segment[1], selection))
-            }),
-            EdgeKind::Bezier | EdgeKind::SimpleBezier => (0..=EDGE_HIT_STEPS).any(|step| {
-                selection.contains(cubic_point(
-                    geometry.source,
-                    geometry.control_1,
-                    geometry.control_2,
-                    geometry.target,
-                    step as f32 / EDGE_HIT_STEPS as f32,
-                ))
-            }),
-        },
     }
 }
 
@@ -3854,7 +3840,7 @@ fn node_paint_key<N, E>(snapshot: &GraphSnapshot<N, E>, index: usize) -> (i32, u
     let node = &snapshot.graph.nodes[index];
     (
         node.z_index,
-        node_depth_from_node(&snapshot.graph, node),
+        node_depth_from_node(snapshot, node),
         node.selected,
         index,
     )
@@ -3863,7 +3849,11 @@ fn node_paint_key<N, E>(snapshot: &GraphSnapshot<N, E>, index: usize) -> (i32, u
 fn sort_node_indices<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &mut [usize]) {
     // Pointer queries usually return just a handful of candidates. Never
     // allocate sort keys for the entire document for a local query.
-    indices.sort_by_cached_key(|&index| node_paint_key(snapshot, index));
+    if indices.len() <= 8 {
+        indices.sort_unstable_by_key(|&index| node_paint_key(snapshot, index));
+    } else {
+        indices.sort_by_cached_key(|&index| node_paint_key(snapshot, index));
+    }
 }
 
 fn node_foreground_start<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &[usize]) -> usize {
@@ -3899,30 +3889,27 @@ where
         })
 }
 
-fn node_depth_from_node<N, E>(graph: &GraphModel<N, E>, node: &Node<N>) -> usize {
-    let Some(mut current) = node.parent_id.as_ref() else {
-        return 0;
-    };
+fn node_depth_from_node<N, E>(snapshot: &GraphSnapshot<N, E>, node: &Node<N>) -> usize {
+    let mut current = node.parent_id.as_ref();
     let mut depth = 0;
-    let mut seen = HashSet::new();
-    loop {
-        if !seen.insert(current) {
-            break;
-        }
+    // Valid indexed nodes have acyclic ancestry. Bound the walk for
+    // unchecked models and allow hidden ancestors outside the grid.
+    while let Some(id) = current
+        && depth < snapshot.graph.nodes.len()
+    {
         depth += 1;
-        let Some(parent) = graph.node(current) else {
-            break;
-        };
-        let Some(next) = parent.parent_id.as_ref() else {
-            break;
-        };
-        current = next;
+        let parent = snapshot
+            .spatial
+            .node_index(id)
+            .and_then(|i| snapshot.graph.nodes.get(i))
+            .or_else(|| snapshot.graph.node(id));
+        current = parent.and_then(|p| p.parent_id.as_ref());
     }
     depth
 }
 
 fn sort_edge_indices<N, E>(snapshot: &GraphSnapshot<N, E>, indices: &mut [usize]) {
-    indices.sort_by_key(|index| {
+    indices.sort_unstable_by_key(|index| {
         snapshot
             .graph
             .edges
@@ -3952,51 +3939,18 @@ pub fn node_graph_hit_test<N, E>(
 
 #[cfg(test)]
 fn handle_position<N, E>(graph: &GraphModel<N, E>, node: &Node<N>, handle: &Handle) -> Point {
-    let bounds = graph_node_bounds(graph, node);
+    let bounds = graph.node_bounds(node).unwrap_or_else(|| node.bounds());
     handle_position_in_bounds(bounds, handle)
 }
 
-fn handle_position_in_bounds(bounds: Rect, handle: &Handle) -> Point {
-    match handle.position {
-        HandlePosition::Left => {
-            Point::new(bounds.x(), bounds.y() + bounds.height() * handle.offset)
-        }
-        HandlePosition::Right => {
-            Point::new(bounds.max_x(), bounds.y() + bounds.height() * handle.offset)
-        }
-        HandlePosition::Top => Point::new(bounds.x() + bounds.width() * handle.offset, bounds.y()),
-        HandlePosition::Bottom => {
-            Point::new(bounds.x() + bounds.width() * handle.offset, bounds.max_y())
-        }
+fn graph_node_bounds<N, E>(snapshot: &GraphSnapshot<N, E>, node: &Node<N>) -> Rect {
+    if node.parent_id.is_none() {
+        return node.bounds();
     }
-}
-
-fn graph_node_bounds<N, E>(graph: &GraphModel<N, E>, node: &Node<N>) -> Rect {
-    graph.node_bounds(node).unwrap_or_else(|| node.bounds())
-}
-
-fn resize_handle_points(rect: Rect) -> [(ResizeDirection, Point); 8] {
-    let center_x = rect.x() + rect.width() * 0.5;
-    let center_y = rect.y() + rect.height() * 0.5;
-    [
-        (ResizeDirection::NorthWest, rect.origin),
-        (ResizeDirection::North, Point::new(center_x, rect.y())),
-        (
-            ResizeDirection::NorthEast,
-            Point::new(rect.max_x(), rect.y()),
-        ),
-        (ResizeDirection::East, Point::new(rect.max_x(), center_y)),
-        (
-            ResizeDirection::SouthEast,
-            Point::new(rect.max_x(), rect.max_y()),
-        ),
-        (ResizeDirection::South, Point::new(center_x, rect.max_y())),
-        (
-            ResizeDirection::SouthWest,
-            Point::new(rect.x(), rect.max_y()),
-        ),
-        (ResizeDirection::West, Point::new(rect.x(), center_y)),
-    ]
+    snapshot
+        .spatial
+        .node_bounds(&node.id)
+        .unwrap_or_else(|| node.bounds())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4009,22 +3963,9 @@ fn resized_node_geometry(
     max_size: Size,
     keep_aspect_ratio: bool,
 ) -> (Point, Size) {
-    let west = matches!(
-        direction,
-        ResizeDirection::West | ResizeDirection::NorthWest | ResizeDirection::SouthWest
-    );
-    let east = matches!(
-        direction,
-        ResizeDirection::East | ResizeDirection::NorthEast | ResizeDirection::SouthEast
-    );
-    let north = matches!(
-        direction,
-        ResizeDirection::North | ResizeDirection::NorthEast | ResizeDirection::NorthWest
-    );
-    let south = matches!(
-        direction,
-        ResizeDirection::South | ResizeDirection::SouthEast | ResizeDirection::SouthWest
-    );
+    let axis = direction.direction();
+    let (west, east) = (axis.x < 0., axis.x > 0.);
+    let (north, south) = (axis.y < 0., axis.y > 0.);
     let mut left = original.x();
     let mut right = original.max_x();
     let mut top = original.y();
@@ -4073,113 +4014,44 @@ fn resized_node_geometry(
     )
 }
 
-fn endpoint<N, E>(
-    graph: &GraphModel<N, E>,
-    node: &Node<N>,
-    requested: Option<&HandleId>,
-    kind: HandleKind,
-) -> (Point, HandlePosition) {
-    endpoint_in_bounds(node, graph_node_bounds(graph, node), requested, kind)
-}
-
-fn endpoint_in_bounds<N>(
-    node: &Node<N>,
-    bounds: Rect,
-    requested: Option<&HandleId>,
-    kind: HandleKind,
-) -> (Point, HandlePosition) {
-    let handle = requested
-        .and_then(|id| node.handle_by_id(id, kind))
-        .or_else(|| node.first_handle(kind));
-    handle.map_or_else(
-        || match kind {
-            HandleKind::Source => (
-                Point::new(bounds.max_x(), bounds.y() + bounds.height() * 0.5),
-                HandlePosition::Right,
-            ),
-            HandleKind::Target => (
-                Point::new(bounds.x(), bounds.y() + bounds.height() * 0.5),
-                HandlePosition::Left,
-            ),
-        },
-        |handle| (handle_position_in_bounds(bounds, handle), handle.position),
-    )
-}
-
 fn edge_geometry<N, E>(
-    graph: &GraphModel<N, E>,
+    snapshot: &GraphSnapshot<N, E>,
     edge: &Edge<E>,
     viewport: Viewport,
     bounds: Rect,
 ) -> Option<EdgeGeometry> {
-    let source_node = graph.node(&edge.source)?;
-    let target_node = graph.node(&edge.target)?;
-    if source_node.hidden || target_node.hidden {
-        return None;
-    }
-    let source_bounds = graph_node_bounds(graph, source_node);
-    let target_bounds = graph_node_bounds(graph, target_node);
-    let (source, source_side) = endpoint(
-        graph,
-        source_node,
-        edge.source_handle.as_ref(),
-        HandleKind::Source,
-    );
-    let (target, target_side) = endpoint(
-        graph,
-        target_node,
-        edge.target_handle.as_ref(),
-        HandleKind::Target,
-    );
-    // Bend limits are graph-space lengths, just like the retained edge world.
-    // Project the same controls for direct drawing and precise hit testing.
-    let (control_1, control_2) = crate::geometry::bezier_control_points(
-        source,
-        source_side,
-        target,
-        target_side,
-        edge.kind,
-        edge.path_options,
-    );
-    Some(make_edge_geometry_with_obstacles(
-        viewport.flow_to_screen(bounds, source),
-        source_side,
-        viewport.flow_to_screen(bounds, target),
-        target_side,
-        edge.kind,
-        edge.path_options,
-        Some((
-            viewport.flow_rect_to_screen(bounds, source_bounds),
-            viewport.flow_rect_to_screen(bounds, target_bounds),
-        )),
-        Some((
-            viewport.flow_to_screen(bounds, control_1),
-            viewport.flow_to_screen(bounds, control_2),
-        )),
-    ))
+    routed_edge(snapshot, edge, viewport, bounds, |_, point, rect| {
+        (point, rect)
+    })
 }
 
-fn edge_geometry_from_lookup<N, E>(
-    nodes: &HashMap<&NodeId, (&Node<N>, Rect)>,
+// Route in flow units for the retained world, direct painting, picking and
+// marquee selection. A view with independently transformed nodes replaces
+// just their endpoint and obstacle before the same routing step.
+fn routed_edge<N, E>(
+    snapshot: &GraphSnapshot<N, E>,
     edge: &Edge<E>,
+    viewport: Viewport,
+    bounds: Rect,
+    place: impl Fn(&NodeId, Point, Rect) -> (Point, Rect),
 ) -> Option<EdgeGeometry> {
-    let (source_node, source_bounds) = *nodes.get(&edge.source)?;
-    let (target_node, target_bounds) = *nodes.get(&edge.target)?;
-    if source_node.hidden || target_node.hidden {
-        return None;
-    }
-    let (source, source_side) = endpoint_in_bounds(
-        source_node,
-        source_bounds,
+    let end = |id: &NodeId, handle: Option<&HandleId>, kind| {
+        let (index, rect) = snapshot.spatial.node_entry(id)?;
+        let node = snapshot.graph.nodes.get(index)?;
+        let (point, side) = endpoint_in_bounds(node, rect, handle, kind);
+        let (point, rect) = place(id, point, rect);
+        Some((point, side, rect))
+    };
+    let (source, source_side, from) = end(
+        &edge.source,
         edge.source_handle.as_ref(),
         HandleKind::Source,
-    );
-    let (target, target_side) = endpoint_in_bounds(
-        target_node,
-        target_bounds,
+    )?;
+    let (target, target_side, to) = end(
+        &edge.target,
         edge.target_handle.as_ref(),
         HandleKind::Target,
-    );
+    )?;
     Some(make_edge_geometry_with_obstacles(
         source,
         source_side,
@@ -4187,8 +4059,8 @@ fn edge_geometry_from_lookup<N, E>(
         target_side,
         edge.kind,
         edge.path_options,
-        Some((source_bounds, target_bounds)),
-        None,
+        Some((from, to)),
+        Some((viewport, bounds)),
     ))
 }
 
@@ -4221,36 +4093,40 @@ fn make_edge_geometry_with_obstacles(
     kind: EdgeKind,
     options: EdgePathOptions,
     obstacles: Option<(Rect, Rect)>,
-    bezier_controls: Option<(Point, Point)>,
+    projection: Option<(Viewport, Rect)>,
 ) -> EdgeGeometry {
-    let (control_1, control_2) = bezier_controls.unwrap_or_else(|| {
-        crate::geometry::bezier_control_points(
-            source,
-            source_side,
-            target,
-            target_side,
-            kind,
-            options,
-        )
+    let project = |point| {
+        projection.map_or(point, |(viewport, bounds)| {
+            viewport.flow_to_screen(bounds, point)
+        })
+    };
+    let (from, to) = (source, target);
+    let (source, target) = (project(from), project(to));
+    let mut builder = sui_core::PathBuilder::with_capacity(match kind {
+        EdgeKind::SmoothStep => 10,
+        EdgeKind::Step => 6,
+        _ => 2,
     });
-    let mut builder = Path::builder();
     builder.move_to(source);
-    let (midpoint, source_tangent, target_tangent, polyline) = match kind {
+    let (midpoint, source_tangent, target_tangent) = match kind {
         EdgeKind::Straight => {
             builder.line_to(target);
             (
                 lerp_point(source, target, 0.5),
                 target - source,
                 target - source,
-                None,
             )
         }
         EdgeKind::Step | EdgeKind::SmoothStep => {
-            let polyline =
-                step_edge_polyline(source, source_side, target, target_side, options, obstacles);
+            let mut polyline =
+                step_edge_polyline(from, source_side, to, target_side, options, obstacles);
+            for point in &mut polyline.points[..polyline.len] {
+                *point = project(*point);
+            }
             let points = polyline.as_slice();
             if kind == EdgeKind::SmoothStep {
-                append_rounded_polyline(&mut builder, points, options.border_radius);
+                let scale = projection.map_or(1., |(viewport, _)| viewport.zoom);
+                append_rounded_polyline(&mut builder, points, options.border_radius * scale);
             } else {
                 for point in points.iter().copied().skip(1) {
                     builder.line_to(point);
@@ -4262,20 +4138,23 @@ fn make_edge_geometry_with_obstacles(
                     .get(points.len().saturating_sub(2))
                     .copied()
                     .unwrap_or(source);
-            (
-                polyline.midpoint(),
-                source_tangent,
-                target_tangent,
-                Some(polyline),
-            )
+            (polyline.midpoint(), source_tangent, target_tangent)
         }
         EdgeKind::Bezier | EdgeKind::SimpleBezier => {
+            let (a, b) = crate::geometry::bezier_control_points(
+                from,
+                source_side,
+                to,
+                target_side,
+                kind,
+                options,
+            );
+            let (control_1, control_2) = (project(a), project(b));
             builder.cubic_to(control_1, control_2, target);
             (
                 cubic_point(source, control_1, control_2, target, 0.5),
                 control_1 - source,
                 target - control_2,
-                None,
             )
         }
     };
@@ -4283,15 +4162,11 @@ fn make_edge_geometry_with_obstacles(
         path: builder.build(),
         source,
         target,
-        control_1,
-        control_2,
         midpoint,
         source_tangent,
         target_tangent,
         source_side,
         target_side,
-        kind,
-        polyline,
     }
 }
 
@@ -4515,114 +4390,8 @@ fn append_rounded_polyline(builder: &mut sui_core::PathBuilder, points: &[Point]
     builder.line_to(*points.last().expect("polyline has points"));
 }
 
-fn side_direction(side: HandlePosition) -> Vector {
-    match side {
-        HandlePosition::Left => Vector::new(-1.0, 0.0),
-        HandlePosition::Right => Vector::new(1.0, 0.0),
-        HandlePosition::Top => Vector::new(0.0, -1.0),
-        HandlePosition::Bottom => Vector::new(0.0, 1.0),
-    }
-}
-
-fn edge_distance(geometry: &EdgeGeometry, point: Point) -> f32 {
-    match geometry.kind {
-        EdgeKind::Straight => point_segment_distance(point, geometry.source, geometry.target),
-        EdgeKind::Step | EdgeKind::SmoothStep => {
-            geometry.polyline.map_or(f32::INFINITY, |polyline| {
-                polyline
-                    .as_slice()
-                    .windows(2)
-                    .map(|segment| point_segment_distance(point, segment[0], segment[1]))
-                    .fold(f32::INFINITY, f32::min)
-            })
-        }
-        EdgeKind::Bezier | EdgeKind::SimpleBezier => {
-            let mut distance = f32::INFINITY;
-            let mut previous = geometry.source;
-            for step in 1..=EDGE_HIT_STEPS {
-                let current = cubic_point(
-                    geometry.source,
-                    geometry.control_1,
-                    geometry.control_2,
-                    geometry.target,
-                    step as f32 / EDGE_HIT_STEPS as f32,
-                );
-                distance = distance.min(point_segment_distance(point, previous, current));
-                previous = current;
-            }
-            distance
-        }
-    }
-}
-
 fn edge_particle_phase(time: f64, speed: f32, particle: usize) -> f32 {
     (time * f64::from(speed) + particle as f64 / 3.0).rem_euclid(1.0) as f32
-}
-
-/// A distance lookup shared by the particles on one edge. Sampling the drawn
-/// path also keeps particles on the rounded corners of SmoothStep edges.
-struct EdgeAnimationPath {
-    samples: Vec<(Point, f32)>,
-}
-
-impl EdgeAnimationPath {
-    fn new(path: &Path) -> Self {
-        use sui_core::PathElement;
-
-        const CURVE_STEPS: usize = 64;
-        let mut samples = Vec::new();
-        let mut current = Point::ZERO;
-        let mut length = 0.0;
-        for element in path.elements() {
-            let start = current;
-            let steps = match element {
-                PathElement::QuadTo { .. } | PathElement::CubicTo { .. } => CURVE_STEPS,
-                _ => 1,
-            };
-            for step in 1..=steps {
-                let t = step as f32 / steps as f32;
-                let point = match *element {
-                    PathElement::MoveTo(to) | PathElement::LineTo(to) => to,
-                    PathElement::QuadTo { ctrl, to } => {
-                        lerp_point(lerp_point(start, ctrl, t), lerp_point(ctrl, to, t), t)
-                    }
-                    PathElement::CubicTo { ctrl1, ctrl2, to } => {
-                        cubic_point(start, ctrl1, ctrl2, to, t)
-                    }
-                    // Edge paths are open, with a single contour.
-                    PathElement::Close => continue,
-                };
-                if !matches!(element, PathElement::MoveTo(_)) {
-                    length += vector_length(point - current);
-                }
-                samples.push((point, length));
-                current = point;
-            }
-        }
-        Self { samples }
-    }
-
-    fn point_at(&self, t: f32) -> Point {
-        let Some(&(last, length)) = self.samples.last() else {
-            return Point::ZERO;
-        };
-        let distance = length * t.clamp(0.0, 1.0);
-        let index = self
-            .samples
-            .partition_point(|(_, length)| *length < distance);
-        if index == 0 {
-            return self.samples[0].0;
-        }
-        let Some(&(end, end_length)) = self.samples.get(index) else {
-            return last;
-        };
-        let (start, start_length) = self.samples[index - 1];
-        lerp_point(
-            start,
-            end,
-            (distance - start_length) / (end_length - start_length),
-        )
-    }
 }
 
 struct EdgePaintOptions<'a, E> {
@@ -4699,7 +4468,7 @@ fn paint_edges<N, E>(
         } else if hovered {
             appearance.edge_selected.with_alpha(0.72)
         } else {
-            edge_source_color(&snapshot.graph, edge).unwrap_or(appearance.edge)
+            edge_source_color(snapshot, edge).unwrap_or(appearance.edge)
         };
         let width = if edge.selected || focused {
             2.5
@@ -4999,7 +4768,7 @@ fn paint_nodes<N, E>(
                         let Some(node) = snapshot.graph.nodes.get(*index) else {
                             continue;
                         };
-                        let rect = graph_node_bounds(&snapshot.graph, node);
+                        let rect = graph_node_bounds(snapshot, node);
                         paint_default_node_body(
                             ctx,
                             node,
@@ -5030,7 +4799,7 @@ fn paint_nodes<N, E>(
                 };
                 let rect = snapshot
                     .viewport
-                    .flow_rect_to_screen(bounds, graph_node_bounds(&snapshot.graph, node));
+                    .flow_rect_to_screen(bounds, graph_node_bounds(snapshot, node));
                 if rect.intersection(bounds).is_some() {
                     paint_node_overlay(ctx, snapshot, bounds, node, rect, overlay);
                 }
@@ -5052,18 +4821,18 @@ fn paint_nodes<N, E>(
             node,
             snapshot.viewport,
             bounds,
-            graph_node_bounds(&snapshot.graph, node),
+            graph_node_bounds(snapshot, node),
         );
         if rect.intersection(bounds).is_none() {
             continue;
         }
         let hovered = hovered_node == Some(&node.id);
         if let Some(placed) = overlay.presentation.transformed(&node.id) {
-            ctx.with_transform(placed.transform, |ctx| {
+            ctx.with_transform(placed.geometry.transform(), |ctx| {
                 paint_default_node_body(
                     ctx,
                     node,
-                    placed.local,
+                    placed.geometry.local_bounds(),
                     Viewport::default(),
                     1.0,
                     appearance,
@@ -5223,8 +4992,8 @@ fn paint_node_overlay<N, E>(
             )
         };
         if let Some(placed) = presentation.transformed(&node.id) {
-            ctx.push_transform(placed.transform);
-            outline(ctx, placed.local);
+            ctx.push_transform(placed.geometry.transform());
+            outline(ctx, placed.geometry.local_bounds());
             ctx.pop_transform();
         } else {
             outline(ctx, rect);
@@ -5250,7 +5019,7 @@ fn paint_node_overlay<N, E>(
             handle,
             snapshot.viewport,
             bounds,
-            graph_node_bounds(&snapshot.graph, node),
+            graph_node_bounds(snapshot, node),
         );
         let radius = handle_paint_radius(snapshot.viewport.zoom);
         let hovered = hovered_handle.is_some_and(|(node_id, handle_id, kind)| {
@@ -5383,8 +5152,9 @@ fn paint_handle_label(
 }
 
 /// The color an edge takes from its source handle, if that handle has one.
-fn edge_source_color<N, E>(graph: &GraphModel<N, E>, edge: &Edge<E>) -> Option<Color> {
-    source_handle_color(graph.node(&edge.source)?, edge)
+fn edge_source_color<N, E>(snapshot: &GraphSnapshot<N, E>, edge: &Edge<E>) -> Option<Color> {
+    let i = snapshot.spatial.node_index(&edge.source)?;
+    source_handle_color(snapshot.graph.nodes.get(i)?, edge)
 }
 
 fn source_handle_color<N, E>(node: &Node<N>, edge: &Edge<E>) -> Option<Color> {
@@ -5484,18 +5254,6 @@ fn cubic_point(from: Point, control_1: Point, control_2: Point, to: Point, t: f3
     )
 }
 
-fn point_segment_distance(point: Point, start: Point, end: Point) -> f32 {
-    let segment = end - start;
-    let length_squared = (segment.x * segment.x) + (segment.y * segment.y);
-    if length_squared <= f32::EPSILON {
-        return vector_length(point - start);
-    }
-    let relative = point - start;
-    let t = ((relative.x * segment.x) + (relative.y * segment.y)) / length_squared;
-    let closest = start + scale_vector(segment, t.clamp(0.0, 1.0));
-    vector_length(point - closest)
-}
-
 fn scroll_offset(delta: Option<ScrollDelta>, fallback: Vector) -> Vector {
     match delta {
         Some(ScrollDelta::Lines(delta)) => Vector::new(delta.x * 48.0, delta.y * 48.0),
@@ -5589,7 +5347,11 @@ fn dragged_subtree_bounds<N, E>(
         })
         .filter_map(|node| {
             if let Some(placed) = presentation.transformed(&node.id) {
-                Some(snapshot.viewport.screen_rect_to_flow(bounds, placed.screen))
+                Some(
+                    snapshot
+                        .viewport
+                        .screen_rect_to_flow(bounds, placed.geometry.screen_bounds()),
+                )
             } else {
                 snapshot.spatial.node_bounds(&node.id)
             }
@@ -5629,39 +5391,8 @@ fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
     outer.contains(inner.origin) && outer.contains(Point::new(inner.max_x(), inner.max_y()))
 }
 
-fn segment_intersects_rect(start: Point, end: Point, rect: Rect) -> bool {
-    if rect.contains(start) || rect.contains(end) {
-        return true;
-    }
-    let top_left = rect.origin;
-    let top_right = Point::new(rect.max_x(), rect.y());
-    let bottom_right = Point::new(rect.max_x(), rect.max_y());
-    let bottom_left = Point::new(rect.x(), rect.max_y());
-    segments_intersect(start, end, top_left, top_right)
-        || segments_intersect(start, end, top_right, bottom_right)
-        || segments_intersect(start, end, bottom_right, bottom_left)
-        || segments_intersect(start, end, bottom_left, top_left)
-}
-
-fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let ab = b - a;
-    let cd = d - c;
-    let denominator = cross(ab, cd);
-    if denominator.abs() <= f32::EPSILON {
-        return false;
-    }
-    let offset = c - a;
-    let t = cross(offset, cd) / denominator;
-    let u = cross(offset, ab) / denominator;
-    (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)
-}
-
 fn cross(first: Vector, second: Vector) -> f32 {
     (first.x * second.y) - (first.y * second.x)
-}
-
-fn dot(first: Vector, second: Vector) -> f32 {
-    (first.x * second.x) + (first.y * second.y)
 }
 
 fn snap_point(point: Point, grid: Size) -> Point {
@@ -6125,8 +5856,9 @@ mod tests {
         graph.nodes[1].selected = true;
         let mut changes = ElementChanges::default();
 
+        let mut snapshot = GraphSnapshot::new(graph);
         apply_marquee_selection(
-            &mut graph,
+            &mut snapshot,
             &Presentation::default(),
             Rect::new(0.0, 0.0, 240.0, 160.0),
             true,
@@ -6134,8 +5866,8 @@ mod tests {
             &mut changes,
         );
 
-        assert!(graph.nodes[0].selected);
-        assert!(graph.nodes[1].selected);
+        assert!(snapshot.graph.nodes[0].selected);
+        assert!(snapshot.graph.nodes[1].selected);
         assert_eq!(changes.nodes.len(), 1);
     }
 
@@ -6169,8 +5901,111 @@ mod tests {
             EdgePathOptions::default(),
         );
 
-        assert!(edge_distance(&geometry, geometry.midpoint) < 0.01);
-        assert!(edge_distance(&geometry, Point::new(20.0, 300.0)) > 40.0);
+        assert!(geometry.outline().distance_to(geometry.midpoint) < 0.01);
+        assert!(geometry.outline().distance_to(Point::new(20.0, 300.0)) > 40.0);
+    }
+
+    #[test]
+    fn edge_outlines_survive_pan_style_and_reorder_but_follow_parent_ports_and_route_edits() {
+        let node = |id: &str, at| Node::new(id, at, ()).size(Size::new(80., 80.));
+        let state = NodeGraphState::new(
+            vec![
+                node("parent", Point::new(10., 20.)),
+                node("a", Point::new(40., 60.)).parent("parent"),
+                node("b", Point::new(450., 80.)),
+            ],
+            vec![Edge::new("ab", "a", "b", ()).kind(EdgeKind::Bezier)],
+        )
+        .unwrap();
+        let view = Presentation::default();
+        let outline = |snapshot: &GraphSnapshot<(), ()>| {
+            view.outline(snapshot, &snapshot.graph.edges[0])
+                .unwrap()
+                .0
+                .clone()
+        };
+        let original = state.snapshot();
+        let first = outline(&original);
+        assert_eq!(first.point_at(0.), Some(Point::new(130., 120.)));
+        state.set_viewport(Viewport::new(20., 40., 2.));
+        state.update(|next| {
+            let graph = next.graph_mut();
+            graph.edges[0].selected = true;
+            graph.nodes.reverse();
+        });
+        let reordered = outline(&state.snapshot());
+        assert!(std::ptr::eq(
+            first.path().elements(),
+            reordered.path().elements()
+        ));
+        state
+            .update_node(&"parent".into(), |p| p.position.y += 100.)
+            .unwrap();
+        let moved = outline(&state.snapshot());
+        assert_eq!(moved.point_at(0.), Some(Point::new(130., 220.)));
+        state
+            .update_node(&"a".into(), |a| {
+                a.handles = vec![Handle::source("out", HandlePosition::Top).offset(0.25)]
+            })
+            .unwrap();
+        let port = outline(&state.snapshot());
+        assert_eq!(port.point_at(0.), Some(Point::new(70., 180.)));
+        state
+            .update_edge(&"ab".into(), |e| e.path_options.curvature = 1.5)
+            .unwrap();
+        let bent = outline(&state.snapshot());
+        assert_ne!(bent.path(), port.path());
+        state
+            .update_edge(&"ab".into(), |e| e.kind = EdgeKind::Straight)
+            .unwrap();
+        let straight = outline(&state.snapshot());
+        assert_eq!(straight.path().elements().len(), 2);
+        assert_eq!(outline(&original).point_at(0.), first.point_at(0.));
+        assert_eq!(outline(&original).path(), first.path());
+    }
+
+    #[test]
+    fn narrow_marquee_between_curve_samples_detects_a_crossing_and_clears_distant_edges() {
+        let mut model = graph();
+        model.edges[0].kind = EdgeKind::Bezier;
+        let mut snapshot = GraphSnapshot::new(model);
+        let view = Presentation::default();
+        let mid = view
+            .outline(&snapshot, &snapshot.graph.edges[0])
+            .unwrap()
+            .0
+            .point_at(0.37)
+            .unwrap();
+        let mut changes = ElementChanges::default();
+        let narrow = Rect::new(mid.x - 0.25, mid.y - 0.25, 0.5, 0.5);
+        apply_marquee_selection(
+            &mut snapshot,
+            &view,
+            narrow,
+            false,
+            SelectionMode::Full,
+            &mut changes,
+        );
+        assert!(!snapshot.graph.edges[0].selected);
+        apply_marquee_selection(
+            &mut snapshot,
+            &view,
+            narrow,
+            false,
+            SelectionMode::Partial,
+            &mut changes,
+        );
+        assert!(snapshot.graph.edges[0].selected);
+        apply_marquee_selection(
+            &mut snapshot,
+            &view,
+            Rect::new(-100., -100., 10., 10.),
+            false,
+            SelectionMode::Partial,
+            &mut changes,
+        );
+        assert!(!snapshot.graph.edges[0].selected);
+        assert_eq!(changes.edges.len(), 2);
     }
 
     #[test]
@@ -6194,18 +6029,23 @@ mod tests {
                     GraphSnapshot::new(GraphModel::new(vec![source, target], vec![edge]).unwrap());
                 let bounds = Rect::new(0.0, 0.0, 600.0, 400.0);
                 let geometry = edge_geometry(
-                    &snapshot.graph,
+                    &snapshot,
                     &snapshot.graph.edges[0],
                     snapshot.viewport,
                     bounds,
                 )
                 .unwrap();
                 let indexed = snapshot.spatial.edge_bounds(&EdgeId::from("edge")).unwrap();
+                let sui_core::PathElement::CubicTo { ctrl1, ctrl2, .. } =
+                    geometry.path.elements()[1]
+                else {
+                    panic!("expected a cubic edge")
+                };
                 for step in 0..=24 {
                     let point = cubic_point(
                         geometry.source,
-                        geometry.control_1,
-                        geometry.control_2,
+                        ctrl1,
+                        ctrl2,
                         geometry.target,
                         step as f32 / 24.0,
                     );
@@ -6231,13 +6071,9 @@ mod tests {
                     let mut zoomed = snapshot.clone();
                     zoomed.viewport = Viewport::new(12.0, 8.0, zoom);
                     let midpoint = zoomed.viewport.flow_to_screen(bounds, geometry.midpoint);
-                    let drawn = edge_geometry(
-                        &zoomed.graph,
-                        &zoomed.graph.edges[0],
-                        zoomed.viewport,
-                        bounds,
-                    )
-                    .unwrap();
+                    let drawn =
+                        edge_geometry(&zoomed, &zoomed.graph.edges[0], zoomed.viewport, bounds)
+                            .unwrap();
                     assert!((drawn.midpoint.x - midpoint.x).abs() < 0.001);
                     assert!((drawn.midpoint.y - midpoint.y).abs() < 0.001);
                     assert_eq!(
@@ -6247,9 +6083,56 @@ mod tests {
                             presentation: &Presentation::default(),
                             widgets: None
                         }
-                        .edge_at(midpoint)
+                        .edge_at(midpoint, &[0])
                         .map(|edge| &edge.id),
                         Some(&EdgeId::from("edge"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_and_retained_steps_follow_the_same_route_when_zooming() {
+        let bounds = Rect::new(34., 26., 1200., 820.);
+        for kind in [EdgeKind::Step, EdgeKind::SmoothStep] {
+            let mut model = graph();
+            model.edges[0].kind = kind;
+            model.edges[0].path_options = EdgePathOptions {
+                step_offset: 72.,
+                border_radius: 34.,
+                ..Default::default()
+            };
+            model.nodes[0].position = Point::new(430., 90.);
+            model.nodes[1].position = Point::new(80., 190.);
+            let mut snapshot = GraphSnapshot::new(model);
+            let view = Presentation::default();
+            let edge = &snapshot.graph.edges[0];
+            let world = view.outline(&snapshot, edge).unwrap().0.clone();
+            for zoom in [0.125, 0.5, 2., 4.] {
+                snapshot.viewport = Viewport::new(37., 53., zoom);
+                let drawn = edge_geometry(&snapshot, edge, snapshot.viewport, bounds)
+                    .unwrap()
+                    .outline();
+                for i in 0..=32 {
+                    let t = i as f32 / 32.;
+                    let point = snapshot
+                        .viewport
+                        .flow_to_screen(bounds, world.point_at(t).unwrap());
+                    assert!(
+                        drawn.distance_to(point) < 0.01,
+                        "{kind:?}, zoom={zoom}, t={t}"
+                    );
+                    let picker = Picker {
+                        snapshot: &snapshot,
+                        bounds,
+                        presentation: &view,
+                        widgets: None,
+                    };
+                    let hits = picker.nodes_at(point, None, false);
+                    assert!(
+                        picker.edge_at(point, &hits.edges).is_some(),
+                        "{kind:?},zoom={zoom}, t={t}"
                     );
                 }
             }
@@ -6299,7 +6182,18 @@ mod tests {
             Some((source_bounds, target_bounds)),
             None,
         );
-        let polyline = geometry.polyline.expect("smooth step polyline");
+        let polyline = step_edge_polyline(
+            source,
+            HandlePosition::Right,
+            target,
+            HandlePosition::Left,
+            EdgePathOptions {
+                border_radius: 12.,
+                step_offset: 24.,
+                ..EdgePathOptions::default()
+            },
+            Some((source_bounds, target_bounds)),
+        );
         let points = polyline.as_slice();
 
         assert!(points[1].x > source.x, "edge must leave the source outward");
@@ -6322,7 +6216,7 @@ mod tests {
             !segment_crosses_rect_interior(segment[0], segment[1], source_bounds)
                 && !segment_crosses_rect_interior(segment[0], segment[1], target_bounds)
         }));
-        assert!(edge_distance(&geometry, geometry.midpoint) < 0.01);
+        assert!(geometry.outline().distance_to(geometry.midpoint) < 0.01);
     }
 
     #[test]
@@ -6332,21 +6226,15 @@ mod tests {
             let target_bounds = Rect::new(20.0 * zoom, 100.0 * zoom, 100.0 * zoom, 80.0 * zoom);
             let source = Point::new(source_bounds.max_x(), 120.0 * zoom);
             let target = Point::new(target_bounds.x(), 140.0 * zoom);
-            let geometry = make_edge_geometry_with_obstacles(
+            let polyline = step_edge_polyline(
                 source,
                 HandlePosition::Right,
                 target,
                 HandlePosition::Left,
-                EdgeKind::SmoothStep,
                 EdgePathOptions::default(),
                 Some((source_bounds, target_bounds)),
-                None,
             );
-            let points = geometry
-                .polyline
-                .expect("smooth step polyline")
-                .as_slice()
-                .to_vec();
+            let points = polyline.as_slice();
             assert!(
                 points
                     .iter()
@@ -7295,9 +7183,9 @@ mod tests {
             Point::new(2.0, 0.0),
             Point::new(300.0, 0.0),
         );
-        let motion = EdgeAnimationPath::new(&builder.build());
+        let motion = CanvasPath::with_curve_steps(builder.build(), 64);
         for step in 0..=20 {
-            let point = motion.point_at(step as f32 / 20.0);
+            let point = motion.point_at(step as f32 / 20.0).unwrap();
             assert!((point.x - step as f32 * 15.0).abs() < 0.001);
             assert_eq!(point.y, 0.0);
         }
@@ -7310,8 +7198,8 @@ mod tests {
         builder.line_to(Point::new(80.0, 0.0));
         builder.quad_to(Point::new(100.0, 0.0), Point::new(100.0, 20.0));
         builder.line_to(Point::new(100.0, 100.0));
-        let motion = EdgeAnimationPath::new(&builder.build());
-        let midpoint = motion.point_at(0.5);
+        let motion = CanvasPath::with_curve_steps(builder.build(), 64);
+        let midpoint = motion.point_at(0.5).unwrap();
         assert!((midpoint.x - 95.0).abs() < 0.01);
         assert!((midpoint.y - 5.0).abs() < 0.01);
 
@@ -7319,9 +7207,9 @@ mod tests {
         let point = Point::new(10.0, 20.0);
         builder.move_to(point);
         builder.line_to(point);
-        let motion = EdgeAnimationPath::new(&builder.build());
+        let motion = CanvasPath::with_curve_steps(builder.build(), 64);
         for t in [0.0, 0.5, 1.0] {
-            assert_eq!(motion.point_at(t), point);
+            assert_eq!(motion.point_at(t), Some(point));
         }
     }
 
@@ -7400,7 +7288,7 @@ mod tests {
         runtime.render(window_id)?;
         let initial_paints = paints.get();
         assert!(initial_paints > 0);
-        let samples = animation.borrow().edges[0].path.samples.as_ptr();
+        let geometry = animation.borrow().edges[0].path.clone();
         for frame in 1..=120 {
             runtime.handle_event(
                 window_id,
@@ -7416,7 +7304,10 @@ mod tests {
                 initial_paints,
                 "animation repainted stationary nodes"
             );
-            assert_eq!(animation.borrow().edges[0].path.samples.as_ptr(), samples);
+            assert!(std::ptr::eq(
+                animation.borrow().edges[0].path.path().elements(),
+                geometry.path().elements()
+            ));
             let mut particle_count = 0;
             output.frame.scene.visit_layers(&mut |layer| {
                 if layer.descriptor.owner == layer_id {
@@ -7447,11 +7338,11 @@ mod tests {
         let animation = Rc::clone(&graph.edge_animation);
         let (mut runtime, window_id) = build_runtime_with_graph(graph);
         runtime.render(window_id)?;
-        let initial_source = animation.borrow().edges[0].path.point_at(0.0);
+        let initial_source = animation.borrow().edges[0].path.point_at(0.0).unwrap();
         state.set_viewport(Viewport::new(40.0, 20.0, 1.0));
         runtime.render(window_id)?;
         assert_eq!(
-            animation.borrow().edges[0].path.point_at(0.0),
+            animation.borrow().edges[0].path.point_at(0.0).unwrap(),
             initial_source + Vector::new(40.0, 20.0)
         );
         state
@@ -7467,7 +7358,7 @@ mod tests {
         {
             let animation = animation.borrow();
             assert_eq!(
-                animation.edges[0].path.point_at(0.0),
+                animation.edges[0].path.point_at(0.0).unwrap(),
                 initial_source + Vector::new(70.0, 20.0)
             );
             assert_eq!(animation.edges[0].speed, 0.25);
@@ -8249,8 +8140,8 @@ mod tests {
             let x = (query % 97) as f32 * 23.0;
             let y = (query % 89) as f32 * 17.0;
             let area = Rect::new(x, y, 240.0, 180.0);
-            candidates += spatial.query_node_indices(area).len();
-            candidates += spatial.query_edge_indices(area).len();
+            let (nodes, edges) = spatial.query_indices(area);
+            candidates += nodes.len() + edges.len();
         }
         let query_us = query_started.elapsed().as_secs_f64() * 1_000_000.0;
         std::hint::black_box(candidates);
