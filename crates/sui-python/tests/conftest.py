@@ -19,5 +19,13 @@ def exceptions():
     """Collect callback exceptions instead of printing them."""
     seen: list[BaseException] = []
     previous = sui.set_exception_handler(seen.append)
-    yield seen
-    sui.set_exception_handler(previous)
+    try:
+        yield seen
+    finally:
+        sui.set_exception_handler(previous)
+        # A captured traceback can keep the test frame and its RunningApp
+        # alive until a later worker triggers cyclic GC. Release it here,
+        # on the UI thread, after the test has inspected the exception.
+        for error in seen:
+            error.__traceback__ = None
+        seen.clear()
