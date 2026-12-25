@@ -46,7 +46,7 @@ var<storage, read> points: array<AnalyticPoint>;
 fn vs_main(
     @location(0) corner: vec2<f32>,
     @location(1) ndc_min: vec2<f32>,
-    @location(2) ndc_max: vec2<f32>,
+    @location(2) ndc_extent: vec4<f32>,
     @location(3) scene_min: vec2<f32>,
     @location(4) scene_max: vec2<f32>,
     @location(5) color: vec4<f32>,
@@ -54,7 +54,7 @@ fn vs_main(
     @location(7) clip: vec4<f32>,
 ) -> VsOut {
     var out: VsOut;
-    out.position = translate_fragment(vec4<f32>(mix(ndc_min, ndc_max, corner), 0.0, 1.0));
+    out.position = quad_position(corner, ndc_min, ndc_extent);
     out.clip = translate_clip(clip);
     out.color = color;
     out.scene_position = mix(scene_min, scene_max, corner);

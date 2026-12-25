@@ -12,10 +12,11 @@ use std::{
 };
 
 use crate::{
-    Command, CommandDelivery, CommandKey, CommandSender, CommandTarget,
+    Command, CommandDelivery, CommandKey, CommandSender, CommandTarget, CoordinateMap, HitRegion,
     command::{QueuedCommand, queued_command},
     diagnostics::{WidgetTimingPhase, record_widget_timing, start_widget_timing},
     inherited::{self, InheritedScope, InheritedValues},
+    interaction::{Interaction, Projection},
     motion::{FrameClock, Motion},
     overlay::OverlayOptions,
     reactive::{ObservationPhase, ObservationScope},
@@ -72,27 +73,37 @@ fn transforms_nearly_equal(left: Transform, right: Transform) -> bool {
         && nearly_equal(left.dy, right.dy)
 }
 
-fn event_for_transform(event: &Event, inverse: Transform) -> Event {
-    if inverse.is_identity() {
+fn event_for_transform(event: &Event, inverse: Transform, projection: Projection<'_>) -> Event {
+    if inverse.is_identity() && projection.is_identity() {
         return event.clone();
     }
+    // A drag can be captured before a scale becomes singular. Do not
+    // lose its eventual up/cancel or feed NaNs to the widget.
+    let map = |p| inverse.transform_point(projection.input(p).unwrap_or(p));
     match event {
         Event::Pointer(pointer) => {
             let mut pointer = pointer.clone();
-            pointer.position = inverse.transform_point(pointer.position);
-            pointer.delta = inverse.transform_vector(pointer.delta);
-            pointer.scroll_delta = pointer.scroll_delta.map(|delta| match delta {
-                sui_core::ScrollDelta::Pixels(delta) => {
-                    sui_core::ScrollDelta::Pixels(inverse.transform_vector(delta))
-                }
-                sui_core::ScrollDelta::Lines(delta) => sui_core::ScrollDelta::Lines(delta),
-            });
+            let position = pointer.position;
+            pointer.position = map(position);
+            // Nonlinear displacements depend on both ends of the vector.
+            pointer.delta = if projection.is_identity() || pointer.delta == Vector::ZERO {
+                inverse.transform_vector(pointer.delta)
+            } else {
+                pointer.position - map(position + (Vector::ZERO - pointer.delta))
+            };
+            if let Some(sui_core::ScrollDelta::Pixels(delta)) = &mut pointer.scroll_delta {
+                *delta = if projection.is_identity() || *delta == Vector::ZERO {
+                    inverse.transform_vector(*delta)
+                } else {
+                    map(position + *delta) - pointer.position
+                };
+            }
             Event::Pointer(pointer)
         }
         Event::Drag(drag) => {
             let mut drag = drag.clone();
-            drag.position = inverse.transform_point(drag.position);
-            drag.start_position = inverse.transform_point(drag.start_position);
+            drag.position = map(drag.position);
+            drag.start_position = map(drag.start_position);
             Event::Drag(drag)
         }
         _ => event.clone(),
@@ -405,6 +416,37 @@ pub trait Widget {
         true
     }
 
+    /// Override the rectangular target of this widget only. The runtime
+    /// snapshots the region when building the input graph. Request
+    /// `EventCtx::request_hit_test` when the shape changes without layout.
+    /// A false `hit_test_self` still disables the widget's own target.
+    fn hit_test_region(&self, _bounds: Rect) -> Option<HitRegion> {
+        None
+    }
+
+    /// Restrict or extend the area in which descendants can be targeted.
+    /// The default is the arranged rectangle. This is independent of the
+    /// widget's own target and does not change painting or captured events.
+    fn child_hit_test_region(&self, _bounds: Rect) -> Option<HitRegion> {
+        None
+    }
+
+    // One virtual call for all three hooks. The ordinary implementation
+    // reduces to returning a boolean, without creating any shape storage.
+    #[doc(hidden)]
+    fn __sui_input_policy(
+        &self,
+        bounds: Rect,
+        set_regions: &mut dyn FnMut(Option<HitRegion>, Option<HitRegion>),
+    ) -> bool {
+        let own = self.hit_test_region(bounds);
+        let children = self.child_hit_test_region(bounds);
+        if own.is_some() || children.is_some() {
+            set_regions(own, children);
+        }
+        self.hit_test_self()
+    }
+
     fn focus_changed(&mut self, _ctx: &mut EventCtx, _focused: bool) {}
 
     /// Whether a point this widget's floating layer painted, and none of its
@@ -508,6 +550,16 @@ pub struct LayerOptions {
 impl LayerOptions {
     pub const fn emits_layer(self) -> bool {
         matches!(self.paint_boundary, PaintBoundaryMode::Explicit)
+    }
+
+    // Below an arranged transform, placement still applies within the
+    // layer, but its parent owns the repaint boundary and stacking order.
+    pub(crate) fn for_boundary(self, transform: Transform) -> Self {
+        if transform.is_identity() {
+            self
+        } else {
+            Self::default()
+        }
     }
 }
 
@@ -635,6 +687,16 @@ impl SingleChild {
         transform: Transform,
     ) {
         self.child.arrange_transformed(ctx, bounds, transform);
+    }
+
+    /// Apply the interaction geometry of a separately drawn visual effect.
+    pub fn arrange_mapped(
+        &mut self,
+        ctx: &mut ArrangeCtx,
+        bounds: Rect,
+        map: impl Into<CoordinateMap>,
+    ) {
+        self.child.arrange_mapped(ctx, bounds, map);
     }
 
     pub fn set_bounds(&mut self, bounds: Rect) {
@@ -1074,6 +1136,28 @@ impl WidgetChildren {
         self.children[index].arrange(ctx, bounds);
     }
 
+    /// Transform one child's paint, input and semantics together.
+    pub fn arrange_child_transformed(
+        &mut self,
+        index: usize,
+        ctx: &mut ArrangeCtx,
+        bounds: Rect,
+        transform: Transform,
+    ) {
+        self.children[index].arrange_transformed(ctx, bounds, transform);
+    }
+
+    /// Match a child's interaction geometry to a separately drawn effect.
+    pub fn arrange_child_mapped(
+        &mut self,
+        index: usize,
+        ctx: &mut ArrangeCtx,
+        bounds: Rect,
+        map: impl Into<CoordinateMap>,
+    ) {
+        self.children[index].arrange_mapped(ctx, bounds, map);
+    }
+
     pub fn paint(&self, ctx: &mut PaintCtx) {
         for child in &self.children {
             child.paint(ctx);
@@ -1357,6 +1441,7 @@ struct ScrollOrigin {
 enum ParentSpace {
     Flat,
     Transformed(Transform),
+    Mapped(CoordinateMap),
     Scrolled(Rc<ScrollOrigin>),
 }
 
@@ -1964,6 +2049,32 @@ impl WidgetPod {
         self.arrange_with_transform(parent_ctx, bounds, Some(transform), None);
     }
 
+    /// Arrange a child whose parent already moves its pixels, for example
+    /// by sampling a child texture in a shader. The map affects input,
+    /// cursors, accessibility and IME geometry without moving pixels again.
+    /// Use `arrange_transformed` to move both pixels and input with one matrix.
+    pub fn arrange_mapped(
+        &mut self,
+        ctx: &mut ArrangeCtx,
+        bounds: Rect,
+        map: impl Into<CoordinateMap>,
+    ) {
+        if let Some(origin) = &ctx.scroll_origin {
+            origin.has_transform.set(true);
+        }
+        self.arrange_with_transform(ctx, bounds, None, None);
+        self.parent_space = ParentSpace::Mapped(map.into());
+    }
+
+    #[inline]
+    pub(crate) fn coordinate_map(&self) -> Option<&CoordinateMap> {
+        if let ParentSpace::Mapped(map) = &self.parent_space {
+            Some(map)
+        } else {
+            None
+        }
+    }
+
     fn arrange_with_transform(
         &mut self,
         parent_ctx: &mut ArrangeCtx,
@@ -2091,7 +2202,10 @@ impl WidgetPod {
             || !self.layout_state.measure_valid
             || !self.layout_state.arrange_valid
             || !self.layout_state.presentation_transform.is_identity()
-            || matches!(self.parent_space, ParentSpace::Transformed(_))
+            || matches!(
+                self.parent_space,
+                ParentSpace::Transformed(_) | ParentSpace::Mapped(_)
+            )
             || ctx.focused_widget_id() == Some(self.id)
             || self.widget.paint_when_offscreen()
             || !self.widget.can_skip_paint(bounds, viewport, ctx)
@@ -2123,13 +2237,16 @@ impl WidgetPod {
         let presentation_transform = self.layout_state.presentation_transform;
         let relative_transform =
             relative_transform(presentation_transform, parent_ctx.presentation_transform());
-        let layered = emit_layer
-            && presentation_transform.is_identity()
-            && self.current_layer_options().emits_layer();
+        // A layer below an arranged transform is still owned by its
+        // enclosing paint boundary. Keep its presentation *inside* that
+        // transform so translation and scale operate in child coordinates.
+        let has_layer = emit_layer && self.requested_layer_options().emits_layer();
+        let inner_layer = has_layer && !presentation_transform.is_identity();
+        let layered = has_layer && !inner_layer;
         if layered {
             self.full_layer_paint.set(!parent_ctx.viewport_paint);
         }
-        let clip = if !layered && relative_transform.is_identity() {
+        let clip = if !has_layer && relative_transform.is_identity() {
             parent_ctx.active_clip()
         } else {
             None
@@ -2165,7 +2282,7 @@ impl WidgetPod {
             .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system))
             .filter(|(hit, delta)| viewport.is_none_or(|v| hit.children_intersect(v, *delta)));
         let cached = match cached {
-            Some((hit, delta)) if relative_transform.is_identity() && !layered => {
+            Some((hit, delta)) if relative_transform.is_identity() && !has_layer => {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
                 match hit {
                     crate::output_cache::CachedPaint::Scene(fragment) => {
@@ -2262,6 +2379,19 @@ impl WidgetPod {
                 }
                 parts
             };
+        // Keep the widget's own ink before layering. Its displayed bounds
+        // are projected by the input graph, including its own layer.
+        let source_ink = inner_layer.then(|| {
+            relative_transform.transform_rect_bbox(scene.paint_bounds().unwrap_or(self.bounds()))
+        });
+        if inner_layer {
+            let descriptor = self.build_layer_descriptor(&scene, parent_ctx.frame_time);
+            scene = [SceneCommand::Layer(SceneLayer::from_descriptor(
+                descriptor, scene,
+            ))]
+            .into_iter()
+            .collect();
+        }
         if !relative_transform.is_identity() {
             let mut transformed = Scene::new();
             transformed.push(SceneCommand::PushTransform {
@@ -2276,8 +2406,8 @@ impl WidgetPod {
             ime_composition_rect =
                 ime_composition_rect.map(|bounds| relative_transform.transform_rect_bbox(bounds));
         }
-        let paint_bounds = scene
-            .paint_bounds()
+        let paint_bounds = source_ink
+            .or_else(|| scene.paint_bounds())
             .unwrap_or_else(|| relative_transform.transform_rect_bbox(self.bounds()));
         parent_ctx.record_widget_paint_bounds(self.id, paint_bounds);
         if layered {
@@ -2459,6 +2589,7 @@ impl WidgetPod {
         services: &HostServices,
         command_sender: &CommandSender,
         event: &Event,
+        interaction: &Interaction,
     ) -> Option<EventDispatch> {
         self.find_mut_path(path, &mut |pod| {
             pod.dispatch_event(
@@ -2470,6 +2601,7 @@ impl WidgetPod {
                 services,
                 command_sender,
                 event,
+                interaction,
             )
         })
     }
@@ -2486,6 +2618,7 @@ impl WidgetPod {
         services: &HostServices,
         command_sender: &CommandSender,
         event: &Event,
+        interaction: &Interaction,
     ) -> Option<EventDispatch> {
         self.find_mut(target, &mut |pod| {
             pod.dispatch_event(
@@ -2497,6 +2630,7 @@ impl WidgetPod {
                 services,
                 command_sender,
                 event,
+                interaction,
             )
         })
     }
@@ -2637,13 +2771,16 @@ impl WidgetPod {
         services: &HostServices,
         command_sender: &CommandSender,
         event: &Event,
+        interaction: &Interaction,
     ) -> EventDispatch {
+        let projection = interaction.projection(self.id);
         let local_event = event_for_transform(
             event,
             self.layout_state
                 .presentation_transform
                 .inverse()
                 .unwrap_or(Transform::IDENTITY),
+            projection,
         );
         let mut ctx = EventCtx::new(
             window_id,
@@ -2666,6 +2803,9 @@ impl WidgetPod {
                         .layout_state
                         .presentation_transform
                         .transform_point(request.position);
+                    request.position = projection
+                        .output(request.position)
+                        .unwrap_or(request.position);
                 }
                 DragRequest::RefreshTargets => {}
             }
@@ -2789,12 +2929,22 @@ impl WidgetPod {
     /// The cursor the widgets along `path` choose for `point`, a window
     /// position. A widget nearer the end of the path overrides those before
     /// it, and a floating surface discards what the widgets before it chose.
-    pub(crate) fn cursor_for_path(&self, path: &[WidgetId], point: Point) -> Option<CursorIcon> {
-        self.path_cursor(path, point)
+    pub(crate) fn cursor_for_path(
+        &self,
+        path: &[WidgetId],
+        point: Point,
+        interaction: &Interaction,
+    ) -> Option<CursorIcon> {
+        self.path_cursor(path, point, interaction)
             .and_then(|chosen| chosen.cursor)
     }
 
-    fn path_cursor(&self, path: &[WidgetId], point: Point) -> Option<PathCursor> {
+    fn path_cursor(
+        &self,
+        path: &[WidgetId],
+        point: Point,
+        interaction: &Interaction,
+    ) -> Option<PathCursor> {
         let (&current, rest) = path.split_first()?;
         if current != self.id {
             return None;
@@ -2805,7 +2955,7 @@ impl WidgetPod {
             .presentation_transform
             .inverse()
             .unwrap_or(Transform::IDENTITY)
-            .transform_point(point);
+            .transform_point(interaction.projection(self.id).input(point)?);
         let bounds = self.bounds();
         if let Some(taken) = self.widget.capture_cursor_at(bounds, local) {
             return Some(PathCursor {
@@ -2816,6 +2966,7 @@ impl WidgetPod {
         let own = self.widget.cursor_at(bounds, local);
         let floating = self.widget.stack_surface_options().is_some();
         let mut visitor = CursorPathVisitor {
+            interaction,
             path: rest,
             point,
             found: None,
@@ -2936,16 +3087,18 @@ impl WidgetPod {
         self.widget.depends_on_global_position()
     }
 
-    pub(crate) fn current_layer_options(&self) -> LayerOptions {
+    #[inline]
+    pub(crate) fn requested_layer_options(&self) -> LayerOptions {
         let mut options = self.widget.layer_options();
         if self.force_paint_boundary {
             options.paint_boundary = PaintBoundaryMode::Explicit;
         }
-        if !self.layout_state.presentation_transform.is_identity() {
-            options.paint_boundary = PaintBoundaryMode::Flat;
-            options.composition_mode = LayerCompositionMode::Normal;
-        }
         options
+    }
+
+    fn current_layer_options(&self) -> LayerOptions {
+        self.requested_layer_options()
+            .for_boundary(self.presentation_transform())
     }
 
     pub(crate) fn current_layer_properties(&self, frame_time: f64) -> LayerProperties {
@@ -2960,8 +3113,13 @@ impl WidgetPod {
         self.widget.stack_surface_options()
     }
 
-    pub(crate) fn current_hit_test_self(&self) -> bool {
-        self.widget.hit_test_self()
+    #[inline]
+    pub(crate) fn input_policy(
+        &self,
+        bounds: Rect,
+        set_regions: &mut dyn FnMut(Option<HitRegion>, Option<HitRegion>),
+    ) -> bool {
+        self.widget.__sui_input_policy(bounds, set_regions)
     }
 
     pub(crate) fn current_overlay_options(&self) -> Option<OverlayOptions> {
@@ -3056,6 +3214,7 @@ struct PathCursor {
 
 /// Follows a path of widget ids one step down.
 struct CursorPathVisitor<'a> {
+    interaction: &'a Interaction,
     path: &'a [WidgetId],
     point: Point,
     found: Option<PathCursor>,
@@ -3064,7 +3223,7 @@ struct CursorPathVisitor<'a> {
 impl WidgetPodVisitor for CursorPathVisitor<'_> {
     fn visit(&mut self, child: &WidgetPod) {
         if self.found.is_none() && self.path.first().copied() == Some(child.id) {
-            self.found = child.path_cursor(self.path, self.point);
+            self.found = child.path_cursor(self.path, self.point, self.interaction);
         }
     }
 }

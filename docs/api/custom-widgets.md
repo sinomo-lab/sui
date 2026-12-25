@@ -198,17 +198,11 @@ A parent measures each child before arranging it. A custom container should:
 3. Return its own clamped aggregate size.
 4. Arrange every measured child inside the final bounds.
 
-Do not paint a child at a location that differs from its arranged bounds. Use
-retained transforms for presentation-only movement when that distinction is
-intentional.
-
-For affine-transformed content, call `WidgetPod::arrange_transformed` (or the
-equivalent `SingleChild` helper) with stable local/world bounds and a transform
-into the parent's coordinate space. SUI applies the composed transform to the
-complete retained subtree: paint commands and clips, hit testing, pointer and
-drag coordinates, semantics bounds, paint damage, and IME rectangles. Normal
-`arrange` inherits an ancestor transform, so nested widgets need no special
-handling.
+Use `arrange_transformed` on a `WidgetPod` or `SingleChild` to move a whole
+subtree with a translation, scale, rotation or other affine transform.
+Pass the child's stable bounds and a transform into the parent's space.
+Normal `arrange` inherits the transform. SUI applies inner transforms first,
+then outer transforms, to both rendering and interaction.
 
 `MeasureCtx::layout()` exposes text, DPI, font, and image measurement services.
 Cache shaped or persistent text layout during measurement when paint will
@@ -289,6 +283,74 @@ changes and existing child `WidgetPod`s must retain focus, animation,
 selection, or editor state across reconciliation.
 Virtualized widgets may expose only the mounted subset, but their generated
 semantics still need stable IDs and correct parent relationships.
+
+## Hit testing and coordinate spaces
+
+SUI normally tests the arranged rectangle and visits children in reverse
+paint order. A custom widget can change its own target and the area that
+admits its children independently. This dial lets clicks in the corners
+through to the next widget behind it.
+
+```rust
+use sui::prelude::*;
+
+struct Dial;
+
+impl Widget for Dial {
+    fn hit_test_region(&self, bounds: Rect) -> Option<HitRegion> {
+        Some(HitRegion::ellipse(bounds))
+    }
+}
+```
+
+- Return `false` from `hit_test_self` for a wrapper that never takes a hit
+  itself. Its children can still take hits.
+- Override `child_hit_test_region` to mask a whole subtree or allow children
+  outside the container's box. Each ancestor can restrict admission.
+  A mask affects new targets. It leaves pointer capture and keyboard focus intact.
+- Other shapes include `rect`, `circle`, `rounded_rect` and
+  `HitRegion::custom(bounds, predicate)`. The predicate runs only inside
+  its bounds. Keep it pure. SUI snapshots these regions in the input graph.
+  Use `ctx.request_hit_test()` when only the shape changes.
+- Painting and input have separate clips. Apply both when, for example,
+  a rounded mask hides the corners of a child editor. Use
+  `WidgetPod::set_inert` to disable interaction with an entire subtree.
+
+Pointer positions use the same logical coordinates as `ctx.bounds()`.
+Subtract its origin to get offsets from the widget's top left. SUI converts
+each phase of the event route into the receiving widget's space, including
+captured events outside the hit region. Pixel deltas use the difference
+between mapped endpoints. Wheel deltas in lines keep their units.
+
+| What moves the pixels | How to keep input aligned |
+| --- | --- |
+| The parent places the child at a different location | Pass the resulting rectangle to `arrange`. |
+| The parent applies an affine transform | Use `arrange_transformed(ctx, bounds, transform)` and draw the child normally. |
+| The compositor translates or scales an explicit layer | SUI follows `LayerProperties` for the owner and descendants, including frames that reuse all the painted content. |
+| A shader or custom paint code already moves the child | Use `arrange_mapped(ctx, bounds, map)` or [`ShaderEffect::coordinate_map`](shaders.md#match-input-to-a-warp). |
+
+If a parent uses raw `push_transform` and `pop_transform` commands around a
+child, pass that same matrix to `arrange_mapped`. Raw commands alone have
+no association with a particular input target. To share a single transform
+across multiple children, arrange each with `arrange_transformed` and use
+`PaintCtx::with_transform` around their paints. The nested paint context
+recognizes the shared transform and applies it once.
+
+`WidgetChildren` provides `arrange_child_transformed` and
+`arrange_child_mapped` for individual children. Request arrangement when
+changing a map. A size change may also require measurement.
+
+After rendering, `Runtime::hit_test` finds the topmost target without
+sending an event or applying capture. `window_to_widget` and
+`widget_to_window` convert points without testing containment. A missing
+widget or an unavailable inverse yields `None` for input. Use these
+methods for nonlinear effects, which cannot be represented by the matrix
+in a widget graph snapshot.
+
+Hit testing maps the actual pointer. For a nonlinear map, SUI estimates
+axis-aligned accessibility, IME and damage rectangles from the corners,
+edge midpoints and center. Supply `CoordinateMap::with_output_bounds` when
+a warp has other extrema or needs a more conservative enclosure.
 
 ## Providing Values to a Subtree
 

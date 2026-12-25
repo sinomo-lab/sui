@@ -22,6 +22,10 @@ on absolute window coordinates may need changes.
   that use GTK types directly should use `gtk` 0.19 with Wry 0.58.
 - If you match `SceneCommand` exhaustively, handle `DrawCustomShader`.
   Its optional input holds the child scene in the same logical coordinates.
+- Explicit layer translation and scale now move input, accessibility and
+  IME geometry along with the pixels. Remove any manual compensation.
+  Nested drawing transforms now apply the child's transform first and
+  the parent's last, matching arrangement.
 
 ### Custom shaders
 
@@ -31,6 +35,21 @@ focus and accessibility behavior. The renderer reuses clean inputs when
 only uniforms change. Run `cargo run -p sinomo-ui --example crt --release`
 to see both APIs. Python and JavaScript expose `Shader.wgsl` for custom
 painting and `shader_effect` or `shaderEffect` for a live child.
+
+### Hit testing and coordinates
+
+- Override `Widget::hit_test_region` or `child_hit_test_region` to give a
+  widget and its descendants independent shapes. Misses pass through to
+  lower widgets before event dispatch.
+- Match a visual warp with `ShaderEffect::coordinate_map` or
+  `WidgetPod::arrange_mapped`. The CRT demo uses both directions of the
+  curvature map for its live editor. See [shader input](docs/api/shaders.md#match-input-to-a-warp).
+- Query the current presentation with `Runtime::hit_test`,
+  `window_to_widget` and `widget_to_window`. Python and JavaScript widgets
+  can also apply an affine transform, mask input or supply a coordinate map.
+- Rotated and sheared rectangles, gradients and clips keep their orientation
+  through retained layers. On the web, pointer coordinates stay aligned
+  when a browser reports CSS dimensions for a high-density canvas.
 
 ### Custom widgets and painting
 

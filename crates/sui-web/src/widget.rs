@@ -3,6 +3,23 @@
 
 use crate::prelude::*;
 
+fn point_callback(f: Function) -> impl Fn(Rect, Point) -> ForeignCallbackResult<Point> {
+    let f = Local(f);
+    move |bounds, point| {
+        let value = call_js(
+            &f,
+            &[JsRect::from(bounds).into(), JsPoint::from(point).into()],
+        )?;
+        let coords = Vec::<f32>::from_js(&value).map_err(callback_failure)?;
+        let [x, y] = coords.as_slice() else {
+            return Err(ForeignCallbackFailure::new(
+                "coordinate map must return [x, y]",
+            ));
+        };
+        Ok(Point::new(*x, *y))
+    }
+}
+
 #[wasm_bindgen(js_name = Widget)]
 pub struct JsWidget {
     pub(crate) kind: JsWidgetKind,
@@ -20,6 +37,34 @@ pub(crate) enum JsWidgetKind {
 
 #[wasm_bindgen(js_class = Widget)]
 impl JsWidget {
+    #[wasm_bindgen]
+    pub fn transformed(&self, transform: &JsTransform) -> Result<Self> {
+        Ok(Self::from_binding(
+            self.binding_widget()?.transformed((*transform).into()),
+        ))
+    }
+
+    #[wasm_bindgen(js_name = withHitTest)]
+    pub fn with_hit_test(&self, test: Function) -> Result<Self> {
+        let test = Local(test);
+        Ok(Self::from_binding(self.binding_widget()?.with_hit_test(
+            move |bounds, point| {
+                let value = call_js(
+                    &test,
+                    &[JsRect::from(bounds).into(), JsPoint::from(point).into()],
+                )?;
+                bool::from_js(&value).map_err(callback_failure)
+            },
+        )))
+    }
+
+    #[wasm_bindgen(js_name = withCoordinateMap)]
+    pub fn with_coordinate_map(&self, to_input: Function, to_output: Function) -> Result<Self> {
+        let child = self
+            .binding_widget()?
+            .with_coordinate_map(point_callback(to_input), point_callback(to_output));
+        Ok(Self::from_binding(child))
+    }
     #[wasm_bindgen(constructor)]
     pub fn new(callbacks: Object, children: Option<Array>) -> Result<Self> {
         Ok(Self {

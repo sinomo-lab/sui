@@ -720,6 +720,15 @@ export interface WidgetCallbacks {
 
 export class Widget {
   constructor(callbacks: WidgetCallbacks, children?: Widget[]);
+  /** Apply an affine transform about the widget's top left to painting and input. */
+  transformed(transform: Transform): Widget;
+  /** Test the displayed area of the subtree before routing a pointer. */
+  withHitTest(accepts: (bounds: Rect, point: Point) => boolean): Widget;
+  /** Supply the geometry of a warp drawn by a shader, in logical coordinates. */
+  withCoordinateMap(
+    toInput: (bounds: Rect, point: Point) => readonly [number, number],
+    toOutput: (bounds: Rect, point: Point) => readonly [number, number],
+  ): Widget;
 }
 
 /** Options for listeners that an `AbortSignal` can stop. */

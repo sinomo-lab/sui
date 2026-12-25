@@ -317,6 +317,23 @@ pub(crate) enum ResolvedClipPrimitive {
 
 #[allow(dead_code)]
 impl ResolvedClipPrimitive {
+    fn rect(rect: Rect, transform: Transform) -> Self {
+        if transform.xy != 0. || transform.yx != 0. {
+            Self::path(&ScenePath::rect(rect), transform)
+        } else {
+            Self::Rect(transform.transform_rect_bbox(rect))
+        }
+    }
+
+    fn path(path: &ScenePath, transform: Transform) -> Self {
+        let path = transform_scene_path(path, transform);
+        Self::Path {
+            signature: hash_path(&path, Transform::IDENTITY),
+            bounds: path.bounds(),
+            path,
+        }
+    }
+
     pub(crate) fn bounds(&self) -> Rect {
         match self {
             Self::Rect(rect) => *rect,
@@ -347,6 +364,9 @@ pub(crate) struct ResolvedRasterState {
     // Linear part of the inherited layer transform. Geometry stays layer-local,
     // but glyph resolution and pixel phase must be chosen in display space.
     pub(crate) text_raster_transform: Transform,
+    // A rectangular scissor cannot rotate with its layer. The stencil is
+    // reusable across rotations because the vertices stay layer-local.
+    pub(crate) stencil_rect_clips: bool,
     pub(crate) text_background: crate::text_background::TextBackground,
     pub(crate) text_lcd_allowed: bool,
     pub(crate) transform_stack: Vec<Transform>,
@@ -365,6 +385,7 @@ impl ResolvedRasterState {
         let mut hasher = DefaultHasher::new();
         hash_transform(&mut hasher, self.current_transform);
         hash_transform(&mut hasher, self.text_raster_transform);
+        self.stencil_rect_clips.hash(&mut hasher);
         self.text_background.fingerprint(&mut hasher);
         self.text_lcd_allowed.hash(&mut hasher);
         self.transform_stack.len().hash(&mut hasher);
@@ -679,7 +700,7 @@ pub(crate) struct CompositionTraversalState {
     pub(crate) text_background: crate::text_background::TextBackground,
     pub(crate) text_lcd_allowed: bool,
     pub(crate) transform_node: TransformNodeId,
-    pub(crate) transform_stack: Vec<(Transform, TransformNodeId)>,
+    pub(crate) transform_stack: Vec<(Transform, TransformNodeId, ComposedLayer)>,
     pub(crate) text_render_policy: Option<TextRenderPolicy>,
     pub(crate) text_render_policy_stack: Vec<Option<TextRenderPolicy>>,
     pub(crate) clip_stack: Vec<(ResolvedClipPrimitive, ClipNodeId)>,
@@ -761,13 +782,14 @@ impl CompositionTraversalState {
         ResolvedRasterState {
             current_transform: self.current_transform,
             text_raster_transform: Transform::IDENTITY,
+            stencil_rect_clips: false,
             text_background: self.text_background.clone(),
             text_lcd_allowed: self.text_lcd_allowed
                 && self.composed_layer_properties.opacity >= 1.0,
             transform_stack: self
                 .transform_stack
                 .iter()
-                .map(|(transform, _)| *transform)
+                .map(|(transform, ..)| *transform)
                 .collect(),
             text_render_policy: self.text_render_policy,
             text_render_policy_stack: self.text_render_policy_stack.clone(),
@@ -1133,7 +1155,7 @@ impl RetainedCompositorState {
                     None
                 };
                 if let Some(clip_rect) = layer_clip {
-                    let clip = ResolvedClipPrimitive::Rect(clip_rect);
+                    let clip = ResolvedClipPrimitive::rect(clip_rect, state.current_transform);
                     let parent = child_state
                         .clip_stack
                         .last()
@@ -1494,7 +1516,8 @@ impl RetainedCompositorState {
         let clip_signature = normalized_clip_stack_signature(
             &inherited_state.clip_stack,
             Transform::translation_vector(layer.descriptor.bounds.origin.to_vector())
-                .then(composed_properties.transform()),
+                .then(composed_properties.transform())
+                .then(inherited_state.current_transform),
         );
         let children = container
             .items
@@ -1529,45 +1552,54 @@ impl RetainedCompositorState {
             SceneCommand::PushTransform { transform } => {
                 let parent_world = state.current_transform;
                 let parent_node = state.transform_node;
-                state.transform_stack.push((parent_world, parent_node));
-                let world = parent_world.then(*transform);
+                // A new local coordinate system starts inside every layer
+                // above it. Fold the inherited scale and translation into
+                // world now, before any inner layer adds its own placement.
+                let layer = state.composed_layer_properties;
+                state
+                    .transform_stack
+                    .push((parent_world, parent_node, layer));
+                let world = transform.then(layer.transform()).then(parent_world);
+                state.composed_layer_properties = ComposedLayer {
+                    opacity: layer.opacity,
+                    ..Default::default()
+                };
                 state.current_transform = world;
                 state.transform_node =
                     self.push_transform_node(Some(parent_node), *transform, world);
             }
             SceneCommand::PopTransform => {
-                let (world, node_id) = state
-                    .transform_stack
-                    .pop()
-                    .unwrap_or((Transform::IDENTITY, TransformNodeId::ROOT));
-                state.current_transform = world;
-                state.transform_node = node_id;
+                if let Some((world, node_id, layer)) = state.transform_stack.pop() {
+                    state.current_transform = world;
+                    state.transform_node = node_id;
+                    state.composed_layer_properties = layer;
+                }
             }
-            SceneCommand::PushClip { rect } => {
-                let clip =
-                    ResolvedClipPrimitive::Rect(state.current_transform.transform_rect_bbox(*rect));
-                let parent = state
-                    .clip_stack
-                    .last()
-                    .map(|(_, node_id)| *node_id)
-                    .unwrap_or(ClipNodeId::ROOT);
-                let node_id = self.push_clip_node(Some(parent), clip.clone());
-                state.clip_stack.push((clip, node_id));
-            }
-            SceneCommand::PushClipPath { path } => {
-                let transformed_path = transform_scene_path(path, state.current_transform);
-                let bounds = transformed_path.bounds();
-                let clip = ResolvedClipPrimitive::Path {
-                    signature: hash_path(&transformed_path, Transform::IDENTITY),
-                    path: transformed_path,
-                    bounds,
+            SceneCommand::PushClip { .. } | SceneCommand::PushClipPath { .. } => {
+                let resolve = |transform| match command {
+                    SceneCommand::PushClip { rect } => {
+                        ResolvedClipPrimitive::rect(*rect, transform)
+                    }
+                    SceneCommand::PushClipPath { path } => {
+                        ResolvedClipPrimitive::path(path, transform)
+                    }
+                    _ => unreachable!(),
+                };
+                // A packet replays its own clips before composition. The
+                // clip inherited by a nested layer is in window coordinates.
+                let clip = resolve(state.current_transform);
+                let layer = state.composed_layer_properties;
+                let inherited = if layer.offset == Vector::ZERO && !layer.is_scaled() {
+                    clip.clone()
+                } else {
+                    resolve(layer.transform().then(state.current_transform))
                 };
                 let parent = state
                     .clip_stack
                     .last()
                     .map(|(_, node_id)| *node_id)
                     .unwrap_or(ClipNodeId::ROOT);
-                let node_id = self.push_clip_node(Some(parent), clip.clone());
+                let node_id = self.push_clip_node(Some(parent), inherited);
                 state.clip_stack.push((clip, node_id));
             }
             SceneCommand::PopClip => {
@@ -2422,7 +2454,7 @@ pub(crate) fn normalize_packet_snapshot_in_place(
         if normalization_origin != Vector::ZERO {
             let delta = Vector::new(-normalization_origin.x, -normalization_origin.y);
             if !snapshot.commands_are_local {
-                snapshot.scene.translate(delta);
+                snapshot.scene.translate_in_parent_space(delta);
             }
             if !clips.is_empty() {
                 *clips = std::mem::take(clips)
@@ -2433,6 +2465,12 @@ pub(crate) fn normalize_packet_snapshot_in_place(
         }
         snapshot.initial_state.clip_node = ClipNodeId::ROOT;
         let inherited = snapshot.initial_state.current_transform;
+        snapshot.initial_state.stencil_rect_clips = (inherited.xy != 0. || inherited.yx != 0.)
+            && snapshot
+                .scene
+                .commands()
+                .iter()
+                .any(|c| matches!(c, SceneCommand::PushClip { .. }));
         snapshot.initial_state.text_raster_transform = Transform::new(
             inherited.xx,
             inherited.yx,
@@ -2500,24 +2538,14 @@ pub(crate) fn packet_text_sample(scene: &Scene) -> Option<String> {
     None
 }
 
-/// `primitive` mapped by `transform`. Rect clips stay rects, which is exact
-/// for the scale-and-offset transforms layers use.
+/// Map a clip into another layer's coordinate space.
 pub(crate) fn transform_resolved_clip_primitive(
     primitive: ResolvedClipPrimitive,
     transform: Transform,
 ) -> ResolvedClipPrimitive {
     match primitive {
-        ResolvedClipPrimitive::Rect(rect) => {
-            ResolvedClipPrimitive::Rect(transform.transform_rect_bbox(rect))
-        }
-        ResolvedClipPrimitive::Path { path, bounds, .. } => {
-            let transformed_path = transform_scene_path(&path, transform);
-            ResolvedClipPrimitive::Path {
-                signature: hash_path(&transformed_path, Transform::IDENTITY),
-                path: transformed_path,
-                bounds: transform.transform_rect_bbox(bounds),
-            }
-        }
+        ResolvedClipPrimitive::Rect(rect) => ResolvedClipPrimitive::rect(rect, transform),
+        ResolvedClipPrimitive::Path { path, .. } => ResolvedClipPrimitive::path(&path, transform),
     }
 }
 

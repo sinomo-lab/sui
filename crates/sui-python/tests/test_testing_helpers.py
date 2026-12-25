@@ -152,3 +152,80 @@ def test_shader_effect_keeps_child_state_bindings():
     source.set("after")
     running.drain()
     assert running.render().get_one(role="button").name == "after"
+
+
+def test_mapped_widgets_route_hits_before_delivery_and_keep_child_coordinates():
+    hits = []
+
+    class Field:
+        def __init__(self, name):
+            self.name = name
+
+        def measure(self, constraints):
+            return constraints.clamp(sui.Size(100, 50))
+
+        def semantics(self, semantics):
+            semantics.node(role="button", name=self.name)
+
+        def event(self, event):
+            if event.kind == "pointer" and event.action == "down":
+                hits.append((self.name, event.position.x))
+                return True
+
+    class Stack:
+        def measure(self, constraints):
+            return constraints.clamp(sui.Size(200, 50))
+
+        def arrange(self, bounds, sizes):
+            return [sui.Rect(0, 0, 200, 50), sui.Rect(10, 0, 40, 50)]
+
+    front = (
+        sui.Widget(Field("Front"))
+        .with_hit_test(lambda r, p: p.x - r.x < 20)
+        .transformed(sui.Transform.translation(50, 0))
+    )
+    stack = sui.Widget(Stack(), [sui.Widget(Field("Back")), front])
+    mapped = stack.with_coordinate_map(
+        lambda r, p: (p.x * p.x / r.width, p.y),
+        lambda r, p: ((p.x * r.width) ** 0.5, p.y),
+    )
+    shader = sui.Shader.wgsl(
+        "fn shade(uv: vec2f) -> vec4f { return sample_child(vec2f(uv.x * uv.x, uv.y)); }"
+    )
+    running = start(sui.shader_effect(mapped, shader), size=(200, 50))
+    node = running.render().get_one(name="Front")
+    assert node.bounds.x == pytest.approx((60 * 200) ** 0.5)
+    for x in (120, 130):
+        running.handle_event(sui.Event.pointer("down", sui.Point(x, 20), button="primary", buttons=1))
+        running.handle_event(sui.Event.pointer("up", sui.Point(x, 20), button="primary"))
+    assert [name for name, _ in hits] == ["Front", "Back"]
+    assert [x for _, x in hits] == pytest.approx([22, 84.5])
+
+
+def test_failed_geometry_callback_reports_error_without_activating_child(exceptions):
+    presses = []
+
+    class Field:
+        def measure(self, constraints):
+            return constraints.clamp(sui.Size(200, 50))
+
+        def event(self, event):
+            if event.kind == "pointer" and event.action == "down":
+                presses.append(event.position)
+
+    def broken_mask(bounds, point):
+        raise ValueError("broken mask")
+
+    field = sui.Widget(Field())
+    for root in (
+        field.with_hit_test(broken_mask),
+        field.with_coordinate_map(lambda r, p: (float("nan"), 10), lambda r, p: (p.x, p.y)),
+    ):
+        running = start(root, size=(200, 50))
+        running.render()
+        running.handle_event(sui.Event.pointer("down", sui.Point(30, 20), button="primary", buttons=1))
+
+    assert not presses
+    assert len(exceptions) == 2
+    assert str(exceptions[0]) == "broken mask"
+    assert "finite" in str(exceptions[1])

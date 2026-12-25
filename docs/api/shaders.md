@@ -67,17 +67,59 @@ fn display(gain: Signal<f32>) -> ShaderEffect {
 A custom container can use
 `ctx.with_shader_effect(rect, shader, |ctx| child.paint(ctx))` to filter
 specific drawing commands. Draw the bezel and buttons outside this scope
-to leave them unaffected. The child keeps its original event routing,
-focus, accessibility nodes, selection, and IME caret. An optical warp
-changes only the pixels. Hit testing and assistive technology still use the
-original layout coordinates. For precise pointing, keep distortion small
-or use an input-aware transform on the widget itself.
+to leave them unaffected. The child keeps its focus, selection and
+accessibility nodes. By default, pointer events still use the original
+layout coordinates. Color filters, glow and scanlines need no input code.
 
 Both the input and output are confined to the effect rectangle. Put padding
 **inside** the effect to leave room for glow. The outer clip applies after
 filtering, so a visible pixel can sample a different part of the child.
 Nested effects run from the innermost input outward. Each samples its own
 subtree, without access to the backdrop, surrounding widgets, or past frames.
+
+## Match input to a warp
+
+If a shader moves the image, give SUI the same function you pass to
+`sample_child` and its inverse. For example, mirroring is its own inverse.
+
+```rust
+use sui::prelude::*;
+
+fn mirrored_screen() -> ShaderEffect {
+    let shader = Shader::new(r#"
+        fn shade(uv: vec2f) -> vec4f {
+            return sample_child(vec2f(1.0 - uv.x, uv.y));
+        }
+    "#);
+    let flip = |p: Point| Point::new(1.0 - p.x, p.y);
+    ShaderEffect::new(shader)
+        .coordinate_map(CoordinateMap::from_uv(flip, flip))
+        .child(TextArea::new("Terminal").bare())
+}
+```
+
+- The first function maps a displayed point to the source under it. SUI
+  uses it for hit testing, cursor selection, pointer capture and drags.
+- The second projects source points back to the display for accessibility,
+  drag origins and the IME caret. `from_uv` uses a top-left origin with
+  `(1, 1)` at the bottom right. Captured drags can go outside that range.
+- For logical points use `CoordinateMap::new`. Each callback receives the
+  arranged rectangle and a point. For a shader that already shifts the
+  image 12 points right, use `.coordinate_map(Transform::translation(12., 0.))`.
+  SUI calculates the inverse. Neither form moves the pixels again.
+- Use `.input_region(|r| HitRegion::rounded_rect(r, 36.))` to reject the
+  corners of a rounded screen before mapping. Keep the matching clip in
+  paint. Transparent pixels do not automatically pass through.
+
+For animated geometry, use `coordinate_map_with` and `ctx.observe` on the
+signal driving the shader uniform. The [CRT example](../../crates/sui/examples/crt_monitor/mod.rs)
+uses the central texture sample for pointer positions and solves the inverse
+radial distortion for the caret. A blur can sample several locations, so
+the application chooses which one should receive input.
+
+A custom container that draws the effect itself can
+[set a map on each child](custom-widgets.md#hit-testing-and-coordinate-spaces).
+Nested maps compose automatically.
 
 ## Shader interface
 

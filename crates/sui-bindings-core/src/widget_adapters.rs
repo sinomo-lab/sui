@@ -831,6 +831,22 @@ impl BindingRuntimeWidget {
 // movement and visibility policies at each binding boundary.
 macro_rules! forward_output_policy {
     () => {
+        fn hit_test_self(&self) -> bool {
+            self.inner.hit_test_self()
+        }
+
+        fn hit_test_region(&self, bounds: Rect) -> Option<sui::HitRegion> {
+            self.inner.hit_test_region(bounds)
+        }
+
+        fn child_hit_test_region(&self, bounds: Rect) -> Option<sui::HitRegion> {
+            self.inner.child_hit_test_region(bounds)
+        }
+
+        fn layer_hit_test(&self, bounds: Rect, point: sui::Point) -> bool {
+            self.inner.layer_hit_test(bounds, point)
+        }
+
         fn depends_on_global_position(&self) -> bool {
             self.inner.depends_on_global_position()
         }

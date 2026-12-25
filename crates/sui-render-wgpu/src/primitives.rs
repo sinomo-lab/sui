@@ -258,67 +258,40 @@ pub(crate) fn append_widget_shader_rect(
     viewport: Size,
     feather: f32,
 ) {
-    if rect.is_empty() || viewport.is_empty() {
-        return;
-    }
-
-    let transformed = state.current_transform.transform_rect_bbox(rect);
-    let Some(visible) = (match state.current_clip_bounds() {
-        Some(clip) => transformed.intersection(clip),
-        None => Some(transformed),
-    }) else {
-        return;
-    };
-
-    if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
-        return;
-    }
-
-    let left = ((visible.x() - transformed.x()) / transformed.width()).clamp(0.0, 1.0);
-    let right = ((visible.max_x() - transformed.x()) / transformed.width()).clamp(0.0, 1.0);
-    let top = ((visible.y() - transformed.y()) / transformed.height()).clamp(0.0, 1.0);
-    let bottom = ((visible.max_y() - transformed.y()) / transformed.height()).clamp(0.0, 1.0);
-    let min = to_ndc(visible.x(), visible.y(), viewport);
-    let max = to_ndc(visible.max_x(), visible.max_y(), viewport);
-    if let sui_scene::WidgetShader::DotGrid {
+    let first = vertices.len();
+    let (metadata, params, grid) = if let sui_scene::WidgetShader::DotGrid {
         origin,
         axis,
         radius,
         color,
     } = shader
     {
-        // Interpolate grid coordinates across one quad. Inverting the full
-        // transform here keeps the phase stable across clipping and panning.
+        // UVs stay in the box's local space even when the quad rotates.
         let anchor = rect.origin + origin;
-        let grid = Transform::new(axis.x, axis.y, -axis.y, axis.x, anchor.x, anchor.y)
-            .then(state.current_transform);
-        let Some(inverse) = grid.inverse() else {
+        let Some(inverse) =
+            Transform::new(axis.x, axis.y, -axis.y, axis.x, anchor.x, anchor.y).inverse()
+        else {
             return;
         };
         let scale = transform_length_scale(state.current_transform);
         let metadata = [7.0, axis.x.hypot(axis.y) * scale, radius * scale, feather];
-        let rgba = shader_color(color);
-        let vertex = |x, y| {
-            let uv = inverse.transform_point(Point::new(x, y));
-            Vertex::basic(to_ndc(x, y, viewport), metadata, [uv.x, uv.y], rgba)
-        };
-        let a = vertex(visible.x(), visible.y());
-        let b = vertex(visible.max_x(), visible.y());
-        let c = vertex(visible.x(), visible.max_y());
-        let d = vertex(visible.max_x(), visible.max_y());
-        vertices.extend_from_slice(&[a, b, c, c, b, d]);
-        return;
+        (metadata, shader_color(color), Some(inverse))
+    } else {
+        let (metadata, params) = widget_shader_metadata(shader);
+        (metadata, params, None)
+    };
+    append_uv_rect(vertices, state, rect, [0., 0., 1., 1.], metadata, viewport);
+    for vertex in &mut vertices[first..] {
+        vertex.shader_params = params;
+        if let Some(inverse) = grid {
+            let [x, y] = vertex.tex_coords;
+            let p = inverse.transform_point(Point::new(
+                rect.x() + x * rect.width(),
+                rect.y() + y * rect.height(),
+            ));
+            vertex.tex_coords = [p.x, p.y];
+        }
     }
-    let (metadata, params) = widget_shader_metadata(shader);
-
-    vertices.extend_from_slice(&[
-        Vertex::basic([min[0], min[1]], metadata, [left, top], params),
-        Vertex::basic([max[0], min[1]], metadata, [right, top], params),
-        Vertex::basic([min[0], max[1]], metadata, [left, bottom], params),
-        Vertex::basic([min[0], max[1]], metadata, [left, bottom], params),
-        Vertex::basic([max[0], min[1]], metadata, [right, top], params),
-        Vertex::basic([max[0], max[1]], metadata, [right, bottom], params),
-    ]);
 }
 
 /// A single representative color for ops that do not support gradients (stroke rect,
@@ -333,64 +306,105 @@ pub(crate) fn brush_fallback_color(brush: &Brush) -> Color {
     }
 }
 
-/// Emit a 6-vertex (two-triangle) quad for the rounded-rect / gradient pipelines.
-///
-/// The quad spans `screen_quad` (already transformed + inflated for AA fringe) in NDC,
-/// and carries a center-origin rect-local coordinate in attribute 2 so the fragment
-/// shader can evaluate a signed-distance field. `center` is the screen-space center of
-/// the (un-inflated) rect; `local = corner_screen - center`. The remaining attributes
-/// (color, p0, radii, p2, attr6) are constant across the quad.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_rounded_rect_quad(
-    vertices: &mut Vec<Vertex>,
-    screen_quad: Rect,
-    center: Point,
-    viewport: Size,
-    color: [f32; 4],
-    p0: [f32; 4],
-    radii: [f32; 4],
-    p2: [f32; 4],
-    attr6: [f32; 4],
-) {
-    if screen_quad.is_empty() || viewport.is_empty() {
-        return;
-    }
-
-    let min_x = screen_quad.x();
-    let min_y = screen_quad.y();
-    let max_x = screen_quad.max_x();
-    let max_y = screen_quad.max_y();
-
-    let ndc_min = to_ndc(min_x, min_y, viewport);
-    let ndc_max = to_ndc(max_x, max_y, viewport);
-
-    let local_min = [min_x - center.x, min_y - center.y];
-    let local_max = [max_x - center.x, max_y - center.y];
-
-    let make = |position: [f32; 2], local: [f32; 2]| Vertex {
-        position,
-        color,
-        tex_coords: local,
-        shader_params: p0,
-        shader_params2: radii,
-        shader_params3: p2,
-        shader_params4: attr6,
-    };
-
-    vertices.extend_from_slice(&[
-        make([ndc_min[0], ndc_min[1]], [local_min[0], local_min[1]]),
-        make([ndc_max[0], ndc_min[1]], [local_max[0], local_min[1]]),
-        make([ndc_min[0], ndc_max[1]], [local_min[0], local_max[1]]),
-        make([ndc_min[0], ndc_max[1]], [local_min[0], local_max[1]]),
-        make([ndc_max[0], ndc_min[1]], [local_max[0], local_min[1]]),
-        make([ndc_max[0], ndc_max[1]], [local_max[0], local_max[1]]),
-    ]);
+// Rounded boxes, gradient bands and shadows evaluate a distance field in
+// the box's axes. Keep the ordinary screen-aligned path, and retain a
+// separate placement for rotations, reflections and shear.
+struct RectSpace {
+    local: Transform,
+    placement: Option<Transform>,
 }
 
-pub(crate) fn clipped_screen_quad(state: &SceneRasterState, rect: Rect) -> Option<Rect> {
-    match state.current_clip_bounds() {
-        Some(clip) => rect.intersection(clip),
-        None => Some(rect),
+impl RectSpace {
+    fn new(transform: Transform) -> Self {
+        if transform.xy == 0. && transform.yx == 0. && transform.xx >= 0. && transform.yy >= 0. {
+            return Self {
+                local: transform,
+                placement: None,
+            };
+        }
+        let scale = transform_length_scale(transform);
+        if scale == 0. || !scale.is_finite() {
+            return Self {
+                local: Transform::scale(0., 0.),
+                placement: None,
+            };
+        }
+        let local = Transform::scale(scale, scale);
+        let placement = Transform::new(
+            transform.xx / scale,
+            transform.yx / scale,
+            transform.xy / scale,
+            transform.yy / scale,
+            transform.dx,
+            transform.dy,
+        );
+        Self {
+            local,
+            placement: Some(placement),
+        }
+    }
+
+    fn visible(&self, state: &SceneRasterState, quad: Rect) -> Option<Rect> {
+        let Some(clip) = state.current_clip_bounds() else {
+            return Some(quad);
+        };
+        if let Some(placement) = self.placement {
+            // Clip in the framebuffer after placement. Cropping the local
+            // rectangle to a rotated window clip would move its corners.
+            placement.transform_rect_bbox(quad).intersection(clip)?;
+            Some(quad)
+        } else {
+            quad.intersection(clip)
+        }
+    }
+
+    /// Keep the local coordinates of each corner when placing the quad.
+    #[allow(clippy::too_many_arguments)]
+    fn append(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        quad: Rect,
+        center: Point,
+        viewport: Size,
+        color: [f32; 4],
+        p0: [f32; 4],
+        radii: [f32; 4],
+        p2: [f32; 4],
+        attr6: [f32; 4],
+    ) {
+        if quad.is_empty() || viewport.is_empty() {
+            return;
+        }
+        let [tl, tr, bl, br] = if let Some(placement) = self.placement {
+            let at = |x, y| {
+                let p = placement.transform_point(Point::new(x, y));
+                to_ndc(p.x, p.y, viewport)
+            };
+            [
+                at(quad.x(), quad.y()),
+                at(quad.max_x(), quad.y()),
+                at(quad.x(), quad.max_y()),
+                at(quad.max_x(), quad.max_y()),
+            ]
+        } else {
+            let [l, t] = to_ndc(quad.x(), quad.y(), viewport);
+            let [r, b] = to_ndc(quad.max_x(), quad.max_y(), viewport);
+            [[l, t], [r, t], [l, b], [r, b]]
+        };
+        let make = |position, x, y| Vertex {
+            position,
+            color,
+            tex_coords: [x - center.x, y - center.y],
+            shader_params: p0,
+            shader_params2: radii,
+            shader_params3: p2,
+            shader_params4: attr6,
+        };
+        let a = make(tl, quad.x(), quad.y());
+        let b = make(tr, quad.max_x(), quad.y());
+        let c = make(bl, quad.x(), quad.max_y());
+        let d = make(br, quad.max_x(), quad.max_y());
+        vertices.extend_from_slice(&[a, b, c, c, b, d]);
     }
 }
 
@@ -433,7 +447,8 @@ pub(crate) fn append_rounded_rect_fill(
     if rect.is_empty() || viewport.is_empty() {
         return;
     }
-    let transformed = state.current_transform.transform_rect_bbox(rect);
+    let space = RectSpace::new(state.current_transform);
+    let transformed = space.local.transform_rect_bbox(rect);
     if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
         return;
     }
@@ -442,17 +457,17 @@ pub(crate) fn append_rounded_rect_fill(
     let half_h = transformed.height() * 0.5;
     let center = Point::new(transformed.x() + half_w, transformed.y() + half_h);
     let fringe = analytic_coverage_outset(feather);
-    let Some(screen_quad) = clipped_screen_quad(state, transformed.inflate(fringe, fringe)) else {
+    let Some(screen_quad) = space.visible(state, transformed.inflate(fringe, fringe)) else {
         return;
     };
-    let radii = clamp_radii(scaled_radii(radii, state.current_transform), half_w, half_h);
+    let radii = clamp_radii(scaled_radii(radii, space.local), half_w, half_h);
 
     let (border_w, border_color) = match border {
         Some(border) => (border.width.max(0.0), shader_color(border.color)),
         None => (0.0, [0.0; 4]),
     };
 
-    append_rounded_rect_quad(
+    space.append(
         vertices,
         screen_quad,
         center,
@@ -502,7 +517,8 @@ pub(crate) fn append_rounded_rect_shadow(
     if rect.is_empty() || viewport.is_empty() || shadow.color.alpha <= 0.0 {
         return;
     }
-    let transform = state.current_transform;
+    let space = RectSpace::new(state.current_transform);
+    let transform = space.local;
     let transformed = transform.transform_rect_bbox(rect);
     if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
         return;
@@ -559,11 +575,11 @@ pub(crate) fn append_rounded_rect_shadow(
             )
         }
     };
-    let Some(screen_quad) = clipped_screen_quad(state, quad) else {
+    let Some(screen_quad) = space.visible(state, quad) else {
         return;
     };
 
-    append_rounded_rect_quad(
+    space.append(
         vertices,
         screen_quad,
         center,
@@ -606,7 +622,8 @@ pub(crate) fn append_gradient_rect(
     if rect.is_empty() || viewport.is_empty() {
         return;
     }
-    let transformed = state.current_transform.transform_rect_bbox(rect);
+    let space = RectSpace::new(state.current_transform);
+    let transformed = space.local.transform_rect_bbox(rect);
     if transformed.width() <= 0.0 || transformed.height() <= 0.0 {
         return;
     }
@@ -615,15 +632,15 @@ pub(crate) fn append_gradient_rect(
     let half_h = transformed.height() * 0.5;
     let center = Point::new(transformed.x() + half_w, transformed.y() + half_h);
     let fringe = analytic_coverage_outset(feather);
-    let Some(screen_quad) = clipped_screen_quad(state, transformed.inflate(fringe, fringe)) else {
+    let Some(screen_quad) = space.visible(state, transformed.inflate(fringe, fringe)) else {
         return;
     };
-    let radii = clamp_radii(scaled_radii(radii, state.current_transform), half_w, half_h);
+    let radii = clamp_radii(scaled_radii(radii, space.local), half_w, half_h);
     let params = [half_w, half_h, GRADIENT_BAND_NONE, feather];
 
     // Gradient axis end-points in screen space, and the point at `offset` along it.
-    let start_screen = state.current_transform.transform_point(start);
-    let end_screen = state.current_transform.transform_point(end);
+    let start_screen = space.local.transform_point(start);
+    let end_screen = space.local.transform_point(end);
     let direction = Vector::new(end_screen.x - start_screen.x, end_screen.y - start_screen.y);
     let along = |offset: f32| {
         Point::new(
@@ -650,7 +667,7 @@ pub(crate) fn append_gradient_rect(
         } else {
             local_axis(along(region.ramp.0), along(region.ramp.1))
         };
-        append_rounded_rect_quad(
+        space.append(
             vertices,
             screen_quad,
             center,
@@ -667,7 +684,7 @@ pub(crate) fn append_gradient_rect(
         // A zero-length axis has no direction to spread stops along; like the shader
         // with a single ramp, it shows the first stop.
         let first = regions[0].from;
-        append_rounded_rect_quad(
+        space.append(
             vertices,
             screen_quad,
             center,
@@ -720,7 +737,7 @@ pub(crate) fn append_gradient_rect(
             } else {
                 Rect::new(screen_quad.x(), low, screen_quad.width(), high - low)
             };
-            append_rounded_rect_quad(
+            space.append(
                 vertices,
                 band,
                 center,
@@ -740,7 +757,7 @@ pub(crate) fn append_gradient_rect(
     for region in &regions {
         let mut params = params;
         params[2] = gradient_band_code(region);
-        append_rounded_rect_quad(
+        space.append(
             vertices,
             screen_quad,
             center,

@@ -16,6 +16,8 @@ fn shade(uv: vec2f) -> vec4f {
 "#;
 
 // Sample the whole editor, including selection highlights and its blinking caret.
+const CURVATURE: f32 = 0.009;
+const GLASS_RADIUS: f32 = 36.;
 const CRT: &str = r#"
 fn shade(uv: vec2f) -> vec4f {
     let p = uv * 2.0 - 1.0;
@@ -32,6 +34,35 @@ fn shade(uv: vec2f) -> vec4f {
     return vec4f(mix(center.rgb, phosphor, uniforms.strength), center.a);
 }
 "#;
+
+fn crt_map(strength: f32) -> CoordinateMap {
+    let k = CURVATURE * strength;
+    if k == 0. {
+        return Transform::IDENTITY.into();
+    }
+    CoordinateMap::from_uv(
+        // Match the center texture sample in shade, including its direction.
+        move |uv| {
+            let x = 2. * uv.x - 1.;
+            let y = 2. * uv.y - 1.;
+            let offset = k * (x * x + y * y);
+            Point::new(uv.x + offset * x, uv.y + offset * y)
+        },
+        // For the caret and accessibility, solve the reverse radial map
+        // s + 2k|p|²s³ = 1 with Newton's method.
+        move |uv| {
+            let x = 2. * uv.x - 1.;
+            let y = 2. * uv.y - 1.;
+            let a = 2. * k * (x * x + y * y);
+            let mut s = 1.;
+            for _ in 0..3 {
+                let t = a * s * s;
+                s -= (s * (1. + t) - 1.) / (1. + 3. * t);
+            }
+            Point::new(0.5 + 0.5 * s * x, 0.5 + 0.5 * s * y)
+        },
+    )
+}
 
 const TEXT: &str = r#"VECTOR SYSTEMS   /   MONITOR 80                 REV  1.2
 --------------------------------------------------------
@@ -73,9 +104,12 @@ pub(crate) fn build_monitor(font_size: f32, padding: f32) -> impl Widget {
         .text_style(mono(font_size, Color::rgba(0.52, 0.98, 0.68, 1.)))
         .bind_value(text.clone());
 
+    let distortion = strength.clone();
     let screen = ShaderEffect::new(Shader::new(CRT))
-        .uniform("curvature", 0.009)
+        .uniform("curvature", CURVATURE)
         .uniform_from("strength", strength.clone())
+        .coordinate_map_with(move |ctx| crt_map(ctx.observe(&distortion)))
+        .input_region(|bounds| HitRegion::rounded_rect(bounds, GLASS_RADIUS))
         .child(Background::new(Color::rgba(0.04, 0.15, 0.11, 1.), editor));
 
     let keys = ["SCAN", "CLEAR", "RESET"].map(|label| {
@@ -209,7 +243,7 @@ impl Widget for Monitor {
             [43.; 4],
             Color::rgba(0.04, 0.06, 0.05, 1.),
         );
-        ctx.push_clip(Path::rounded_rect(tube, 36.));
+        ctx.push_clip(Path::rounded_rect(tube, GLASS_RADIUS));
         self.screen.paint(ctx);
         ctx.pop_clip();
 

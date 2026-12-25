@@ -23,6 +23,7 @@ pub(crate) const ROUNDED_RECT_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
+    include_str!("shaders/quad_vertex.wgsl"),
     include_str!("shaders/rounded_rect.wgsl")
 );
 // Linear-gradient brush. The gradient is packed entirely into vertex attributes
@@ -34,6 +35,7 @@ pub(crate) const GRADIENT_RECT_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
+    include_str!("shaders/quad_vertex.wgsl"),
     include_str!("shaders/gradient_rect.wgsl")
 );
 pub(crate) const TEXT_ATLAS_SHADER_SOURCE: &str = concat!(
@@ -56,6 +58,7 @@ pub(crate) const ANALYTIC_PATH_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
+    include_str!("shaders/quad_vertex.wgsl"),
     include_str!("shaders/analytic_path.wgsl")
 );
 pub(crate) const OUTPUT_TRANSFORM_SHADER_SOURCE: &str = concat!(

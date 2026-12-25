@@ -2,19 +2,20 @@ use sui_core::{ImageHandle, Rect, Size};
 use sui_layout::{Axis, Constraints};
 use sui_reactive::Observable;
 use sui_runtime::{
-    ArrangeCtx, MeasureCtx, PaintCtx, SemanticsCtx, SingleChild, Widget, WidgetPodMutVisitor,
-    WidgetPodVisitor,
+    ArrangeCtx, CoordinateMap, HitRegion, MeasureCtx, PaintCtx, SemanticsCtx, SingleChild, Widget,
+    WidgetPodMutVisitor, WidgetPodVisitor,
 };
 use sui_scene::{Shader, ShaderUniform};
 
 /// Filters the pixels of a live child with a WGSL fragment shader.
 ///
 /// The input and output are bounded by the arranged rectangle. A filter
-/// changes pixels only. Hit testing, IME, and accessibility still use layout
-/// coordinates, including when the shader distorts the image.
+/// changes pixels only unless supplied with a matching CPU coordinate map.
 pub struct ShaderEffect {
     shader: Shader,
     bindings: Vec<Box<dyn Fn(&PaintCtx, &mut Shader)>>,
+    map: Option<Box<dyn Fn(&ArrangeCtx) -> CoordinateMap>>,
+    input_region: Option<Box<dyn Fn(Rect) -> HitRegion>>,
     child: Option<SingleChild>,
 }
 
@@ -25,6 +26,8 @@ impl ShaderEffect {
         Self {
             shader,
             bindings: Vec::new(),
+            map: None,
+            input_region: None,
             child: None,
         }
     }
@@ -32,6 +35,29 @@ impl ShaderEffect {
     /// Supply the live subtree sampled by `sample_child`.
     pub fn child(mut self, child: impl Widget + 'static) -> Self {
         self.child = Some(SingleChild::new(child));
+        self
+    }
+
+    /// Describe a warp already performed by the shader. The map's input
+    /// direction should match the texture coordinates passed to `sample_child`.
+    pub fn coordinate_map(self, map: impl Into<CoordinateMap>) -> Self {
+        let map = map.into();
+        self.coordinate_map_with(move |_| map.clone())
+    }
+
+    /// Resolve an immutable mapping during arrangement. Use `ctx.observe`
+    /// to track the same signals as the shader's geometry uniforms.
+    pub fn coordinate_map_with(
+        mut self,
+        map: impl Fn(&ArrangeCtx) -> CoordinateMap + 'static,
+    ) -> Self {
+        self.map = Some(Box::new(map));
+        self
+    }
+
+    /// Restrict input on the displayed side of the filter, before mapping.
+    pub fn input_region(mut self, region: impl Fn(Rect) -> HitRegion + 'static) -> Self {
+        self.input_region = Some(Box::new(region));
         self
     }
 
@@ -104,7 +130,11 @@ impl Widget for ShaderEffect {
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         if let Some(child) = &mut self.child {
-            child.arrange(ctx, bounds);
+            if let Some(map) = &self.map {
+                child.arrange_mapped(ctx, bounds, map(ctx));
+            } else {
+                child.arrange(ctx, bounds);
+            }
         }
     }
 
@@ -122,6 +152,10 @@ impl Widget for ShaderEffect {
 
     fn hit_test_self(&self) -> bool {
         false
+    }
+
+    fn child_hit_test_region(&self, bounds: Rect) -> Option<HitRegion> {
+        self.input_region.as_ref().map(|region| region(bounds))
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {

@@ -580,6 +580,34 @@ impl ForeignArrangeCtx<'_> {
         true
     }
 
+    /// Move a child's pixels and interaction together in parent coordinates.
+    pub fn arrange_child_transformed(
+        &mut self,
+        index: usize,
+        bounds: Rect,
+        transform: sui::Transform,
+    ) -> bool {
+        let Some(child) = self.children.get_mut(index) else {
+            return false;
+        };
+        child.arrange_transformed(self.inner, bounds, transform);
+        true
+    }
+
+    /// Match interaction to a visual effect drawn by the parent.
+    pub fn arrange_child_mapped(
+        &mut self,
+        index: usize,
+        bounds: Rect,
+        map: impl Into<sui::CoordinateMap>,
+    ) -> bool {
+        let Some(child) = self.children.get_mut(index) else {
+            return false;
+        };
+        child.arrange_mapped(self.inner, bounds, map);
+        true
+    }
+
     pub fn set_child_bounds(&mut self, index: usize, bounds: Rect) -> bool {
         let Some(child) = self.children.get_mut(index) else {
             return false;

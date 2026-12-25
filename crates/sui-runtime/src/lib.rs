@@ -6,6 +6,7 @@ mod command_history;
 mod diagnostics;
 mod icons;
 mod inherited;
+mod interaction;
 mod layout_work;
 mod logo;
 mod measure_cache;
@@ -39,8 +40,8 @@ use sui_core::{
 };
 use sui_layout::Constraints;
 use sui_scene::{
-    ImageRegistry, LayerCompositionMode, RegisteredImage, Scene, SceneCommand, SceneFrame,
-    SceneLayer, SceneLayerDescriptor, SceneLayerUpdate, SceneLayerUpdateKind,
+    ImageRegistry, LayerCompositionMode, LayerProperties, RegisteredImage, Scene, SceneCommand,
+    SceneFrame, SceneLayer, SceneLayerDescriptor, SceneLayerUpdate, SceneLayerUpdateKind,
 };
 use sui_text::{FontRegistry, RegisteredFont, TextLayoutHandle, TextSystem};
 use web_time::Instant;
@@ -70,6 +71,8 @@ pub use diagnostics::{
 };
 pub use icons::{IconSet, clear_icon_set, has_icon_set, install_icon_set};
 pub use inherited::InheritedValues;
+use interaction::HitPoint;
+pub use interaction::{CoordinateMap, HitRegion};
 #[doc(hidden)]
 pub use layout_work::record_scrollbar_gutter_iteration;
 pub use layout_work::{
@@ -600,7 +603,7 @@ impl Runtime {
             nodes: Arc::clone(&window.last_semantics),
             viewport,
             ime_composition_rect: window
-                .ime_composition_rect
+                .display_ime_rect()
                 .or(window.held_ime_composition_rect),
         }))
     }
@@ -692,6 +695,41 @@ impl Runtime {
     /// activation callback.
     pub fn window_cursor_state(&self, window_id: WindowId) -> Result<WindowCursorState> {
         Ok(self.window(window_id)?.cursor.state)
+    }
+
+    /// Find the topmost pointer target in the current presentation. This
+    /// is a geometric query: it ignores pointer capture and dispatches no
+    /// events. Render first to publish an updated layout.
+    pub fn hit_test(&mut self, window_id: WindowId, point: Point) -> Result<Option<WidgetId>> {
+        Ok(self.window_mut(window_id)?.pointer_hit_target(point))
+    }
+
+    /// Convert window coordinates to a widget's arranged space using the
+    /// last layout and presentation. No clipping or hit-test rejection is
+    /// applied. Missing widgets and singular maps return `None`.
+    pub fn window_to_widget(
+        &self,
+        window_id: WindowId,
+        widget_id: WidgetId,
+        point: Point,
+    ) -> Result<Option<Point>> {
+        Ok(self
+            .window(window_id)?
+            .graph
+            .window_to_widget(widget_id, point))
+    }
+
+    /// Convert a point in a widget's arranged space to window coordinates.
+    pub fn widget_to_window(
+        &self,
+        window_id: WindowId,
+        widget_id: WidgetId,
+        point: Point,
+    ) -> Result<Option<Point>> {
+        Ok(self
+            .window(window_id)?
+            .graph
+            .widget_to_window(widget_id, point))
     }
 
     pub fn widget_graph(&self, window_id: WindowId) -> Result<WidgetGraphSnapshot> {
@@ -1194,8 +1232,12 @@ impl FrameSchedule {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidgetGeometrySnapshot {
+    /// Arranged rectangle after applying layout transforms.
     pub layout_bounds: Rect,
+    /// Display-space envelope of the input regions. Nonlinear maps can
+    /// approximate this rectangle. Use [`Runtime::hit_test`] for targeting.
     pub input_bounds: Rect,
+    /// Projected bounds of the widget's ink.
     pub paint_bounds: Rect,
 }
 
@@ -1217,8 +1259,13 @@ pub struct WidgetNodeSnapshot {
     pub children: Vec<WidgetId>,
     pub measured_size: Size,
     pub geometry: WidgetGeometrySnapshot,
+    /// Coordinates used for a widget's bounds and pointer events.
     pub local_bounds: Rect,
+    /// The composed affine transform when the path is affine. For paths
+    /// with nonlinear effects use [`Runtime::widget_to_window`] instead.
     pub presentation_transform: Transform,
+    /// Absent for a singular matrix or a nonlinear path. The latter
+    /// supports point queries through [`Runtime::window_to_widget`].
     pub inverse_presentation_transform: Option<Transform>,
     // Backward-compatible alias of geometry.layout_bounds.
     pub bounds: Rect,
@@ -1348,12 +1395,6 @@ struct ScheduledTimer {
 struct LayerTranslation {
     widget_id: WidgetId,
     delta: Vector,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct LayerDescriptorRefresh {
-    widget_id: WidgetId,
-    descriptor: SceneLayerDescriptor,
 }
 
 #[derive(Debug, Default)]
@@ -1763,7 +1804,7 @@ impl WindowState {
             if pointer.pointer_kind == PointerKind::Touch && pointer.kind == PointerEventKind::Down
             {
                 if self.touches_down.is_empty() {
-                    self.held_ime_composition_rect = self.ime_composition_rect;
+                    self.held_ime_composition_rect = self.display_ime_rect();
                 }
                 self.touches_down.insert(pointer.pointer_id);
             }
@@ -1825,7 +1866,7 @@ impl WindowState {
             && self.active_drag.is_some()
             && self.handle_drag_key_event(key, &mut invalidations)
         {
-            self.finish_event(&event);
+            self.finish_event(&event, pointer_hit_target);
             self.record_event_invalidations(&invalidations, &event);
             self.schedule.extend(&invalidations);
             self.pending_invalidations.extend(invalidations);
@@ -1845,7 +1886,7 @@ impl WindowState {
         }
 
         if skip_primary_route {
-            self.finish_event(&event);
+            self.finish_event(&event, pointer_hit_target);
             self.record_event_invalidations(&invalidations, &event);
             self.schedule.extend(&invalidations);
             self.pending_invalidations.extend(invalidations);
@@ -1870,7 +1911,7 @@ impl WindowState {
             self.held_ime_composition_rect = None;
             let effects = self.apply_focus_request_unconstrained(FocusRequest::Clear);
             self.apply_event_effects(effects, &mut invalidations);
-            self.finish_event(&event);
+            self.finish_event(&event, pointer_hit_target);
             self.record_event_invalidations(&invalidations, &event);
             self.schedule.extend(&invalidations);
             self.pending_invalidations.extend(invalidations);
@@ -1889,7 +1930,7 @@ impl WindowState {
             None,
             &mut invalidations,
         ) {
-            self.finish_event(&event);
+            self.finish_event(&event, pointer_hit_target);
             self.record_event_invalidations(&invalidations, &event);
             self.schedule.extend(&invalidations);
             self.pending_invalidations.extend(invalidations);
@@ -1920,7 +1961,24 @@ impl WindowState {
 
         let target = self.resolve_event_target(&event, hit_target);
 
-        let route = self.route_event(target, &event);
+        let route = if matches!(event, Event::Pointer(_))
+            && hit_target.is_none()
+            && captured_target.is_none()
+            && (self.graph.interaction.self_region(self.root.id()).is_some()
+                || !self
+                    .graph
+                    .interaction
+                    .projection(self.root.id())
+                    .is_identity()
+                || self
+                    .graph
+                    .node(self.root.id())
+                    .is_some_and(|n| !n.hit_test_self))
+        {
+            EventRouteResult::default()
+        } else {
+            self.route_event(target, &event)
+        };
         let handled = route.handled;
 
         let focus_request = route
@@ -1938,7 +1996,7 @@ impl WindowState {
             self.apply_event_effects(drag_effects, &mut invalidations);
         }
 
-        self.finish_event(&event);
+        self.finish_event(&event, pointer_hit_target);
         self.record_event_invalidations(&invalidations, &event);
         self.schedule.extend(&invalidations);
         self.pending_invalidations.extend(invalidations);
@@ -2287,6 +2345,7 @@ impl WindowState {
                 &self.services,
                 &self.command_sender,
                 event,
+                &self.graph.interaction,
             )
             .or_else(|| {
                 self.root.dispatch_event_for(
@@ -2299,6 +2358,7 @@ impl WindowState {
                     &self.services,
                     &self.command_sender,
                     event,
+                    &self.graph.interaction,
                 )
             })
             .unwrap_or_else(empty_dispatch)
@@ -2360,63 +2420,38 @@ impl WindowState {
     }
 
     fn pointer_hit_target(&mut self, point: Point) -> Option<WidgetId> {
-        let floating_hit = self.floating_layer_hit_test(point);
-        let focused_floating_hit = if floating_hit.is_none() {
-            self.focused_floating_layer_hit_test(point)
-        } else {
-            None
-        };
-        floating_hit
-            .or(focused_floating_hit)
-            .or_else(|| self.graph.hit_test(point))
+        if self
+            .last_frame
+            .as_ref()
+            .is_some_and(|frame| frame.scene.has_floating_layers())
+            && let Some(hit) = self
+                .floating_layer_hit_test(point)
+                .or_else(|| self.focused_floating_layer_hit_test(point))
+        {
+            return Some(hit);
+        }
+        self.graph.hit_test(point)
     }
 
     fn floating_layer_hit_test(&mut self, point: Point) -> Option<WidgetId> {
-        let effect_hit = {
-            let scene = self.last_frame.as_ref().map(|frame| &frame.scene)?;
-            scene_hit_test_for_phase(
+        let scene = &self.last_frame.as_ref()?.scene;
+        for phase in [
+            HitTestCompositionPhase::Effect,
+            HitTestCompositionPhase::Overlay,
+        ] {
+            if let Some(hit) = scene_hit_test_for_phase(
                 scene,
                 point,
-                HitTestCompositionPhase::Effect,
-                HitTestCompositionPhase::Normal,
-            )
-        };
-        if let Some(widget_id) = effect_hit
-            && self
-                .current_widget_matches_hit_test_phase(widget_id, HitTestCompositionPhase::Effect)
-            && let Some(target) = self.floating_layer_target(widget_id, point)
-        {
-            return Some(target);
-        }
-
-        let overlay_hit = {
-            let scene = self.last_frame.as_ref().map(|frame| &frame.scene)?;
-            scene_hit_test_for_phase(
-                scene,
                 point,
-                HitTestCompositionPhase::Overlay,
+                phase,
                 HitTestCompositionPhase::Normal,
-            )
-        };
-        overlay_hit.and_then(|widget_id| {
-            self.current_widget_matches_hit_test_phase(widget_id, HitTestCompositionPhase::Overlay)
-                .then(|| self.floating_layer_target(widget_id, point))
-                .flatten()
-        })
-    }
-
-    /// What a floating layer's widget takes at `point`: the descendant under
-    /// it, or the widget itself where it says the point is its own. A press
-    /// in the margin a popover's shadow paints into reaches the control it
-    /// lands on.
-    fn floating_layer_target(&mut self, widget_id: WidgetId, point: Point) -> Option<WidgetId> {
-        if let Some(descendant) = self.graph.hit_test_within(widget_id, point) {
-            return Some(descendant);
+                &self.graph,
+                &mut self.root,
+            ) {
+                return Some(hit);
+            }
         }
-        self.root
-            .layer_hit_test_for(widget_id, point)
-            .unwrap_or(true)
-            .then_some(widget_id)
+        None
     }
 
     fn focused_floating_layer_hit_test(&mut self, point: Point) -> Option<WidgetId> {
@@ -2429,7 +2464,17 @@ impl WindowState {
 
         let scene = self.last_frame.as_ref().map(|frame| &frame.scene)?;
         let descriptor = collect_scene_layers(scene).get(&focused)?.clone();
-        (descriptor.hit_test && descriptor.paint_bounds.contains(point)).then_some(focused)
+        let local = self.graph.window_to_widget(focused, point)?;
+        (descriptor.hit_test
+            && descriptor.paint_bounds.contains(local)
+            && self.graph.permits_descendant(focused, point)
+            && self
+                .graph
+                .interaction
+                .self_region(focused)
+                .is_none_or(|r| r.contains(local))
+            && self.root.layer_hit_test_for(focused, local).unwrap_or(true))
+        .then_some(focused)
     }
 
     fn current_widget_matches_hit_test_phase(
@@ -2437,7 +2482,11 @@ impl WindowState {
         widget_id: WidgetId,
         target_phase: HitTestCompositionPhase,
     ) -> bool {
-        if !self.graph.node(widget_id).is_some_and(|node| node.hit_test) {
+        if !self
+            .graph
+            .node(widget_id)
+            .is_some_and(|node| node.hit_test && node.hit_test_self)
+        {
             return false;
         }
         let Some(composition_mode) = self.current_widget_composition_mode(widget_id) else {
@@ -3348,7 +3397,7 @@ impl WindowState {
         }
     }
 
-    fn finish_event(&mut self, event: &Event) {
+    fn finish_event(&mut self, event: &Event, hit: Option<WidgetId>) {
         match event {
             Event::Pointer(pointer)
                 if matches!(
@@ -3380,24 +3429,31 @@ impl WindowState {
                 PointerEventKind::Leave => None,
                 _ => Some((pointer.pointer_id, pointer.position)),
             };
-            self.refresh_cursor_icon();
+            // This event already picked a target in the current graph.
+            // Honor any capture change without evaluating the same masks
+            // and inverse maps a second time just to select the cursor.
+            self.update_cursor_icon(|_, _| hit);
         }
+    }
+
+    fn refresh_cursor_icon(&mut self) {
+        self.update_cursor_icon(Self::pointer_hit_target);
     }
 
     /// Asks the widgets under the pointer, or the widget that has captured
     /// it, which cursor to show.
-    fn refresh_cursor_icon(&mut self) {
+    fn update_cursor_icon(&mut self, hit: impl FnOnce(&mut Self, Point) -> Option<WidgetId>) {
         let mut icon = CursorIcon::Default;
         if let Some((pointer_id, position)) = self.cursor.pointer {
             let target = self
                 .pointer_capture
                 .get(&pointer_id)
                 .copied()
-                .or_else(|| self.pointer_hit_target(position));
+                .or_else(|| hit(self, position));
             if let Some(path) = target.and_then(|target| self.graph.path_to(target)) {
                 icon = self
                     .root
-                    .cursor_for_path(&path, position)
+                    .cursor_for_path(&path, position, &self.graph.interaction)
                     .unwrap_or_default();
             }
         }
@@ -3434,6 +3490,7 @@ impl WindowState {
                         &self.services,
                         &self.command_sender,
                         event,
+                        &self.graph.interaction,
                     )
                     .unwrap_or_else(empty_dispatch);
                 let dispatch_handled = dispatch.handled;
@@ -3469,6 +3526,7 @@ impl WindowState {
                     &self.services,
                     &self.command_sender,
                     event,
+                    &self.graph.interaction,
                 )
                 .or_else(|| {
                     self.root.dispatch_event_for(
@@ -3481,6 +3539,7 @@ impl WindowState {
                         &self.services,
                         &self.command_sender,
                         event,
+                        &self.graph.interaction,
                     )
                 })
                 .unwrap_or_else(empty_dispatch);
@@ -3514,6 +3573,7 @@ impl WindowState {
                         &self.services,
                         &self.command_sender,
                         event,
+                        &self.graph.interaction,
                     )
                     .unwrap_or_else(empty_dispatch);
                 let dispatch_handled = dispatch.handled;
@@ -3916,11 +3976,7 @@ impl WindowState {
                 composition_only_transforms.push(translation);
             }
         }
-        let previous_scene_for_refresh = self.last_frame.as_ref().map(|frame| frame.scene.clone());
-        let layer_descriptor_refreshes = self.collect_explicit_layer_descriptor_refreshes(
-            previous_scene_for_refresh.as_ref(),
-            &invalidations,
-        );
+        let property_updates = self.changed_layer_properties(previous_scene, &invalidations);
         let composition_only_transform_ids = composition_only_transforms
             .iter()
             .map(|translation| translation.widget_id)
@@ -3977,7 +4033,7 @@ impl WindowState {
         if self.last_frame.is_none()
             || !repaint_layers.is_empty()
             || !composition_only_transforms.is_empty()
-            || !layer_descriptor_refreshes.is_empty()
+            || !property_updates.is_empty()
             || has_ordering_updates
         {
             let started = Instant::now();
@@ -4064,19 +4120,29 @@ impl WindowState {
                         ime_composition_rect.map(|rect| rect.translate(translation.delta));
                 }
             }
-            for refresh in &layer_descriptor_refreshes {
-                let _ =
-                    scene.replace_layer_descriptor(refresh.widget_id, refresh.descriptor.clone());
+            for (id, properties) in property_updates {
+                scene.set_layer_properties(id, properties);
             }
             self.sync_scene_stack_metadata(&mut scene);
             self.last_paint_bounds_by_widget = paint_bounds_by_widget;
+            let current_layers = collect_scene_layers(&scene);
+            // Paint or an effect-only motion can change a retained layer
+            // without another arrangement. Use the descriptors being shown.
+            if self
+                .graph
+                .interaction
+                .sync_layers(&mut self.graph.nodes, &current_layers)
+            {
+                self.schedule.semantics = true;
+                self.drag_targets_stale |= self.active_drag.is_some();
+            }
             self.graph
                 .update_paint_bounds_from_snapshot(&self.last_paint_bounds_by_widget);
             self.ime_composition_rect = ime_composition_rect;
             let previous_scene = self.last_frame.as_ref().map(|frame| &frame.scene);
             layer_updates = self.collect_layer_updates(
                 previous_scene,
-                &scene,
+                &current_layers,
                 &invalidations,
                 &dirty_layers,
                 &composition_only_transforms
@@ -4129,7 +4195,7 @@ impl WindowState {
 
         let viewport_rect = Rect::from_origin_size(Point::ZERO, viewport);
         let dirty_regions = collect_dirty_regions(viewport, &invalidations, repainted, |request| {
-            self.default_dirty_region_for_request(viewport_rect, request)
+            self.presented_dirty_region(viewport_rect, request)
         });
         let mut frame = self
             .last_frame
@@ -4144,7 +4210,7 @@ impl WindowState {
         } else {
             self.collect_layer_updates(
                 self.last_frame.as_ref().map(|stored| &stored.scene),
-                &frame.scene,
+                &collect_scene_layers(&frame.scene),
                 &invalidations,
                 &[],
                 &composition_only_transforms
@@ -4183,9 +4249,20 @@ impl WindowState {
             title: self.title.clone(),
             frame,
             semantics: updated_semantics,
-            ime_composition_rect: self.ime_composition_rect.or(self.held_ime_composition_rect),
+            ime_composition_rect: self.display_ime_rect().or(self.held_ime_composition_rect),
             diagnostics,
         }
+    }
+
+    // Retain the caret before additional presentation so a descriptor-only
+    // animation can move it without a repaint or cumulative rounding.
+    fn display_ime_rect(&self) -> Option<Rect> {
+        let rect = self.ime_composition_rect?;
+        Some(
+            self.focus
+                .focused_widget
+                .map_or(rect, |id| self.graph.interaction.projection(id).rect(rect)),
+        )
     }
 
     fn build_semantics(&mut self) -> Vec<SemanticsNode> {
@@ -4202,7 +4279,12 @@ impl WindowState {
         semantics_ctx.output_cache = output_cache::OutputCache::semantics_scope(&self.output_cache);
         self.root.semantics(&mut semantics_ctx);
         self.output_cache.borrow_mut().release_spares();
-        let semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
+        let mut semantics = self.assemble_semantics_tree(semantics_ctx.into_nodes());
+        // Cached fragments contain source geometry. Only project a fresh
+        // frame copy, including virtual nodes owned by a real widget.
+        if self.graph.interaction.has_projections() {
+            self.graph.project_semantics(&mut semantics);
+        }
         self.filter_modal_semantics(semantics)
     }
 
@@ -4529,9 +4611,7 @@ impl WindowState {
             paint_ctx.set_root_viewport(Rect::from_origin_size(Point::ZERO, viewport));
         }
         paint_ctx.output_cache = output_cache::OutputCache::paint_scope(&self.output_cache);
-        let _ = self
-            .root
-            .paint_layer_contents_for(self.root.id(), &mut paint_ctx);
+        self.root.paint(&mut paint_ctx);
         let (scene, images, paint_bounds, ime_composition_rect) = paint_ctx.into_parts();
         (
             scene,
@@ -4776,7 +4856,7 @@ impl WindowState {
                     let delta = node.geometry.layout_bounds.origin
                         - previous_node.geometry.layout_bounds.origin;
                     if delta != Vector::ZERO
-                        || previous_node.geometry.input_bounds != node.geometry.input_bounds
+                        || previous_node.presentation_transform != node.presentation_transform
                     {
                         let only_moved = delta != Vector::ZERO
                             && previous_node.presentation_transform == node.presentation_transform
@@ -4792,6 +4872,11 @@ impl WindowState {
                             }
                         } else {
                             output_widgets.push(node.id);
+                            // A reflection or a rotation can change where each
+                            // pixel belongs while preserving the same box.
+                            if delta == Vector::ZERO {
+                                repaint_candidates.insert(boundary);
+                            }
                         }
                         // Count subpixel shifts as misses before deciding whether to
                         // populate the cache. Otherwise a flat layout that shifts
@@ -4963,12 +5048,12 @@ impl WindowState {
         translations
     }
 
-    fn collect_explicit_layer_descriptor_refreshes(
-        &mut self,
+    fn changed_layer_properties(
+        &self,
         previous_scene: Option<&Scene>,
         invalidations: &[InvalidationRequest],
-    ) -> Vec<LayerDescriptorRefresh> {
-        let Some(previous_scene) = previous_scene else {
+    ) -> Vec<(WidgetId, LayerProperties)> {
+        let Some(scene) = previous_scene.filter(|scene| scene.has_layers()) else {
             return Vec::new();
         };
         if !invalidations.iter().any(|request| {
@@ -4980,30 +5065,39 @@ impl WindowState {
             return Vec::new();
         }
 
-        let previous_layers = collect_scene_layers(previous_scene);
-        let mut refreshes = Vec::new();
-        let frame_time = self.frame_time();
-
-        for (widget_id, previous_descriptor) in previous_layers {
-            let Some(layer_scene) = previous_scene.layer_scene(widget_id).cloned() else {
-                continue;
-            };
-            let Some(descriptor) =
-                self.root
-                    .layer_descriptor_for(widget_id, &layer_scene, frame_time)
-            else {
-                continue;
-            };
-            if descriptor.properties == previous_descriptor.properties {
-                continue;
-            }
-            refreshes.push(LayerDescriptorRefresh {
-                widget_id,
-                descriptor,
-            });
+        // A single tree walk avoids looking up every layer from the root.
+        // Keep only properties, since content and bounds can change during
+        // this frame independently of the compositor animation.
+        struct Changes {
+            frame_time: f64,
+            old: FxHashMap<WidgetId, LayerProperties>,
+            updates: Vec<(WidgetId, LayerProperties)>,
         }
-
-        refreshes
+        impl WidgetPodVisitor for Changes {
+            fn visit(&mut self, pod: &WidgetPod) {
+                if let Some(previous) = self.old.remove(&pod.id()) {
+                    let properties = pod.current_layer_properties(self.frame_time);
+                    if properties != previous {
+                        self.updates.push((pod.id(), properties));
+                    }
+                }
+                if !self.old.is_empty() {
+                    pod.visit_children(self);
+                }
+            }
+        }
+        let mut changes = Changes {
+            frame_time: self.frame_time(),
+            old: FxHashMap::default(),
+            updates: Vec::new(),
+        };
+        scene.visit_layers(&mut |layer| {
+            changes
+                .old
+                .insert(layer.widget_id(), layer.descriptor.properties);
+        });
+        changes.visit(&self.root);
+        changes.updates
     }
 
     fn widget_depth(&self, widget_id: WidgetId) -> usize {
@@ -5026,30 +5120,27 @@ impl WindowState {
         *candidates = minimized;
     }
 
-    fn default_dirty_region_for_request(
-        &self,
-        viewport_rect: Rect,
-        request: &InvalidationRequest,
-    ) -> Rect {
-        match request.target {
-            InvalidationTarget::Widget(widget_id) => self
+    fn presented_dirty_region(&self, viewport: Rect, request: &InvalidationRequest) -> Rect {
+        if let InvalidationTarget::Widget(id) = request.target
+            && let Some(node) = self.graph.node(id)
+        {
+            return self
                 .graph
-                .node(widget_id)
-                .map(|node| node.geometry.paint_bounds)
-                .unwrap_or(viewport_rect),
-            InvalidationTarget::Window(_) | InvalidationTarget::Surface(_) => viewport_rect,
+                .interaction
+                .projection(id)
+                .rect(request.region.unwrap_or(node.geometry.paint_bounds));
         }
+        request.region.unwrap_or(viewport)
     }
 
     fn collect_layer_updates(
         &self,
         previous_scene: Option<&Scene>,
-        scene: &Scene,
+        current_layers: &HashMap<WidgetId, SceneLayerDescriptor>,
         invalidations: &[InvalidationRequest],
         dirty_layers: &[WidgetId],
         graph_dirty_widgets: &[WidgetId],
     ) -> Vec<SceneLayerUpdate> {
-        let current_layers = collect_scene_layers(scene);
         if current_layers.is_empty() {
             return Vec::new();
         }
@@ -5103,7 +5194,7 @@ impl WindowState {
             }
         }
 
-        for (widget_id, descriptor) in &current_layers {
+        for (widget_id, descriptor) in current_layers {
             let Some(previous) = previous_layers.get(widget_id) else {
                 merge_layer_update_kind(&mut updates, *widget_id, SceneLayerUpdateKind::Content);
                 continue;
@@ -5317,13 +5408,28 @@ impl WindowState {
         let graph_started = layout_work::started();
         if !self.previous_graph_saved && !self.graph.is_empty() {
             std::mem::swap(&mut self.graph, &mut self.previous_graph);
+            self.previous_graph.interaction.retire();
             self.previous_graph_saved = true;
         }
+        self.graph.frame_time = self.frame_time();
         self.graph.rebuild_in_place(
             &self.root,
             self.focus.focused_widget,
             &self.last_paint_bounds_by_widget,
         );
+        // A hit-test refresh can observe motion before the corresponding
+        // effect update reaches the scene. In that case sync_layers will
+        // already see the new transform in the current graph.
+        if self.previous_graph_saved
+            && !self.schedule.semantics
+            && self
+                .graph
+                .interaction
+                .layers_changed(&self.previous_graph.interaction)
+        {
+            self.schedule.semantics = true;
+            self.drag_targets_stale |= self.active_drag.is_some();
+        }
 
         let overlay_focus = self.overlay_manager.sync(
             self.graph.overlay_snapshots(),
@@ -5721,6 +5827,8 @@ struct WidgetGraph {
     scroll_containers: FxHashSet<WidgetId>,
     position_dependent: FxHashSet<WidgetId>,
     child_buffers: Vec<Vec<WidgetId>>,
+    interaction: interaction::Interaction,
+    frame_time: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -5753,6 +5861,8 @@ impl WidgetGraph {
             scroll_containers: FxHashSet::default(),
             position_dependent: FxHashSet::default(),
             child_buffers: Vec::new(),
+            interaction: Default::default(),
+            frame_time: 0.0,
         }
     }
 
@@ -5771,6 +5881,7 @@ impl WidgetGraph {
         self.overlay_surfaces.clear();
         self.scroll_containers.clear();
         self.position_dependent.clear();
+        self.interaction.clear();
         let mut cursor = GraphCursor::default();
         self.collect(
             root,
@@ -5790,6 +5901,7 @@ impl WidgetGraph {
         if cursor.next < self.nodes.len() {
             self.discard_suffix(cursor.next);
         }
+        self.interaction.project(&mut self.nodes);
     }
 
     /// A stable prefix can keep its ID index and each parent's allocation,
@@ -5869,19 +5981,25 @@ impl WidgetGraph {
             .collect::<Vec<_>>();
         stack_hosts.sort_by_key(|host| host.host.get());
 
+        let mut nodes = self.nodes.clone();
+        if self.interaction.has_projections() {
+            for node in &mut nodes {
+                self.interaction.snapshot(node);
+            }
+        }
         WidgetGraphSnapshot {
             root: self.root,
-            nodes: self.nodes.clone(),
+            nodes,
             stack_hosts,
         }
     }
 
     fn hit_test(&self, point: Point) -> Option<WidgetId> {
-        self.hit_test_node(self.root, point)
+        self.hit_test_node(self.root, point.into())
     }
 
     fn hit_test_within(&self, widget_id: WidgetId, point: Point) -> Option<WidgetId> {
-        self.hit_test_node(widget_id, point)
+        self.hit_test_node(widget_id, point.into())
     }
 
     fn path_to(&self, target: WidgetId) -> Option<Vec<WidgetId>> {
@@ -6120,7 +6238,9 @@ impl WidgetGraph {
         };
 
         let surface_options = pod.current_stack_surface_options();
-        let layer_options = pod.current_layer_options();
+        let presentation_transform = pod.presentation_transform();
+        let requested_layer = pod.requested_layer_options();
+        let layer_options = requested_layer.for_boundary(presentation_transform);
         let emits_layer = layer_options.emits_layer();
         if layer_options.composition_mode == LayerCompositionMode::Scroll {
             self.scroll_containers.insert(id);
@@ -6159,7 +6279,6 @@ impl WidgetGraph {
         };
 
         let local_bounds = pod.bounds();
-        let presentation_transform = pod.presentation_transform();
         let inverse_presentation_transform = if presentation_transform.is_identity() {
             Some(Transform::IDENTITY)
         } else {
@@ -6202,7 +6321,12 @@ impl WidgetGraph {
             is_stack_host,
             is_stack_surface,
             hit_test,
-            hit_test_self: pod.current_hit_test_self(),
+            hit_test_self: self.interaction.collect(
+                pod,
+                local_bounds,
+                requested_layer.emits_layer(),
+                self.frame_time,
+            ),
             stack_order_policy: resolved_policy,
             accepts_focus: !inert && pod.accepts_focus(),
             focused: Some(id) == focused_widget,
@@ -6244,19 +6368,39 @@ impl WidgetGraph {
         self.nodes[index].children = children;
     }
 
-    fn hit_test_node(&self, widget_id: WidgetId, point: Point) -> Option<WidgetId> {
+    fn hit_test_node(&self, widget_id: WidgetId, point: HitPoint) -> Option<WidgetId> {
         self.hit_test_index(*self.index.get(&widget_id)?, point)
     }
 
-    fn hit_test_index(&self, index: usize, point: Point) -> Option<WidgetId> {
+    fn hit_test_index(&self, index: usize, point: HitPoint) -> Option<WidgetId> {
         let node = &self.nodes[index];
         let widget_id = node.id;
-        if !node.hit_test || !node.geometry.input_bounds.contains(point) {
+        if !node.hit_test {
             return None;
         }
-        let local_point = node.inverse_presentation_transform?.transform_point(point);
-        if !node.local_bounds.contains(local_point) {
+        let point = self.interaction.enter(widget_id, point)?;
+        if !node.geometry.input_bounds.contains(point.source) {
             return None;
+        }
+        let local_point = node
+            .inverse_presentation_transform?
+            .transform_point(point.source);
+        let inside = node.local_bounds.contains(local_point);
+        let own = || {
+            (node.hit_test_self
+                && self
+                    .interaction
+                    .self_region(widget_id)
+                    .map_or(inside, |r| r.contains(local_point)))
+            .then_some(widget_id)
+        };
+        if node.children.is_empty()
+            || !self
+                .interaction
+                .child_region(widget_id)
+                .map_or(inside, |r| r.contains(local_point))
+        {
+            return own();
         }
 
         if node.is_stack_host {
@@ -6267,7 +6411,9 @@ impl WidgetGraph {
                         continue;
                     }
                     tested_surfaces.insert(surface_id);
-                    if let Some(hit) = self.hit_test_node(surface_id, point) {
+                    if self.permits_descendant(surface_id, point.window)
+                        && let Some(hit) = self.hit_test_node(surface_id, point)
+                    {
                         return Some(hit);
                     }
                 }
@@ -6284,7 +6430,7 @@ impl WidgetGraph {
                 }
             }
 
-            return node.hit_test_self.then_some(widget_id);
+            return own();
         }
 
         // In preorder, the last child is exactly N slots ahead iff the
@@ -6293,7 +6439,11 @@ impl WidgetGraph {
         let last = index + node.children.len();
         if node.children.last() == Some(&self.nodes[last].id) {
             for child in (index + 1..=last).rev() {
-                if self.nodes[child].geometry.input_bounds.contains(point)
+                if (self.interaction.has_projections()
+                    || self.nodes[child]
+                        .geometry
+                        .input_bounds
+                        .contains(point.source))
                     && let Some(hit) = self.hit_test_index(child, point)
                 {
                     return Some(hit);
@@ -6307,7 +6457,7 @@ impl WidgetGraph {
             }
         }
 
-        node.hit_test_self.then_some(widget_id)
+        own()
     }
 }
 
@@ -6349,6 +6499,7 @@ fn transform_bits(transform: Transform) -> [u32; 6] {
     ]
 }
 
+#[derive(Default)]
 struct EventRouteResult {
     path: Vec<WidgetId>,
     effects: EventEffects,
@@ -6526,13 +6677,13 @@ fn collect_dirty_regions<F>(
     viewport: Size,
     invalidations: &[InvalidationRequest],
     repainted: bool,
-    default_region_for: F,
+    region_for: F,
 ) -> Vec<DirtyRegion>
 where
     F: FnMut(&InvalidationRequest) -> Rect,
 {
     let viewport_rect = Rect::from_origin_size(Point::ZERO, viewport);
-    let mut default_region_for = default_region_for;
+    let mut region_for = region_for;
 
     if invalidations.is_empty() {
         return if repainted {
@@ -6543,14 +6694,7 @@ where
     }
     let mut dirty_regions: Vec<_> = invalidations
         .iter()
-        .map(|request| {
-            DirtyRegion::new(
-                request
-                    .region
-                    .unwrap_or_else(|| default_region_for(request)),
-                request.kind,
-            )
-        })
+        .map(|request| DirtyRegion::new(region_for(request), request.kind))
         .collect();
 
     if repainted
@@ -6612,45 +6756,84 @@ enum HitTestCompositionPhase {
     Effect,
 }
 
+// A floating surface can extend beyond its owner's layout rectangle.
+// Test each candidate in its own space. A rejected corner or shadow must
+// continue the search through lower siblings in the same phase.
 fn scene_hit_test_for_phase(
     scene: &Scene,
     point: Point,
+    scene_point: Point,
     target_phase: HitTestCompositionPhase,
     inherited_phase: HitTestCompositionPhase,
+    graph: &WidgetGraph,
+    root: &mut WidgetPod,
 ) -> Option<WidgetId> {
+    if !scene.has_floating_layers() {
+        return None;
+    }
     for command in scene.commands().iter().rev() {
         if let SceneCommand::DrawCustomShader {
             input: Some(input),
             rect,
             ..
         } = command
-            && rect.contains(point)
-            && let Some(hit) = scene_hit_test_for_phase(input, point, target_phase, inherited_phase)
+            && rect.contains(scene_point)
+            && let Some(hit) = scene_hit_test_for_phase(
+                input,
+                point,
+                scene_point,
+                target_phase,
+                inherited_phase,
+                graph,
+                root,
+            )
         {
             return Some(hit);
         }
         let SceneCommand::Layer(layer) = command else {
             continue;
         };
-
-        let layer_phase = next_hit_test_phase(inherited_phase, layer.descriptor.composition_mode);
-        if !layer.descriptor.paint_bounds.contains(point) {
+        let phase = next_hit_test_phase(inherited_phase, layer.descriptor.composition_mode);
+        if !layer.scene.has_floating_layers() && phase != target_phase {
             continue;
         }
-        if !layer.descriptor.hit_test {
+        let id = layer.widget_id();
+        let Some(local) = graph.window_to_widget(id, point) else {
+            continue;
+        };
+        if !layer.descriptor.hit_test || !layer.descriptor.paint_bounds.contains(local) {
             continue;
         }
-
-        if let Some(hit) = scene_hit_test_for_phase(&layer.scene, point, target_phase, layer_phase)
+        if let Some(hit) =
+            scene_hit_test_for_phase(&layer.scene, point, local, target_phase, phase, graph, root)
         {
             return Some(hit);
         }
-
-        if layer_phase == target_phase {
-            return Some(layer.widget_id());
+        if phase != target_phase
+            || !graph.node(id).is_some_and(|node| node.hit_test)
+            || !graph.permits_descendant(id, point)
+            || !root.layer_composition_mode_for(id).is_some_and(|mode| {
+                matches!(
+                    mode,
+                    LayerCompositionMode::Effect | LayerCompositionMode::Overlay
+                ) && next_hit_test_phase(inherited_phase, mode) == target_phase
+            })
+        {
+            continue;
+        }
+        if let Some(hit) = graph.hit_test_within(id, point) {
+            return Some(hit);
+        }
+        if graph.node(id).is_some_and(|node| node.hit_test_self)
+            && graph
+                .interaction
+                .self_region(id)
+                .is_none_or(|region| region.contains(local))
+            && root.layer_hit_test_for(id, local).unwrap_or(true)
+        {
+            return Some(id);
         }
     }
-
     None
 }
 

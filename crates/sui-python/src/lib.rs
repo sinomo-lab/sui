@@ -2538,6 +2538,54 @@ enum PyWidgetKind {
 
 #[pymethods]
 impl PyWidget {
+    pub fn transformed(&self, transform: PyTransform) -> PyResult<Self> {
+        Ok(Self::from_binding(
+            self.binding_widget()?.transformed(transform.into()),
+        ))
+    }
+
+    pub fn with_hit_test(&self, test: Py<PyAny>) -> PyResult<Self> {
+        Ok(Self::from_binding(self.binding_widget()?.with_hit_test(
+            move |bounds, point| {
+                Python::attach(|py| {
+                    test.bind(py)
+                        .call1((PyRect::from(bounds), PyPoint::from(point)))
+                        .and_then(|v| v.extract::<bool>())
+                        .map_err(|e| foreign_py_error(py, e))
+                })
+            },
+        )))
+    }
+
+    pub fn with_coordinate_map(&self, to_input: Py<PyAny>, to_output: Py<PyAny>) -> PyResult<Self> {
+        fn mapper(
+            f: Py<PyAny>,
+        ) -> impl Fn(Rect, sui_crate::Point) -> ForeignCallbackResult<sui_crate::Point> {
+            move |bounds, point| {
+                Python::attach(|py| {
+                    let [x, y] = f
+                        .bind(py)
+                        .call1((PyRect::from(bounds), PyPoint::from(point)))
+                        .and_then(|v| v.extract::<[f32; 2]>())
+                        .and_then(|pair| {
+                            if pair.iter().all(|n| n.is_finite()) {
+                                Ok(pair)
+                            } else {
+                                Err(PyValueError::new_err(
+                                    "coordinate map must return two finite numbers",
+                                ))
+                            }
+                        })
+                        .map_err(|e| foreign_py_error(py, e))?;
+                    Ok(sui_crate::Point::new(x, y))
+                })
+            }
+        }
+        let child = self
+            .binding_widget()?
+            .with_coordinate_map(mapper(to_input), mapper(to_output));
+        Ok(Self::from_binding(child))
+    }
     fn __repr__(&self) -> String {
         match &self.kind {
             PyWidgetKind::Binding(widget) => {

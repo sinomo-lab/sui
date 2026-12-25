@@ -739,7 +739,8 @@ impl SolidVertex {
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct ExtendedQuadInstance {
     pub(crate) ndc_min: [f32; 2],
-    pub(crate) ndc_max: [f32; 2],
+    // Opposite corner and the two cross-axis components of the quad.
+    pub(crate) ndc_extent: [f32; 4],
     pub(crate) local_min: [f32; 2],
     pub(crate) local_max: [f32; 2],
     pub(crate) color: [f32; 4],
@@ -754,7 +755,8 @@ pub(crate) struct ExtendedQuadInstance {
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct AnalyticQuadInstance {
     pub(crate) ndc_min: [f32; 2],
-    pub(crate) ndc_max: [f32; 2],
+    // Opposite corner and the two cross-axis components of the quad.
+    pub(crate) ndc_extent: [f32; 4],
     pub(crate) scene_min: [f32; 2],
     pub(crate) scene_max: [f32; 2],
     pub(crate) color: [f32; 4],
@@ -765,7 +767,7 @@ pub(crate) struct AnalyticQuadInstance {
 impl AnalyticQuadInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         1 => Float32x2,
-        2 => Float32x2,
+        2 => Float32x4,
         3 => Float32x2,
         4 => Float32x2,
         5 => Float32x4,
@@ -785,7 +787,7 @@ impl AnalyticQuadInstance {
 impl ExtendedQuadInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
         1 => Float32x2,
-        2 => Float32x2,
+        2 => Float32x4,
         3 => Float32x2,
         4 => Float32x2,
         5 => Float32x4,

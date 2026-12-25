@@ -89,6 +89,27 @@ type JsFileDialogCallback<'env> = Function<'env, FnArgs<(Option<Vec<String>>, Op
 type JsArrangeCallback<'env> =
     Function<'env, FnArgs<(JsRect, Vec<JsSize>)>, Vec<ClassInstance<'env, JsRect>>>;
 
+type JsPointMap<'env> = Function<'env, FnArgs<(JsRect, JsPoint)>, Vec<f64>>;
+
+fn point_callback(
+    env: JsEnvHandle,
+    callback: JsPointMap<'_>,
+) -> Result<impl Fn(Rect, sui_crate::Point) -> ForeignCallbackResult<sui_crate::Point> + use<>> {
+    let callback = callback.create_ref()?;
+    Ok(move |bounds, point| {
+        let coords = callback
+            .borrow_back(&env.to_env())
+            .and_then(|f| f.call(FnArgs::from((JsRect::from(bounds), JsPoint::from(point)))))
+            .map_err(foreign_js_error)?;
+        let [x, y] = coords.as_slice() else {
+            return Err(ForeignCallbackFailure::new(
+                "coordinate map must return [x, y]",
+            ));
+        };
+        Ok(sui_crate::Point::new(*x as f32, *y as f32))
+    })
+}
+
 #[napi(js_name = "Point")]
 #[derive(Debug, Clone, Copy)]
 pub struct JsPoint {
@@ -2629,6 +2650,46 @@ enum JsWidgetKind {
 
 #[napi]
 impl JsWidget {
+    #[napi]
+    pub fn transformed(&self, transform: &JsTransform) -> Result<Self> {
+        Ok(Self::from_binding(
+            self.binding_widget()?.transformed((*transform).into()),
+        ))
+    }
+
+    #[napi(js_name = "withHitTest")]
+    pub fn with_hit_test(
+        &self,
+        env: Env,
+        test: Function<'_, FnArgs<(JsRect, JsPoint)>, bool>,
+    ) -> Result<Self> {
+        let env = JsEnvHandle::from_env(env);
+        let test = test.create_ref()?;
+        Ok(Self::from_binding(self.binding_widget()?.with_hit_test(
+            move |bounds, point| {
+                test.borrow_back(&env.to_env())
+                    .and_then(|f| {
+                        f.call(FnArgs::from((JsRect::from(bounds), JsPoint::from(point))))
+                    })
+                    .map_err(foreign_js_error)
+            },
+        )))
+    }
+
+    #[napi(js_name = "withCoordinateMap")]
+    pub fn with_coordinate_map(
+        &self,
+        env: Env,
+        to_input: JsPointMap<'_>,
+        to_output: JsPointMap<'_>,
+    ) -> Result<Self> {
+        let env = JsEnvHandle::from_env(env);
+        let child = self.binding_widget()?.with_coordinate_map(
+            point_callback(env, to_input)?,
+            point_callback(env, to_output)?,
+        );
+        Ok(Self::from_binding(child))
+    }
     #[napi(constructor)]
     pub fn new(env: Env, callbacks: Object<'_>, children: Option<Array<'_>>) -> Result<Self> {
         Ok(Self {

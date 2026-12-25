@@ -735,6 +735,13 @@ class Widget:
         callbacks: object,
         children: Sequence[Widget] | None = ...,
     ) -> Self: ...
+    def transformed(self, transform: Transform) -> Widget: ...
+    def with_hit_test(self, test: Callable[[Rect, Point], bool]) -> Widget: ...
+    def with_coordinate_map(
+        self,
+        to_input: Callable[[Rect, Point], tuple[float, float]],
+        to_output: Callable[[Rect, Point], tuple[float, float]],
+    ) -> Widget: ...
 
 
 @final

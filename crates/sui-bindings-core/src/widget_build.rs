@@ -2794,6 +2794,13 @@ impl BindingWidget {
                 let child = child.into_runtime_widget(errors.with_theme(theme.clone()));
                 BindingRuntimeWidget::new(ThemeScope::new(theme.source(), child))
             }
+            BindingWidgetKind::Geometry { child, geometry } => {
+                BindingRuntimeWidget::new(crate::interaction::GeometryHost::new(
+                    child.into_runtime_widget(errors.clone()),
+                    geometry.clone(),
+                    errors.errors.clone(),
+                ))
+            }
             BindingWidgetKind::ShaderEffect { child, shader } => BindingRuntimeWidget::new(
                 sui::ShaderEffect::new(shader.clone())
                     .child(child.into_runtime_widget(errors.clone())),

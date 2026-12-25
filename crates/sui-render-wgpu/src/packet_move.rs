@@ -251,6 +251,7 @@ fn same_state_elsewhere(built: &ResolvedRasterState, now: &ResolvedRasterState) 
     built.current_transform.is_identity()
         && now.current_transform.is_identity()
         && built.text_raster_transform == now.text_raster_transform
+        && built.stencil_rect_clips == now.stencil_rect_clips
         && built.text_lcd_allowed == now.text_lcd_allowed
         && built.transform_stack == now.transform_stack
         && built.text_render_policy == now.text_render_policy

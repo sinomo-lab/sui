@@ -272,6 +272,7 @@ pub(crate) struct ScissorRect {
 pub(crate) struct SceneRasterState {
     pub(crate) current_transform: Transform,
     pub(crate) text_raster_transform: Transform,
+    pub(crate) stencil_rect_clips: bool,
     pub(crate) text_background: crate::text_background::TextBackground,
     pub(crate) text_lcd_allowed: bool,
     pub(crate) pixel_snap_offset: Vector,
@@ -290,6 +291,7 @@ impl SceneRasterState {
         Self {
             current_transform: Transform::IDENTITY,
             text_raster_transform: Transform::IDENTITY,
+            stencil_rect_clips: false,
             text_background: Default::default(),
             text_lcd_allowed: true,
             pixel_snap_offset: Vector::ZERO,
@@ -311,6 +313,7 @@ impl SceneRasterState {
         let mut state = Self::new(draw_ops);
         state.current_transform = resolved.current_transform;
         state.text_raster_transform = resolved.text_raster_transform;
+        state.stencil_rect_clips = resolved.stencil_rect_clips;
         state.text_background = resolved.text_background.clone();
         state.text_lcd_allowed = resolved.text_lcd_allowed;
         state.pixel_snap_offset = resolved.pixel_snap_offset;
@@ -404,7 +407,7 @@ impl SceneRasterState {
 
     pub(crate) fn push_transform(&mut self, transform: Transform) {
         self.transform_stack.push(self.current_transform);
-        self.current_transform = self.current_transform.then(transform);
+        self.current_transform = transform.then(self.current_transform);
     }
 
     pub(crate) fn pop_transform(&mut self) {

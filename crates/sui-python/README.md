@@ -583,8 +583,36 @@ In a custom paint callback, use `paint.draw_shader_rect(paint.bounds, shader)`
 to draw a procedural rectangle. A direct draw can use images from
 `paint.rgba_image`. For `shader_effect`, use app-registered handles.
 
-The filter changes the appearance of the original child. Layout, input and
-accessibility continue to use the original bounds. See the [WGSL
+A color filter keeps the child's input geometry by default. If the shader
+moves pixels, pair its sampling function with a reverse mapping. For
+example, a horizontal mirror is its own inverse.
+
+```python
+flip = sui.Shader.wgsl(
+    "fn shade(uv: vec2f) -> vec4f { return sample_child(vec2f(1.0 - uv.x, uv.y)); }"
+)
+
+def mirror(bounds, point):
+    return (2 * bounds.x + bounds.width - point.x, point.y)
+
+editor = sui.text_area("Console").with_coordinate_map(mirror, mirror)
+mirrored = sui.shader_effect(editor, flip)
+```
+
+`with_coordinate_map(to_input, to_output)` uses logical points in the same
+space as the bounds. Return a finite `(x, y)` pair, even outside the
+rectangle during capture. The first function maps events to the source.
+The second places accessibility nodes and the IME caret on screen.
+
+Use `widget.with_hit_test(predicate)` to mask a whole subtree. The
+predicate receives the bounds and the point. A false result lets widgets
+behind it receive the hit. Place the mask outside the effect to test the
+displayed shape. Keep callbacks synchronous and free of side effects.
+For a simple offset, `widget.transformed(sui.Transform.translation(12, 0))`
+moves pixels and input together without a callback. Transforms use the
+top left as origin.
+
+See the [WGSL
 interface](https://github.com/sinomo-lab/sui/blob/main/docs/api/shaders.md) for color conventions,
 resource limits and caching. Only use application-controlled shader source.
 

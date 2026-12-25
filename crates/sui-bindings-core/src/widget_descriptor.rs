@@ -672,6 +672,10 @@ impl fmt::Debug for BindingWidget {
                 .debug_struct("BindingWidget::ThemeScope")
                 .field("child", child)
                 .finish(),
+            BindingWidgetKind::Geometry { child, .. } => f
+                .debug_tuple("BindingWidget::Geometry")
+                .field(child)
+                .finish(),
             BindingWidgetKind::ShaderEffect { child, .. } => f
                 .debug_struct("BindingWidget::ShaderEffect")
                 .field("child", child)
@@ -1437,6 +1441,10 @@ pub(crate) enum BindingWidgetKind {
     ThemeScope {
         child: BindingWidget,
         theme: BindingTheme,
+    },
+    Geometry {
+        child: BindingWidget,
+        geometry: crate::interaction::Geometry,
     },
     ShaderEffect {
         child: BindingWidget,

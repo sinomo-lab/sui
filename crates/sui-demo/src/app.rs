@@ -6598,6 +6598,55 @@ final_max_luminance={final_max_luminance}
     }
 
     #[test]
+    fn crt_glass_maps_clicks_to_the_same_character_as_the_flat_screen() -> Result<()> {
+        let mut runtime = build_dev_application_with_initial_demo_and_render_options(
+            Some(CRT_TAB_LABEL),
+            default_render_options(),
+        )
+        .build()?;
+        let id = runtime.window_ids()[0];
+        runtime.handle_event(
+            id,
+            Event::Window(WindowEvent::Resized(Size::new(1280., 900.))),
+        )?;
+        let frame = runtime.render(id)?;
+        let find = |name: &str| {
+            frame
+                .semantics
+                .iter()
+                .find(|n| n.name.as_deref() == Some(name))
+                .unwrap()
+        };
+        let editor = find("Terminal buffer").id;
+        let scan = center_of(find("SCAN").bounds);
+        let bounds = runtime
+            .widget_graph(id)?
+            .nodes
+            .into_iter()
+            .find(|node| node.id == editor)
+            .unwrap()
+            .local_bounds;
+        let corner = Point::new(bounds.x() + 2., bounds.y() + 2.);
+        assert_ne!(runtime.hit_test(id, corner)?, Some(editor));
+        let flat = Point::new(bounds.x() + 36., bounds.y() + 36.);
+        let curved = runtime.widget_to_window(id, editor, flat)?.unwrap();
+        assert!(curved.x > flat.x + 2. && curved.y > flat.y + 2.);
+        let click = |runtime: &mut Runtime, position| -> Result<usize> {
+            click_runtime_point(runtime, id, position);
+            let frame = runtime.render(id)?;
+            assert_eq!(runtime.focused_widget(id)?, Some(editor));
+            let node = frame.semantics.iter().find(|n| n.id == editor).unwrap();
+            Ok(node.editable_text.as_ref().unwrap().caret_offset)
+        };
+        let caret = click(&mut runtime, curved)?;
+        click_runtime_point(&mut runtime, id, scan);
+        runtime.render(id)?;
+        assert_eq!(runtime.widget_to_window(id, editor, flat)?, Some(flat));
+        assert_eq!(click(&mut runtime, flat)?, caret);
+        Ok(())
+    }
+
+    #[test]
     fn crt_monitor_filters_a_live_editor_and_keeps_edits_across_tabs() -> Result<()> {
         let app = TestApp::new(|| build_dev_application().build())?;
         let window = app.main_window()?;

@@ -271,6 +271,41 @@ export function createApi(native, host) {
     },
   });
 
+  // These return values participate in picking a target immediately. Report
+  // malformed results through the same handler as thrown widget callbacks.
+  const nativeHitTest = Widget.prototype.withHitTest;
+  const nativeCoordinateMap = Widget.prototype.withCoordinateMap;
+
+  function guardGeometry(callback, valid, expected) {
+    checkCallback(callback);
+    return guard((bounds, point) => {
+      const result = callback(bounds, point);
+      if (!valid(result)) {
+        if (result != null && typeof result.then === "function") {
+          track(result);
+        }
+        throw new TypeError(`geometry callback must return ${expected} synchronously`);
+      }
+      return result;
+    });
+  }
+
+  Widget.prototype.withHitTest = function (test) {
+    const predicate = guardGeometry(test, value => typeof value === "boolean", "a boolean");
+    return nativeHitTest.call(this, predicate);
+  };
+
+  function guardPointMap(map) {
+    const finite = n => typeof n === "number" && Number.isFinite(Math.fround(n));
+    return guardGeometry(map,
+      p => Array.isArray(p) && p.length === 2 && finite(p[0]) && finite(p[1]),
+      "two finite coordinates [x, y]");
+  }
+
+  Widget.prototype.withCoordinateMap = function (toInput, toOutput) {
+    return nativeCoordinateMap.call(this, guardPointMap(toInput), guardPointMap(toOutput));
+  };
+
   // ---- Builders return `this` -----------------------------------------
 
   function chain(Class, names) {

@@ -885,6 +885,20 @@ impl SceneCommand {
         scene.has_layers().then(|| Arc::make_mut(scene))
     }
 
+    // Derived enclosing rectangles follow a moving descendant. Preserve
+    // bounds that a custom scene producer set independently of its content.
+    fn refresh_layer_bounds(&mut self, previous: (Option<Rect>, Option<Rect>)) {
+        if let Self::Layer(layer) = self {
+            let desc = &mut layer.descriptor;
+            if desc.content_bounds == previous.0.unwrap_or(desc.bounds) {
+                desc.content_bounds = layer.scene.content_bounds().unwrap_or(desc.bounds);
+            }
+            if desc.paint_bounds == previous.1.unwrap_or(desc.bounds) {
+                desc.paint_bounds = layer.scene.paint_bounds().unwrap_or(desc.bounds);
+            }
+        }
+    }
+
     /// Returns the command category used in diagnostic breakdowns and snapshots.
     ///
     /// Both image rectangles and image quads are grouped under `DrawImage`.
@@ -1078,6 +1092,12 @@ impl Scene {
         self.bounds.has_layers
     }
 
+    /// Whether a layer in this scene or a nested scene floats above normal
+    /// content. Ordinary retained layers need no separate hit-test pass.
+    pub fn has_floating_layers(&self) -> bool {
+        self.bounds.has_floating_layers
+    }
+
     pub fn visit_layers(&self, visitor: &mut dyn FnMut(&SceneLayer)) {
         if !self.has_layers() {
             return;
@@ -1101,7 +1121,9 @@ impl Scene {
                 visitor(layer);
             }
             if let Some(scene) = command.nested_layers_mut() {
+                let previous = (scene.content_bounds(), scene.paint_bounds());
                 scene.visit_layers_mut(visitor);
+                command.refresh_layer_bounds(previous);
             }
         }
         self.rebuild_bounds();
@@ -1141,11 +1163,15 @@ impl Scene {
                 && layer.widget_id() == widget_id
             {
                 edit(layer);
-            } else if !command
-                .nested_layers_mut()
-                .is_some_and(|scene| scene.edit_layer(widget_id, edit))
-            {
-                continue;
+            } else {
+                let Some(nested) = command.nested_layers_mut() else {
+                    continue;
+                };
+                let previous = (nested.content_bounds(), nested.paint_bounds());
+                if !nested.edit_layer(widget_id, edit) {
+                    continue;
+                }
+                command.refresh_layer_bounds(previous);
             }
             self.rebuild_bounds();
             return true;
@@ -1208,6 +1234,18 @@ impl Scene {
 
     pub fn translate_layer(&mut self, widget_id: WidgetId, delta: Vector) -> bool {
         self.edit_layer(widget_id, &mut |layer| layer.translate(delta))
+    }
+
+    /// Update presentation while preserving the current content bounds,
+    /// including any changes to nested layers earlier in the frame.
+    pub fn set_layer_properties(
+        &mut self,
+        widget_id: WidgetId,
+        properties: LayerProperties,
+    ) -> bool {
+        self.edit_layer(widget_id, &mut |layer| {
+            layer.descriptor.properties = properties
+        })
     }
 
     pub fn replace_layer_descriptor(
@@ -1278,6 +1316,7 @@ struct SceneBoundsSummary {
     /// Whether any of the commands pushes a transform.
     transformed: bool,
     has_layers: bool,
+    has_floating_layers: bool,
 }
 
 impl SceneBoundsSummary {
@@ -1287,6 +1326,7 @@ impl SceneBoundsSummary {
         self.state.clip_stack.clear();
         self.transformed = false;
         self.has_layers = false;
+        self.has_floating_layers = false;
         self.content = None;
         self.paint = None;
     }
@@ -1301,13 +1341,22 @@ impl SceneBoundsSummary {
 
     fn push(&mut self, command: &SceneCommand) {
         self.transformed |= matches!(command, SceneCommand::PushTransform { .. });
-        self.has_layers |= match command {
-            SceneCommand::Layer(_) => true,
+        match command {
+            SceneCommand::Layer(layer) => {
+                self.has_layers = true;
+                self.has_floating_layers |= matches!(
+                    layer.descriptor.composition_mode,
+                    LayerCompositionMode::Effect | LayerCompositionMode::Overlay
+                ) || layer.scene.has_floating_layers();
+            }
             SceneCommand::DrawCustomShader {
                 input: Some(input), ..
-            } => input.has_layers(),
-            _ => false,
-        };
+            } => {
+                self.has_layers |= input.has_layers();
+                self.has_floating_layers |= input.has_floating_layers();
+            }
+            _ => {}
+        }
         let (content, paint) = self.state.command_bounds(command);
         Self::include(&mut self.content, content);
         Self::include(&mut self.paint, paint);
@@ -1318,6 +1367,7 @@ impl SceneBoundsSummary {
         debug_assert!(other.state.is_balanced());
         self.transformed |= other.transformed;
         self.has_layers |= other.has_layers;
+        self.has_floating_layers |= other.has_floating_layers;
         Self::include(&mut self.content, other.content);
         Self::include(&mut self.paint, other.paint);
     }
@@ -1397,7 +1447,7 @@ impl SceneBoundsState {
             }
             SceneCommand::PushTransform { transform } => {
                 self.transform_stack.push(self.transform);
-                self.transform = self.transform.then(*transform);
+                self.transform = transform.then(self.transform);
                 (None, None)
             }
             SceneCommand::PopTransform => {
@@ -1408,8 +1458,8 @@ impl SceneBoundsState {
                 (None, None)
             }
             SceneCommand::Layer(layer) => self.apply_distinct_rects(
-                layer.descriptor.content_bounds,
-                layer.descriptor.paint_bounds,
+                layer.descriptor.presented_content_bounds(),
+                layer.descriptor.presented_paint_bounds(),
             ),
             SceneCommand::FillRoundedRect { rect, shadow, .. } => {
                 let bounds = match shadow {
@@ -1466,7 +1516,7 @@ impl SceneBoundsState {
 impl SceneLayer {
     fn translate(&mut self, delta: Vector) {
         self.descriptor = self.descriptor.clone().translate(delta);
-        Arc::make_mut(&mut self.scene).translate(delta);
+        Arc::make_mut(&mut self.scene).translate_in_parent_space(delta);
     }
 }
 
@@ -2045,6 +2095,46 @@ mod tests {
         assert_eq!(visited, [id]);
         flat.clear();
         assert!(!flat.has_layers());
+    }
+
+    #[test]
+    fn nested_layer_updates_preserve_earlier_motion_and_refresh_floating_summary() {
+        let outer = WidgetId::new(1);
+        let inner = WidgetId::new(2);
+        let b = Rect::new(3., 4., 10., 20.);
+        let child = SceneLayer::new(inner, b, Scene::new());
+        let mut parent = Scene::new();
+        parent.push(SceneCommand::Layer(child));
+        let mut scene = Scene::new();
+        scene.push(SceneCommand::Layer(SceneLayer::new(outer, b, parent)));
+        let old = scene.clone();
+        assert!(!scene.has_floating_layers());
+        let translate = |x| LayerProperties::default().with_translation(Vector::new(x, 0.));
+        assert!(scene.set_layer_properties(inner, translate(12.)));
+        assert!(scene.set_layer_properties(outer, translate(8.)));
+        assert_eq!(
+            scene.paint_bounds(),
+            Some(b.translate(Vector::new(20., 0.)))
+        );
+        scene.visit_layers_mut(&mut |layer| {
+            if layer.widget_id() == inner {
+                layer.descriptor.properties = translate(20.);
+                layer.descriptor.composition_mode = LayerCompositionMode::Overlay;
+            }
+        });
+        assert_eq!(
+            scene.content_bounds(),
+            Some(b.translate(Vector::new(28., 0.)))
+        );
+        assert!(scene.has_floating_layers());
+        assert_eq!(old.paint_bounds(), Some(b));
+        assert!(!old.has_floating_layers());
+        let mut appended = old.clone();
+        let spare = appended.append_recycling(scene).unwrap();
+        assert!(appended.has_floating_layers());
+        assert!(!spare.has_floating_layers());
+        appended.clear();
+        assert!(!appended.has_floating_layers());
     }
 
     #[test]

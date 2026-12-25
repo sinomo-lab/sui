@@ -17,6 +17,7 @@ mod events;
 mod foreign_widget;
 mod graphics;
 mod handles;
+mod interaction;
 mod interop;
 mod layout;
 mod messages;

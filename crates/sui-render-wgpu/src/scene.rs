@@ -519,7 +519,22 @@ impl SceneDrawOpBuilder<'_> {
                 Ok(())
             }
             SceneCommand::PushClip { rect } => {
-                state.push_clip(*rect);
+                // A rotated rectangle needs a stencil just like an explicit
+                // clip path. Layer-local packets also carry a transform
+                // that will be applied after raster preparation.
+                if state.stencil_rect_clips
+                    || state.current_transform.xy != 0.
+                    || state.current_transform.yx != 0.
+                {
+                    state.push_clip_path(
+                        &sui_core::Path::rect(*rect),
+                        viewport,
+                        draw_ops,
+                        &mut self.clip_scratch_vertices,
+                    )?;
+                } else {
+                    state.push_clip(*rect);
+                }
                 diagnostics.rect_command_count += 1;
                 Ok(())
             }

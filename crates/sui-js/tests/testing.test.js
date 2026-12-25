@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backend, sui } from "./support.js";
+import { backend, capturingErrors, sui } from "./support.js";
 
 function start(root, width = 320, height = 200) {
   const window = new sui.Window("Helpers").setInitialSize(new sui.Size(width, height)).root(root);
@@ -165,4 +165,71 @@ test("a shader effect keeps the child's state and input bindings", () => {
   source.set("after");
   running.drain();
   assert.equal(running.render().getOne({ role: "button" }).name, "after");
+});
+
+test("mapped widget geometry routes hits before delivery and keeps child coordinates", () => {
+  const hits = [];
+  function field(name) {
+    return new sui.Widget({
+      measure: (c) => c.clamp(new sui.Size(100, 50)),
+      semantics: (s) => s.node("button", name),
+      event(event) {
+        if (event.kind === "pointer" && event.action === "down") {
+          hits.push([name, event.position.x]);
+          return true;
+        }
+      },
+    });
+  }
+  const front = field("Front")
+    .withHitTest((r, p) => p.x - r.x < 20)
+    .transformed(sui.Transform.translation(50, 0));
+  const stack = new sui.Widget({
+    measure: (c) => c.clamp(new sui.Size(200, 50)),
+    arrange: () => [new sui.Rect(0, 0, 200, 50), new sui.Rect(10, 0, 40, 50)],
+  }, [field("Back"), front]);
+  const mapped = stack.withCoordinateMap(
+    (r, p) => [p.x * p.x / r.width, p.y],
+    (r, p) => [Math.sqrt(p.x * r.width), p.y],
+  );
+  const shader = sui.Shader.wgsl(
+    "fn shade(uv: vec2f) -> vec4f { return sample_child(vec2f(uv.x * uv.x, uv.y)); }",
+  );
+  const running = start(sui.shaderEffect(mapped, shader), 200, 50);
+  const node = running.render().getOne({ name: "Front" });
+  assert.ok(Math.abs(node.bounds.x - Math.sqrt(60 * 200)) < 0.001);
+  for (const x of [120, 130]) {
+    const point = new sui.Point(x, 20);
+    running.handleEvent(sui.Event.pointer("down", point, undefined, undefined, "primary", 1));
+    running.handleEvent(sui.Event.pointer("up", point, undefined, undefined, "primary"));
+  }
+  assert.deepEqual(hits.map(([name]) => name), ["Front", "Back"]);
+  assert.ok(Math.abs(hits[0][1] - 22) < 0.001);
+  assert.ok(Math.abs(hits[1][1] - 84.5) < 0.001);
+});
+
+test("a failed hit predicate or inverse map reports the error without activating the child", async () => {
+  let presses = 0;
+  const field = new sui.Widget({
+    measure: c => c.clamp(new sui.Size(200, 50)),
+    event(event) {
+      if (event.kind === "pointer" && event.action === "down") presses++;
+    },
+  });
+  const errors = await capturingErrors(() => {
+    const roots = [
+      field.withHitTest(() => { throw new Error("broken mask"); }),
+      field.withCoordinateMap(() => [NaN, 10], (_, p) => [p.x, p.y]),
+    ];
+    for (const root of roots) {
+      const running = start(root, 200, 50);
+      running.render();
+      const p = new sui.Point(30, 20);
+      running.handleEvent(sui.Event.pointer("down", p, undefined, undefined, "primary", 1));
+    }
+  });
+  assert.equal(presses, 0);
+  assert.equal(errors.length, 2);
+  assert.equal(errors[0].message, "broken mask");
+  assert.match(errors[1].message, /finite/);
 });

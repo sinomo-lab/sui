@@ -35,7 +35,6 @@ use crate::gpu::NO_CLIP;
 use crate::gpu::SharedRenderer;
 use crate::gpu::SolidVertex;
 use crate::gpu::TextAtlasInstance;
-#[cfg(test)]
 use crate::gpu::Vertex;
 use crate::resources::PreparedFragmentTranslations;
 use crate::retained::RetainedFrameFragment;
@@ -719,6 +718,13 @@ pub(crate) fn prepare_frame_batches(
     prepare_frame_batches_with_analytic_slots(draw_ops, viewport, framebuffer_size, None)
 }
 
+// A diagonal alone loses the orientation of a rotated or sheared quad.
+// Store the other two components as well, keeping one instance per quad.
+fn quad_extent(vertices: &[Vertex; 6]) -> [f32; 4] {
+    let [x, y] = vertices[5].position;
+    [x, y, vertices[2].position[0], vertices[1].position[1]]
+}
+
 pub(crate) fn prepare_frame_batches_with_analytic_slots(
     mut draw_ops: DrawOpArena,
     viewport: Size,
@@ -767,7 +773,7 @@ pub(crate) fn prepare_frame_batches_with_analytic_slots(
                 analytic_vertices.extend(quads.iter().zip(clips.iter().step_by(6)).map(
                     |(vertices, clip)| AnalyticQuadInstance {
                         ndc_min: vertices[0].position,
-                        ndc_max: vertices[5].position,
+                        ndc_extent: quad_extent(vertices),
                         scene_min: vertices[0].tex_coords,
                         scene_max: vertices[5].tex_coords,
                         color: vertices[0].color,
@@ -786,7 +792,7 @@ pub(crate) fn prepare_frame_batches_with_analytic_slots(
                 extended_vertices.extend(quads.iter().zip(clips.iter().step_by(6)).map(
                     |(vertices, clip)| ExtendedQuadInstance {
                         ndc_min: vertices[0].position,
-                        ndc_max: vertices[5].position,
+                        ndc_extent: quad_extent(vertices),
                         local_min: vertices[0].tex_coords,
                         local_max: vertices[5].tex_coords,
                         color: vertices[0].color,
@@ -2132,8 +2138,8 @@ pub(crate) mod transient_vertex_tests {
 
         assert_eq!(std::mem::size_of::<CompactVertex>(), 64);
         assert_eq!(std::mem::size_of::<SolidVertex>(), 40);
-        assert_eq!(std::mem::size_of::<AnalyticQuadInstance>(), 68);
-        assert_eq!(std::mem::size_of::<ExtendedQuadInstance>(), 128);
+        assert_eq!(std::mem::size_of::<AnalyticQuadInstance>(), 76);
+        assert_eq!(std::mem::size_of::<ExtendedQuadInstance>(), 136);
         assert_eq!(std::mem::size_of::<TextAtlasInstance>(), 76);
         assert_eq!(prepared.solid_vertices.len(), 6);
         assert_eq!(prepared.scene_vertices.len(), 0);
