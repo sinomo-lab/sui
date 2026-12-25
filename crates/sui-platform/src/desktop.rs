@@ -3482,7 +3482,7 @@ fn rasterize_svg_window_icon_rgba8(svg: &[u8], size: u32) -> Result<(u32, u32, V
         return Err(Error::new("window icon bitmap size must be non-zero"));
     }
     let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(svg, &options)
+    let tree = resvg::usvg::Tree::from_data(svg, &options, &resvg::usvg::Resolvers::default())
         .map_err(|error| Error::new(format!("failed to parse window icon SVG: {error}")))?;
     let source_size = tree.size();
     let scale = (size as f32 / source_size.width()).min(size as f32 / source_size.height());

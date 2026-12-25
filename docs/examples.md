@@ -5,7 +5,7 @@ exploring the full widget set, testing without a desktop window, and trying the
 native Python and JavaScript bindings. Commands in this catalog run from the
 workspace root unless a section says otherwise.
 
-Rust examples require Rust 1.90 or newer. The desktop examples also need a
+Rust examples require Rust 1.92 or newer. The desktop examples also need a
 working window system and graphics backend supported by `winit` and `wgpu`.
 
 ## Rust facade examples
@@ -219,7 +219,7 @@ and in browsers through a WebAssembly build. It is published on npm as
 application only needs `npm install sinomo-ui`.
 
 The examples in the checkout import the package from `crates/sui-js` itself,
-so they run against an addon built there. Building it needs Rust 1.90 or
+so they run against an addon built there. Building it needs Rust 1.92 or
 newer, Node.js 20.19 or newer with npm, and the napi-rs CLI. Install the
 compatible CLI once, then build and run every example from the workspace
 root:

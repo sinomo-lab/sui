@@ -8,7 +8,7 @@ interactive button. The finished program is also checked into the repository as
 
 You need:
 
-- Rust 1.90 or newer;
+- Rust 1.92 or newer;
 - a desktop supported by `winit` and `wgpu`;
 - the native graphics and window-system libraries normally required by Rust
   desktop applications on your platform.
@@ -33,7 +33,7 @@ Add the registry package to `Cargo.toml` and keep the shorter `sui` crate alias:
 
 ```toml
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
 ```
 
 The Cargo package is named `sinomo-ui`, while the dependency alias is `sui`.

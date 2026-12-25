@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- Rust 1.90 or newer.
+- Rust 1.92 or newer.
 - A platform supported by `winit` and `wgpu` for the default desktop build.
 - A WebAssembly target and Trunk only when building the browser demo.
 
@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
 ```
 
 The left-hand name is intentional. Cargo resolves the `sinomo-ui` package, but

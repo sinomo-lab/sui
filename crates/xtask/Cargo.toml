@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-version = "0.8.2"
+version.workspace = true
 description = "Development and release automation for the SUI workspace."
 authors.workspace = true
 categories.workspace = true
@@ -14,6 +14,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-syn = { version = "3.0.9", features = ["full", "visit"] }
+syn = { version = "3.0.10", features = ["full", "visit"] }
 quote = "1.0.47"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }

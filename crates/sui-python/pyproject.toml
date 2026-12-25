@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.15,<2"]
+requires = ["maturin>=1.17,<2"]
 build-backend = "maturin"
 
 [project]
@@ -49,9 +49,9 @@ exclude = ["python/sinomo_ui/*.pdb"]
 
 [dependency-groups]
 dev = [
-    "maturin>=1.15,<2",
-    "mypy>=1.15",
-    "pytest>=8",
+    "maturin>=1.17,<2",
+    "mypy>=2.5",
+    "pytest>=9.2",
 ]
 
 [tool.pytest.ini_options]

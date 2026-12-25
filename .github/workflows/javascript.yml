@@ -54,7 +54,7 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -81,12 +81,12 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
       - name: Check public TypeScript state types
-        run: npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --skipLibCheck --target ESNext --module NodeNext crates/sui-js/tests/state.types.ts
+        run: npm exec --yes --package=typescript@7.1.2 -- tsc --strict --noEmit --skipLibCheck --target ESNext --module NodeNext crates/sui-js/tests/state.types.ts
 
       - name: Install the WebAssembly target and the matching wasm-bindgen CLI
         shell: bash
@@ -153,7 +153,7 @@ jobs:
         run: cargo build --release --locked -p sinomo-ui-js --target ${{ matrix.target }}
 
       - name: Upload the addon
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: addon-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.library }}
@@ -170,7 +170,7 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -179,15 +179,17 @@ jobs:
           rustup target add wasm32-unknown-unknown
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           cargo install --locked wasm-bindgen-cli --version "$version"
-          curl -sSfL https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz \
-            | tar -xz -C "$RUNNER_TEMP"
-          echo "WASM_OPT=$RUNNER_TEMP/binaryen-version_123/bin/wasm-opt" >> "$GITHUB_ENV"
+          binaryen=version_134.a
+          curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/$binaryen/binaryen-$binaryen-x86_64-linux.tar.gz" -o "$RUNNER_TEMP/binaryen.tar.gz"
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP"
+          echo "WASM_OPT=$RUNNER_TEMP/binaryen-$binaryen/bin/wasm-opt" >> "$GITHUB_ENV"
 
       - name: Build the WebAssembly module
         run: cargo xtask web build --release
 
       - name: Download the addons
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: addon-*
           path: addons
@@ -206,7 +208,7 @@ jobs:
           ls -l dist
 
       - name: Upload the packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: npm-packages
           path: dist/*.tgz
@@ -235,7 +237,7 @@ jobs:
           ref: ${{ env.RELEASE_REF }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
@@ -244,7 +246,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
 
       - name: Download the packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: npm-packages
           path: dist
@@ -296,17 +298,18 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       # Trusted publishing needs npm 11.5.1 or newer.
       - name: Update npm
-        run: npm install --global npm@11
+        run: npm install --global npm@12
 
       - name: Download the packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: npm-packages
           path: dist

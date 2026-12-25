@@ -17,7 +17,7 @@ include focused tests.
 
 ## Development Setup
 
-Install Rust 1.90 or newer, clone the repository, and run:
+Install Rust 1.92 or newer, clone the repository, and run:
 
 ```bash
 cargo check --workspace --all-targets
@@ -35,10 +35,12 @@ Launch the development host and widget book with:
 cargo run -p sinomo-ui-demo
 ```
 
-For the browser build, install the `wasm32-unknown-unknown` target and Trunk:
+The browser demo uses Trunk 0.22.3. Building Trunk from source requires
+Rust 1.96.1 or newer. You can also use a prebuilt Trunk binary.
 
 ```bash
 rustup target add wasm32-unknown-unknown
+cargo install --locked trunk --version 0.22.3
 trunk serve --config crates/sui-demo/web/Trunk.toml
 ```
 

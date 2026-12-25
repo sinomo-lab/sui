@@ -2117,6 +2117,7 @@ pub(crate) fn renderer_samples_persistent_external_texture_updates() {
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let direct_descriptor = registry
         .register_texture(direct_handle, direct_texture)

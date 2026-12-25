@@ -43,14 +43,14 @@ point does not need it.
 
 Building needs:
 
-- Rust 1.90 or newer and Cargo;
+- Rust 1.92 or newer and Cargo;
 - Node.js 20.19 or newer;
 - for the addon: napi-rs CLI 3.x (`npm install --global @napi-rs/cli@3`), and
   for opening windows a desktop supported by SUI's `winit` and `wgpu` backends;
 - for the browser build: the `wasm32-unknown-unknown` Rust target
   (`rustup target add wasm32-unknown-unknown`) and the `wasm-bindgen` CLI
   matching the workspace's `wasm-bindgen` crate
-  (`cargo install wasm-bindgen-cli --version 0.2.130`).
+  (`cargo install wasm-bindgen-cli --version 0.2.131`).
 
 From `crates/sui-js`, build the Node addon:
 

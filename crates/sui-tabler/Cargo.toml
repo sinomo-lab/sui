@@ -23,8 +23,8 @@ sui-runtime = { workspace = true }
 sui-scene = { workspace = true }
 
 [build-dependencies]
-roxmltree = "0.21.2"
-svgtypes = "0.16.1"
+roxmltree = "0.21.3"
+svgtypes = "0.16.2"
 
 [dev-dependencies]
 sui-layout = { workspace = true }

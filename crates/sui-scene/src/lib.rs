@@ -1867,7 +1867,7 @@ impl RegisteredImage {
 
 fn parse_svg_image(svg: &[u8]) -> Result<resvg::usvg::Tree> {
     let options = resvg::usvg::Options::default();
-    resvg::usvg::Tree::from_data(svg, &options)
+    resvg::usvg::Tree::from_data(svg, &options, &resvg::usvg::Resolvers::default())
         .map_err(|err| Error::new(format!("failed to parse SVG image: {err}")))
 }
 

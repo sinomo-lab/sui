@@ -20,8 +20,8 @@ desktop = ["gpu", "dep:sui-platform"]
 
 [dependencies]
 sui = { workspace = true, optional = true }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { workspace = true }
+serde_json = { workspace = true }
 sui-core = { workspace = true }
 sui-layout = { workspace = true }
 sui-reactive = { workspace = true }

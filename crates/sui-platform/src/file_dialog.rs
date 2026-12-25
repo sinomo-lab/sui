@@ -514,6 +514,13 @@ fn prepare_file_dialog(request: FileDialogRequest) -> FileDialogFuture {
     }
 }
 
+#[cfg(any(
+    test,
+    target_arch = "wasm32",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux"
+))]
 async fn await_dialog_with_parent<Parent, Operation>(
     _parent: Parent,
     operation: Operation,

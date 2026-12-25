@@ -606,6 +606,7 @@ impl WgpuRenderer {
                     format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
             self.swapchain_frames.insert(
                 window_id,
@@ -649,6 +650,7 @@ impl WgpuRenderer {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             self.offscreen_targets.insert(
                 window_id,
@@ -698,6 +700,7 @@ impl WgpuRenderer {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             self.intermediate_targets.insert(
                 window_id,
@@ -885,7 +888,7 @@ pub(crate) fn preferred_surface_format(
     formats
         .iter()
         .copied()
-        .find(wgpu::TextureFormat::is_srgb)
+        .find(wgpu::TextureFormat::has_srgb_suffix)
         .or_else(|| formats.first().copied())
 }
 
@@ -903,9 +906,9 @@ pub(crate) fn output_transform_requires_intermediate(strategy: OutputStrategy) -
         OutputStrategy::HdrNativeSurface { .. }
         | OutputStrategy::HdrIntermediateThenToneMap { .. } => true,
         OutputStrategy::WideGamutSurface { format, primaries } => {
-            !format.is_srgb() || !matches!(primaries, DisplayColorPrimaries::Srgb)
+            !format.has_srgb_suffix() || !matches!(primaries, DisplayColorPrimaries::Srgb)
         }
-        OutputStrategy::SdrSurface { format } => !format.is_srgb(),
+        OutputStrategy::SdrSurface { format } => !format.has_srgb_suffix(),
     }
 }
 

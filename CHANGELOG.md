@@ -4,12 +4,26 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## Unreleased
+## [0.9.0] - 2026-12-25
+
+Scrolling, editing long documents and rebuilding a widget tree each frame
+take less CPU work. SUI now reuses clean widget output and skips offscreen
+painting by default. Custom widgets that rely on every paint callback or
+on absolute window coordinates may need changes.
+
+### Upgrading from 0.8.2
+
+- Update the SUI crates together to `0.9.0`. The minimum Rust version is
+  now 1.92, up from 1.90.
+- Read `WidgetPod::bounds()` at run time. It now includes the current scroll
+  displacement and is no longer a `const fn`.
+- If you pass textures or other GPU objects between your code and SUI,
+  update your direct `wgpu` dependency to 31. Linux webview integrations
+  that use GTK types directly should use `gtk` 0.19 with Wry 0.58.
 
 ### Custom widgets and painting
 
-Widgets now reuse clean output and skip offscreen paint by default. A
-container can just arrange children through their pods and call
+Containers can arrange children through their pods and call
 `child.paint(ctx)`. Layout, hit testing and accessibility still cover
 offscreen widgets. Scroll views share a content origin when possible.
 
@@ -31,6 +45,27 @@ offscreen widgets. Scroll views share a content origin when possible.
 - To export a complete scene, use `ctx.with_full_paint(|ctx| child.paint(ctx))`
   or `.viewport_paint(false)` on a `Stack`, `Grid`, `Flex` or
   `RichDocumentView`. These options keep rendering clips in effect.
+
+### Layout, rendering and accessibility
+
+- Flex and grid layouts skip redundant measurements. Use
+  `Grid::natural_cell_widths(true)` for unbreakable content such as groups
+  of controls. Leave it off for wrapping text or when cells must fit
+  narrow columns.
+- Appending to a rich document preserves measurements for unchanged
+  blocks. Scrolling reuses text layouts and glyph data. To propagate
+  movement through each child explicitly, set
+  `ScrollView::local_content_layout(false)`.
+- Replacing part of a widget tree preserves clean sibling output. Building
+  a fresh tree each frame also benefits from smaller controls and reuse of
+  short text measurements and allocation capacity.
+- The renderer batches uploads with draws and renders full SDR frames
+  directly to the swapchain. On Android, first-frame pipeline compilation
+  overlaps initial layout.
+- Hosts can share read-only accessibility snapshots with
+  `Runtime::render_shared` and use `Runtime::refresh_semantics_only` when
+  the accessibility tree is the only pending update. Older snapshots
+  remain valid across frames.
 
 ## [0.8.2] - 2026-12-22
 
@@ -1311,3 +1346,4 @@ Initial public alpha release of the Rust workspace.
 [0.8.0]: https://github.com/sinomo-lab/sui/compare/v0.7.1...v0.8.0
 [0.8.1]: https://github.com/sinomo-lab/sui/compare/v0.8.0...v0.8.1
 [0.8.2]: https://github.com/sinomo-lab/sui/compare/v0.8.1...v0.8.2
+[0.9.0]: https://github.com/sinomo-lab/sui/compare/v0.8.2...v0.9.0

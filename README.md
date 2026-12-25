@@ -25,12 +25,12 @@ beside custom graphics.
 
 ## Quick start
 
-SUI requires Rust 1.90 or newer and the system libraries normally required by
+SUI requires Rust 1.92 or newer and the system libraries normally required by
 `winit` and `wgpu` on the target platform.
 
 ```toml
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
 ```
 
 The package is named `sinomo-ui` because the `sui` registry namespace is

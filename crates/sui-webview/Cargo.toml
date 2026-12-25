@@ -30,6 +30,6 @@ sui = { workspace = true, features = ["desktop"] }
 wry = { workspace = true, features = ["os-webview"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Wry 0.57 uses the GTK 0.18 binding types.
-gtk = "0.18.2"
+# Keep the GTK binding types aligned with Wry.
+gtk = "0.19.0"
 wry = { workspace = true, features = ["os-webview", "x11"] }

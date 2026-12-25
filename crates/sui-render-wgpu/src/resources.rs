@@ -490,6 +490,7 @@ impl WgpuRenderer {
             format: texture_format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self::write_registered_image_texture(
             &shared.queue,
@@ -1145,6 +1146,7 @@ impl FrameResources {
             format: STENCIL_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.stencil = Some(StencilTarget {
@@ -1375,6 +1377,7 @@ fn reuse_or_create_text_atlas_array(
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
     });
     stats.allocate_time_us += started.map_or(0, |s| s.elapsed().as_micros() as u64);
     // Fresh texture subresources are initialized by WGPU before partial

@@ -18,7 +18,7 @@ doctest = false
 
 [dependencies]
 png = { workspace = true }
-exr = "1.74.2"
+exr = "1.74.3"
 sui-avif = { workspace = true }
 sui-core = { workspace = true }
 sui-layout = { workspace = true }

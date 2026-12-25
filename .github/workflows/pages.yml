@@ -30,9 +30,11 @@ jobs:
       - name: Install the WebAssembly target and Trunk
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo install --locked trunk --version 0.21.14
+          cargo install --locked trunk --version 0.22.3
 
       - name: Build the web demo
+        env:
+          TRUNK_TOOLS_WASM_OPT: version_134.a
         run: >-
           trunk build
           --config crates/sui-demo/web/Trunk.toml

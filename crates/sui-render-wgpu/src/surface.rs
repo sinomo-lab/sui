@@ -466,7 +466,7 @@ pub(crate) fn configure_surface_for_strategy(
     {
         config.usage |= wgpu::TextureUsages::COPY_DST;
     }
-    // wgpu 30 configures DXGI's scRGB color space for Rgba16Float in Auto
+    // wgpu configures DXGI's scRGB color space for Rgba16Float in Auto
     // mode. A second SetColorSpace1 here repeats the display update on resize.
     surface.configure(device, &config);
     Ok(config)

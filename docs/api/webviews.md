@@ -14,8 +14,8 @@ Add both packages under their conventional import names:
 
 ```toml
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
-sui-webview = { package = "sinomo-ui-webview", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
+sui-webview = { package = "sinomo-ui-webview", version = "0.9" }
 ```
 
 ## Create and Run

@@ -1,4 +1,4 @@
-trunk-version = "^0.21.0"
+trunk-version = "^0.22.3"
 
 [build]
 target = "index.html"

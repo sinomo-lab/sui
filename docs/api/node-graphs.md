@@ -9,8 +9,8 @@ Add the separate package alongside the SUI facade:
 
 ```toml
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
-sui-nodes = { package = "sinomo-ui-nodes", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
+sui-nodes = { package = "sinomo-ui-nodes", version = "0.9" }
 ```
 
 ## Build a graph

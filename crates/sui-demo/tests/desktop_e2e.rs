@@ -1288,27 +1288,102 @@ fn normalized_semantics_snapshot(nodes: &[SemanticsNode]) -> Vec<String> {
     snapshot
 }
 
-fn normalized_scene_snapshot(scene: &sui::Scene) -> Vec<String> {
-    let mut snapshot = Vec::new();
-    scene.visit_commands(&mut |command| match command {
-        SceneCommand::Layer(layer) => snapshot.push(format!(
-            "Layer|{:?}|{:?}|{:?}|{:?}",
-            layer.descriptor.bounds,
-            layer.descriptor.content_bounds,
-            layer.descriptor.paint_bounds,
-            layer.descriptor.composition_mode,
-        )),
-        SceneCommand::DrawShapedText(text) => snapshot.push(format!(
-            "DrawShapedText|{:?}|{:?}",
-            text.origin, text.bounds,
-        )),
-        SceneCommand::DrawShapedTextWindow(text) => snapshot.push(format!(
-            "DrawShapedTextWindow|{:?}|{:?}|{}..{}",
-            text.origin, text.bounds, text.line_range.start, text.line_range.end,
-        )),
-        other => snapshot.push(format!("{:?}", other)),
-    });
-    snapshot
+fn scroll_paths_match(a: &sui::Path, b: &sui::Path) -> bool {
+    use sui::PathElement::CubicTo;
+
+    // Translating a cached arc rounds its control points before the move.
+    // Drawing it at the destination can round to the adjacent f32 instead.
+    let adjacent = |x: f32, y: f32| {
+        x.is_finite() && y.is_finite() && (x == y || x.next_up() == y || x.next_down() == y)
+    };
+    let control = |p: Point, q: Point| adjacent(p.x, q.x) && adjacent(p.y, q.y);
+    a.bounds() == b.bounds()
+        && a.elements().len() == b.elements().len()
+        && a.elements()
+            .iter()
+            .zip(b.elements())
+            .all(|(a, b)| match (a, b) {
+                (
+                    CubicTo {
+                        ctrl1: a1,
+                        ctrl2: a2,
+                        to: a,
+                    },
+                    CubicTo {
+                        ctrl1: b1,
+                        ctrl2: b2,
+                        to: b,
+                    },
+                ) => a == b && control(*a1, *b1) && control(*a2, *b2),
+                _ => a == b,
+            })
+}
+
+#[test]
+fn scroll_paths_allow_one_rounding_step_only_for_cubic_controls() {
+    let path = |control_y, end_x| {
+        let mut path = sui::Path::builder();
+        path.move_to(Point::ZERO)
+            .cubic_to(
+                Point::new(1.0, control_y),
+                Point::new(3.0, 3.0),
+                Point::new(end_x, 2.0),
+            )
+            .line_to(Point::new(4.0, 4.0));
+        path.build()
+    };
+    let original = path(1.0, 2.0);
+    assert!(scroll_paths_match(&original, &path(1.0_f32.next_up(), 2.0)));
+    assert!(!scroll_paths_match(
+        &original,
+        &path(1.0_f32.next_up().next_up(), 2.0)
+    ));
+    assert!(!scroll_paths_match(
+        &original,
+        &path(1.0, 2.0_f32.next_up())
+    ));
+}
+
+fn assert_same_scroll_scene(a: &sui::Scene, b: &sui::Scene) {
+    use SceneCommand::{DrawShapedText, DrawShapedTextWindow, FillPath, Layer, StrokePath};
+
+    assert_eq!(a.commands().len(), b.commands().len());
+    for (index, (left, right)) in a.commands().iter().zip(b.commands()).enumerate() {
+        match (left, right) {
+            // Separate runtimes allocate their own layer IDs and text handles.
+            (Layer(a), Layer(b)) => {
+                let (x, y) = (&a.descriptor, &b.descriptor);
+                assert_eq!(x.bounds, y.bounds);
+                assert_eq!(x.content_bounds, y.content_bounds);
+                assert_eq!(x.paint_bounds, y.paint_bounds);
+                assert_eq!(x.composition_mode, y.composition_mode);
+                assert_eq!(x.properties, y.properties);
+                assert_same_scroll_scene(&a.scene, &b.scene);
+            }
+            (DrawShapedText(a), DrawShapedText(b)) => {
+                assert_eq!((a.origin, a.bounds), (b.origin, b.bounds));
+            }
+            (DrawShapedTextWindow(a), DrawShapedTextWindow(b)) => {
+                assert_eq!((a.origin, a.bounds), (b.origin, b.bounds));
+                assert_eq!(a.line_range, b.line_range);
+            }
+            (FillPath { path: a, brush: x }, FillPath { path: b, brush: y })
+                if x == y && scroll_paths_match(a, b) => {}
+            (
+                StrokePath {
+                    path: a,
+                    brush: x,
+                    stroke: s,
+                },
+                StrokePath {
+                    path: b,
+                    brush: y,
+                    stroke: t,
+                },
+            ) if x == y && s == t && scroll_paths_match(a, b) => {}
+            _ => assert_eq!(left, right, "different scene command at index {index}"),
+        }
+    }
 }
 
 fn normalized_layer_updates_snapshot(output: &RenderOutput) -> Vec<String> {
@@ -3889,10 +3964,7 @@ fn virtual_scroll_runtime_scene_is_history_independent_for_same_offset() -> Resu
         normalized_semantics_snapshot(&single.semantics),
         normalized_semantics_snapshot(&multi.semantics),
     );
-    assert_eq!(
-        normalized_scene_snapshot(&single.frame.scene),
-        normalized_scene_snapshot(&multi.frame.scene),
-    );
+    assert_same_scroll_scene(&single.frame.scene, &multi.frame.scene);
     assert_eq!(
         normalized_layer_updates_snapshot(&single),
         normalized_layer_updates_snapshot(&multi),

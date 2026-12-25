@@ -77,7 +77,7 @@ Alias the dependency as `sui` and import the prelude:
 
 ```toml
 [dependencies]
-sui = { package = "sinomo-ui", version = "0.8" }
+sui = { package = "sinomo-ui", version = "0.9" }
 ```
 
 ```rust,no_run

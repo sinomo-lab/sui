@@ -116,6 +116,7 @@ fn swapchain_draws_reseed_before_reusing_pixels_after_a_full_redraw() {
                         | wgpu::TextureUsages::COPY_DST
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
         let view = surface.create_view(&Default::default());
         let frame = grid(window, registry, highlight, None, Vector::ZERO);
