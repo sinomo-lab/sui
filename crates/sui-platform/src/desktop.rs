@@ -3375,7 +3375,9 @@ fn web_click_semantics_action(
     } else if node.state.expanded == Some(true) && node.actions.contains(&SemanticsAction::Collapse)
     {
         Some(SemanticsActionRequest::Collapse)
-    } else if node.actions.contains(&SemanticsAction::Copy) {
+    } else if node.role != sui_core::SemanticsRole::TextInput
+        && node.actions.contains(&SemanticsAction::Copy)
+    {
         Some(SemanticsActionRequest::Copy)
     } else {
         None
@@ -3966,6 +3968,17 @@ mod tests {
             }]
         );
         assert!(translate(Ime::Disabled).is_empty());
+    }
+
+    #[test]
+    fn web_click_on_an_editor_with_copy_support_uses_the_pointer() {
+        let mut editor = SemanticsNode::new(
+            sui_core::WidgetId::new(7),
+            SemanticsRole::TextInput,
+            Rect::new(0.0, 0.0, 120.0, 32.0),
+        );
+        editor.actions = vec![SemanticsAction::Focus, SemanticsAction::Copy];
+        assert_eq!(web_click_semantics_action(&editor), None);
     }
 
     #[test]

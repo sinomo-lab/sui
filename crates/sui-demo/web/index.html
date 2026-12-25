@@ -603,13 +603,18 @@
           "InsertText",
           "Copy",
         ];
-        const semanticClickActions = ["Expand", "Collapse", "Copy"];
         const hasInteractiveAction = (node) =>
           Array.isArray(node?.actions) &&
           node.actions.some((action) => interactiveActions.includes(action));
+        // A text editor offers Copy for selections. Forward pointer events
+        // to the canvas so a click can position the caret.
         const usesSemanticClick = (node) =>
           Array.isArray(node?.actions) &&
-          node.actions.some((action) => semanticClickActions.includes(action));
+          node.actions.some((action) =>
+            action === "Expand" ||
+            action === "Collapse" ||
+            (action === "Copy" && node.role !== "TextInput")
+          );
         const isInteractive = (node) =>
           node.dom?.interactive ??
           (interactiveRoles.includes(node.role) || hasInteractiveAction(node));
