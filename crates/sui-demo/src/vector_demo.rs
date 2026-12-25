@@ -39,6 +39,7 @@ const VECTOR_VERTICAL_RULER_NAME: &str = "Vector vertical ruler";
 const VECTOR_CANVAS_ZOOM: f32 = 1.05;
 const VECTOR_HANDLE_SIZE: f32 = 9.0;
 const VECTOR_ROTATE_HANDLE_OFFSET: f32 = 34.0;
+const VECTOR_ROTATE_HANDLE_RADIUS: f32 = VECTOR_HANDLE_SIZE * 0.62;
 pub(crate) const VECTOR_MIN_OBJECT_SIZE: f32 = 16.0;
 const VECTOR_FILL_RULE_OPTIONS: [&str; 2] = ["Nonzero", "Even odd"];
 const VECTOR_OBJECT_LABELS: [&str; 4] =
@@ -209,79 +210,61 @@ impl VectorObject {
         )
     }
 
-    fn local_to_document(self, local: Point) -> Point {
-        let radians = self.rotation_degrees.to_radians();
-        let (sin, cos) = radians.sin_cos();
-        Point::new(
-            self.center.x + (local.x * cos) - (local.y * sin),
-            self.center.y + (local.x * sin) + (local.y * cos),
+    fn local_bounds(self) -> Rect {
+        Rect::from_origin_size(
+            Point::new(-self.size.width * 0.5, -self.size.height * 0.5),
+            self.size,
         )
     }
 
-    fn document_to_local(self, point: Point) -> Point {
-        let delta = point - self.center;
-        let radians = self.rotation_degrees.to_radians();
-        let (sin, cos) = radians.sin_cos();
-        Point::new(
-            (delta.x * cos) + (delta.y * sin),
-            (-delta.x * sin) + (delta.y * cos),
-        )
+    fn local_to_document(self) -> Transform {
+        Transform::rotation(self.rotation_degrees.to_radians())
+            .then(Transform::translation(self.center.x, self.center.y))
     }
 
-    fn corners(self) -> [Point; 4] {
-        let half_width = self.size.width * 0.5;
-        let half_height = self.size.height * 0.5;
+    fn document_to_local(self, point: Point) -> Option<Point> {
+        Some(self.local_to_document().inverse()?.transform_point(point))
+    }
+
+    fn bezier_points(self) -> [Point; 4] {
+        let Size { width, height } = self.size;
         [
-            self.local_to_document(Point::new(-half_width, -half_height)),
-            self.local_to_document(Point::new(half_width, -half_height)),
-            self.local_to_document(Point::new(half_width, half_height)),
-            self.local_to_document(Point::new(-half_width, half_height)),
+            Point::new(-width * 0.5, height * 0.32),
+            Point::new(-width * 0.30, -height * 0.48),
+            Point::new(width * 0.28, height * 0.56),
+            Point::new(width * 0.5, -height * 0.30),
         ]
     }
 
-    fn rotate_handle(self) -> Point {
-        self.local_to_document(Point::new(
-            0.0,
-            -self.size.height * 0.5 - VECTOR_ROTATE_HANDLE_OFFSET / VECTOR_CANVAS_ZOOM,
-        ))
-    }
-
-    fn contains(self, point: Point) -> bool {
-        let local = self.document_to_local(point);
-        let half_width = self.size.width * 0.5;
-        let half_height = self.size.height * 0.5;
+    fn contains(self, point: Point, zoom: f32) -> bool {
+        let Some(local) = self.document_to_local(point) else {
+            return false;
+        };
+        let bounds = self.local_bounds();
         match self.kind {
-            VectorObjectKind::Ellipse => {
-                if half_width <= 0.0 || half_height <= 0.0 {
-                    false
-                } else {
-                    let x = local.x / half_width;
-                    let y = local.y / half_height;
-                    (x * x) + (y * y) <= 1.0
-                }
+            VectorObjectKind::Ellipse => HitRegion::ellipse(bounds).contains(local),
+            VectorObjectKind::Artboard => {
+                HitRegion::rounded_rect(bounds, self.corner_radius).contains(local)
             }
             VectorObjectKind::Path => {
-                let tolerance = (self.stroke_width * 2.0).max(10.0);
-                let start = Point::new(-self.size.width * 0.5, self.size.height * 0.32);
-                let ctrl1 = Point::new(-self.size.width * 0.30, -self.size.height * 0.48);
-                let ctrl2 = Point::new(self.size.width * 0.28, self.size.height * 0.56);
-                let end = Point::new(self.size.width * 0.5, -self.size.height * 0.30);
+                // Keep a usable target for thin strokes at every zoom.
+                let tolerance = (self.stroke_width * 2.0).max(10.0 / zoom.max(0.01));
+                let [start, ctrl1, ctrl2, end] = self.bezier_points();
+                if !vector_points_bounds(&[start, ctrl1, ctrl2, end])
+                    .inflate(tolerance, tolerance)
+                    .contains(local)
+                {
+                    return false;
+                }
                 let mut previous = start;
                 for step in 1..=48 {
-                    let t = step as f32 / 48.0;
-                    let current = vector_cubic_point(start, ctrl1, ctrl2, end, t);
+                    let current = vector_cubic_point(start, ctrl1, ctrl2, end, step as f32 / 48.0);
                     if vector_distance_to_segment(local, previous, current) <= tolerance {
                         return true;
                     }
                     previous = current;
                 }
                 false
-            }
-            VectorObjectKind::Artboard => {
-                local.x >= -half_width
-                    && local.x <= half_width
-                    && local.y >= -half_height
-                    && local.y <= half_height
             }
         }
     }
@@ -566,7 +549,7 @@ impl VectorDemoState {
         });
     }
 
-    fn hit_test(&self, point: Point) -> Option<usize> {
+    fn hit_test(&self, point: Point, zoom: f32) -> Option<usize> {
         let inner = self.inner.borrow();
         inner.object_order.iter().copied().find_map(|index| {
             let object = inner.objects.get(index)?;
@@ -576,7 +559,7 @@ impl VectorDemoState {
                 .copied()
                 .unwrap_or(true)
                 .then_some(())
-                .filter(|_| object.contains(point))
+                .filter(|_| object.contains(point, zoom))
                 .map(|_| index)
         })
     }
@@ -1355,6 +1338,52 @@ struct VectorCanvasPanDrag {
     last_position: Point,
 }
 
+/// The outline is drawn in object coordinates. The grips and their hit
+/// targets stay in logical screen points as the document zooms.
+struct VectorSelection {
+    transform: Transform,
+    corners: [Point; 4],
+    stem: Rect,
+}
+
+impl VectorSelection {
+    fn resize_grips(&self) -> impl Iterator<Item = (VectorResizeHandle, Rect)> {
+        use VectorResizeHandle::*;
+        [NorthWest, NorthEast, SouthEast, SouthWest]
+            .into_iter()
+            .zip(self.corners)
+            .map(|(handle, corner)| {
+                let center = self.transform.transform_point(corner);
+                let half = VECTOR_HANDLE_SIZE * 0.5;
+                (
+                    handle,
+                    Rect::new(
+                        center.x - half,
+                        center.y - half,
+                        VECTOR_HANDLE_SIZE,
+                        VECTOR_HANDLE_SIZE,
+                    ),
+                )
+            })
+    }
+
+    fn rotate_center(&self) -> Point {
+        self.transform
+            .transform_point(Point::new(0., self.stem.y()))
+    }
+
+    fn hit_test(&self, point: Point) -> Option<VectorCanvasDragMode> {
+        for (handle, rect) in self.resize_grips() {
+            if HitRegion::rect(rect).contains(point) {
+                return Some(VectorCanvasDragMode::Resize(handle));
+            }
+        }
+        HitRegion::circle(self.rotate_center(), VECTOR_HANDLE_SIZE * 1.25)
+            .contains(point)
+            .then_some(VectorCanvasDragMode::Rotate)
+    }
+}
+
 struct VectorEditorCanvas {
     state: VectorDemoState,
     viewport_state: VectorCanvasViewportState,
@@ -1364,8 +1393,6 @@ struct VectorEditorCanvas {
     theme: WidgetTheme,
     drag: Option<VectorCanvasDrag>,
     pan_drag: Option<VectorCanvasPanDrag>,
-    hovered_object: Option<usize>,
-    hovered_handle: Option<VectorCanvasDragMode>,
 }
 
 impl VectorEditorCanvas {
@@ -1378,8 +1405,6 @@ impl VectorEditorCanvas {
             theme: WidgetTheme::default(),
             drag: None,
             pan_drag: None,
-            hovered_object: None,
-            hovered_handle: None,
         }
     }
 
@@ -1387,67 +1412,19 @@ impl VectorEditorCanvas {
         self.theme.get()
     }
 
-    fn screen_center(bounds: Rect) -> Point {
-        Point::new(
-            bounds.x() + bounds.width() * 0.5,
-            bounds.y() + bounds.height() * 0.5,
-        )
-    }
-
-    fn viewport_center(bounds: Rect, viewport: CanvasViewport) -> Point {
-        Self::screen_center(bounds) + viewport.pan
-    }
-
     #[cfg(test)]
     fn document_to_screen(bounds: Rect, point: Point) -> Point {
-        Self::document_to_screen_with_viewport(bounds, vector_canvas_viewport(), point)
-    }
-
-    fn document_to_screen_with_viewport(
-        bounds: Rect,
-        viewport: CanvasViewport,
-        point: Point,
-    ) -> Point {
-        Self::document_to_screen_transform(bounds, viewport).transform_point(point)
-    }
-
-    fn document_to_screen_transform(bounds: Rect, viewport: CanvasViewport) -> Transform {
-        let center = Self::viewport_center(bounds, viewport);
-        Transform::scale(viewport.zoom, viewport.zoom)
-            .then(Transform::rotation(viewport.rotation))
-            .then(Transform::translation(center.x, center.y))
+        vector_canvas_viewport().world_to_screen(bounds, point, Point::ZERO)
     }
 
     fn object_to_screen_transform(&self, bounds: Rect, object: VectorObject) -> Transform {
-        Transform::rotation(object.rotation_degrees.to_radians())
-            .then(Transform::translation(object.center.x, object.center.y))
-            .then(Self::document_to_screen_transform(bounds, self.viewport))
+        object
+            .local_to_document()
+            .then(self.viewport.transform(bounds, Point::ZERO))
     }
 
-    fn screen_to_document_with_viewport(
-        bounds: Rect,
-        viewport: CanvasViewport,
-        point: Point,
-    ) -> Point {
-        let center = Self::viewport_center(bounds, viewport);
-        let relative = point - center;
-        let (sin, cos) = (-viewport.rotation).sin_cos();
-        let rotated = Vector::new(
-            (relative.x * cos) - (relative.y * sin),
-            (relative.x * sin) + (relative.y * cos),
-        );
-        Point::new(
-            rotated.x / viewport.zoom.max(0.01),
-            rotated.y / viewport.zoom.max(0.01),
-        )
-    }
-
-    fn to_screen(&self, bounds: Rect, point: Point) -> Point {
-        Self::document_to_screen_with_viewport(bounds, self.viewport, point)
-    }
-
-    fn from_screen(&self, bounds: Rect, point: Point) -> Point {
-        Self::screen_to_document_with_viewport(bounds, self.viewport, point)
+    fn screen_to_document(&self, bounds: Rect, point: Point) -> Point {
+        self.viewport.screen_to_world(bounds, point, Point::ZERO)
     }
 
     fn publish_viewport_state(&self, bounds: Rect) -> bool {
@@ -1498,10 +1475,8 @@ impl VectorEditorCanvas {
             return false;
         }
         let previous = self.viewport;
-        let before = Self::screen_to_document_with_viewport(bounds, self.viewport, anchor);
-        self.viewport.zoom = (self.viewport.zoom * factor.max(0.01)).max(0.01);
-        let after = Self::document_to_screen_with_viewport(bounds, self.viewport, before);
-        self.viewport.pan += anchor - after;
+        self.viewport
+            .zoom_around(bounds, anchor, factor, Point::ZERO);
         self.viewport != previous
     }
 
@@ -1513,62 +1488,35 @@ impl VectorEditorCanvas {
                 VectorViewportCommand::Fit => self.fit_view_to_bounds(bounds),
                 VectorViewportCommand::ActualSize => self.set_actual_size_view(),
                 VectorViewportCommand::ZoomIn => {
-                    self.zoom_view_around(bounds, Self::screen_center(bounds), zoom_step)
+                    self.zoom_view_around(bounds, CanvasViewport::center(bounds), zoom_step)
                 }
                 VectorViewportCommand::ZoomOut => {
-                    self.zoom_view_around(bounds, Self::screen_center(bounds), 1.0 / zoom_step)
+                    self.zoom_view_around(bounds, CanvasViewport::center(bounds), 1.0 / zoom_step)
                 }
             };
         }
         changed
     }
 
-    fn resize_handle_rect(point: Point) -> Rect {
-        Rect::new(
-            point.x - VECTOR_HANDLE_SIZE * 0.5,
-            point.y - VECTOR_HANDLE_SIZE * 0.5,
-            VECTOR_HANDLE_SIZE,
-            VECTOR_HANDLE_SIZE,
-        )
-    }
-
-    fn selection_handle_at(&self, bounds: Rect, point: Point) -> Option<VectorCanvasDragMode> {
+    fn selection(&self, bounds: Rect) -> Option<VectorSelection> {
+        if !self.state.object_visible(self.state.selected_object()) {
+            return None;
+        }
         let object = self.state.selected_object_snapshot();
-        let corners = object
-            .corners()
-            .map(|corner| self.to_screen(bounds, corner));
-        let resize_handles = [
-            (VectorResizeHandle::NorthWest, corners[0]),
-            (VectorResizeHandle::NorthEast, corners[1]),
-            (VectorResizeHandle::SouthEast, corners[2]),
-            (VectorResizeHandle::SouthWest, corners[3]),
-        ];
-        for (handle, center) in resize_handles {
-            if Self::resize_handle_rect(center).contains(point) {
-                return Some(VectorCanvasDragMode::Resize(handle));
-            }
-        }
-
-        let rotate_handle = self.to_screen(bounds, object.rotate_handle());
-        if Path::circle(rotate_handle, VECTOR_HANDLE_SIZE * 0.75)
-            .bounds()
-            .inflate(VECTOR_HANDLE_SIZE * 0.5, VECTOR_HANDLE_SIZE * 0.5)
-            .contains(point)
-        {
-            return Some(VectorCanvasDragMode::Rotate);
-        }
-
-        None
-    }
-
-    fn update_hover(&mut self, bounds: Rect, position: Point) {
-        let handle = self.selection_handle_at(bounds, position);
-        let document = self.from_screen(bounds, position);
-        let object = self.state.hit_test(document);
-        if self.hovered_handle != handle || self.hovered_object != object {
-            self.hovered_handle = handle;
-            self.hovered_object = object;
-        }
+        let rect = object.local_bounds();
+        let zoom = self.viewport.zoom.max(0.01);
+        let length = VECTOR_ROTATE_HANDLE_OFFSET / zoom;
+        let width = 1.2 / zoom;
+        Some(VectorSelection {
+            transform: self.object_to_screen_transform(bounds, object),
+            corners: [
+                rect.origin,
+                Point::new(rect.max_x(), rect.y()),
+                Point::new(rect.max_x(), rect.max_y()),
+                Point::new(rect.x(), rect.max_y()),
+            ],
+            stem: Rect::new(-width * 0.5, rect.y() - length, width, length),
+        })
     }
 
     fn apply_drag(&self, drag: VectorCanvasDrag, document: Point) {
@@ -1582,7 +1530,9 @@ impl VectorEditorCanvas {
                 );
             }
             VectorCanvasDragMode::Resize(handle) => {
-                let local = drag.start_object.document_to_local(document);
+                let Some(local) = drag.start_object.document_to_local(document) else {
+                    return;
+                };
                 let (sign_x, sign_y) = match handle {
                     VectorResizeHandle::NorthWest => (-1.0, -1.0),
                     VectorResizeHandle::NorthEast => (1.0, -1.0),
@@ -1625,7 +1575,7 @@ impl VectorEditorCanvas {
         theme: &DefaultTheme,
     ) {
         let minor = (24.0 * viewport.zoom).max(4.0);
-        let center = Self::viewport_center(bounds, viewport);
+        let center = CanvasViewport::center(bounds) + viewport.pan;
         let grid_minor = theme.palette.text_muted.with_alpha(0.18);
         let grid_major = theme.palette.text_muted.with_alpha(0.30);
         let scale_factor = ctx.dpi().scale_factor;
@@ -1684,25 +1634,27 @@ impl VectorEditorCanvas {
     }
 
     fn paint_artboard(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        let corners = object
-            .corners()
-            .map(|corner| self.to_screen(bounds, corner));
-        let artboard_bounds = vector_points_bounds(&corners);
+        let transform = self.object_to_screen_transform(bounds, object);
+        let rect = object.local_bounds();
+        // The shadow offset stays in screen points as the artboard turns.
+        ctx.push_transform(transform.then(Transform::translation(8., 10.)));
         ctx.fill_rrect(
-            artboard_bounds.translate(Vector::new(8.0, 10.0)),
-            [3.0; 4],
+            rect,
+            [3.0 / self.viewport.zoom.max(0.01); 4],
             Color::rgba(0.04, 0.06, 0.10, 0.14),
         );
-        let radius = object.corner_radius * self.viewport.zoom;
+        ctx.pop_transform();
+        ctx.push_transform(transform);
         ctx.fill_rrect_bordered(
-            artboard_bounds,
-            [radius; 4],
+            rect,
+            [object.corner_radius; 4],
             vector_object_color_with_opacity(object.fill.unwrap_or(Color::WHITE), object.opacity),
             Border {
                 width: object.stroke_width * self.viewport.zoom,
                 color: vector_object_color_with_opacity(object.stroke, object.opacity),
             },
         );
+        ctx.pop_transform();
     }
 
     fn paint_ellipse(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
@@ -1726,11 +1678,7 @@ impl VectorEditorCanvas {
     }
 
     fn paint_bezier(&self, ctx: &mut PaintCtx, bounds: Rect, object: VectorObject) {
-        let start = Point::new(-object.size.width * 0.5, object.size.height * 0.32);
-        let ctrl1 = Point::new(-object.size.width * 0.30, -object.size.height * 0.48);
-        let ctrl2 = Point::new(object.size.width * 0.28, object.size.height * 0.56);
-        let end = Point::new(object.size.width * 0.5, -object.size.height * 0.30);
-
+        let [start, ctrl1, ctrl2, end] = object.bezier_points();
         let mut path = PathBuilder::new();
         path.move_to(start).cubic_to(ctrl1, ctrl2, end);
         ctx.push_transform(self.object_to_screen_transform(bounds, object));
@@ -1743,43 +1691,21 @@ impl VectorEditorCanvas {
     }
 
     fn paint_selection(&self, ctx: &mut PaintCtx, bounds: Rect, theme: &DefaultTheme) {
-        let selected = self.state.selected_object();
-        if !self.state.object_visible(selected) {
+        let Some(selection) = self.selection(bounds) else {
             return;
-        }
-
-        let object = self.state.selected_object_snapshot();
-        let half_width = object.size.width * 0.5;
-        let half_height = object.size.height * 0.5;
-        let local_corners = [
-            Point::new(-half_width, -half_height),
-            Point::new(half_width, -half_height),
-            Point::new(half_width, half_height),
-            Point::new(-half_width, half_height),
-        ];
-        let object_transform = self.object_to_screen_transform(bounds, object);
+        };
         let accent = theme.palette.accent_border_focus;
-        let local_top_center = Point::new(0.0, -half_height);
-        let local_rotate_handle = Point::new(
-            0.0,
-            -half_height - VECTOR_ROTATE_HANDLE_OFFSET / self.viewport.zoom.max(0.01),
-        );
-        ctx.push_transform(object_transform);
+        ctx.push_transform(selection.transform);
         ctx.stroke(
-            vector_closed_polyline_path(&local_corners),
+            vector_closed_polyline_path(&selection.corners),
             accent,
             StrokeStyle::new(1.5),
         );
-        ctx.stroke(
-            vector_line_path(local_top_center, local_rotate_handle),
-            accent.with_alpha(0.82),
-            StrokeStyle::new(1.2),
-        );
+        ctx.fill_rect(selection.stem, accent.with_alpha(0.82));
         ctx.pop_transform();
 
-        let corners = local_corners.map(|corner| object_transform.transform_point(corner));
-        let rotate_handle = object_transform.transform_point(local_rotate_handle);
-        let rotate_radius = VECTOR_HANDLE_SIZE * 0.62;
+        let rotate_handle = selection.rotate_center();
+        let rotate_radius = VECTOR_ROTATE_HANDLE_RADIUS;
         ctx.fill_rrect_bordered(
             Rect::new(
                 rotate_handle.x - rotate_radius,
@@ -1795,8 +1721,7 @@ impl VectorEditorCanvas {
             },
         );
 
-        for corner in corners {
-            let handle = Self::resize_handle_rect(corner);
+        for (_, handle) in selection.resize_grips() {
             ctx.fill_rrect_bordered(
                 handle,
                 [2.0; 4],
@@ -1864,25 +1789,10 @@ impl Widget for VectorEditorCanvas {
                 if let Some(drag) = self.drag
                     && drag.pointer_id == pointer.pointer_id
                 {
-                    let document = self.from_screen(ctx.bounds(), pointer.position);
+                    let document = self.screen_to_document(ctx.bounds(), pointer.position);
                     self.apply_drag(drag, document);
                     Self::request_edit_update(ctx);
                     ctx.set_handled();
-                    return;
-                }
-
-                if ctx.bounds().contains(pointer.position) {
-                    self.update_hover(ctx.bounds(), pointer.position);
-                    ctx.request_paint();
-                    ctx.request_semantics();
-                }
-            }
-            Event::Pointer(pointer) if pointer.kind == PointerEventKind::Leave => {
-                if self.drag.is_none() && self.pan_drag.is_none() {
-                    self.hovered_object = None;
-                    self.hovered_handle = None;
-                    ctx.request_paint();
-                    ctx.request_semantics();
                 }
             }
             Event::Pointer(pointer)
@@ -1891,12 +1801,13 @@ impl Widget for VectorEditorCanvas {
                     && ctx.bounds().contains(pointer.position) =>
             {
                 let previous_selected = self.state.selected_object();
-                let document = self.from_screen(ctx.bounds(), pointer.position);
-                let mode = if let Some(handle) =
-                    self.selection_handle_at(ctx.bounds(), pointer.position)
+                let document = self.screen_to_document(ctx.bounds(), pointer.position);
+                let mode = if let Some(handle) = self
+                    .selection(ctx.bounds())
+                    .and_then(|g| g.hit_test(pointer.position))
                 {
                     Some(handle)
-                } else if let Some(hit_object) = self.state.hit_test(document) {
+                } else if let Some(hit_object) = self.state.hit_test(document, self.viewport.zoom) {
                     self.state.set_selected_object(hit_object);
                     Some(VectorCanvasDragMode::Move)
                 } else {
@@ -1959,7 +1870,7 @@ impl Widget for VectorEditorCanvas {
                     "=" | "+" => {
                         self.zoom_view_around(
                             ctx.bounds(),
-                            Self::screen_center(ctx.bounds()),
+                            CanvasViewport::center(ctx.bounds()),
                             zoom_step,
                         );
                         self.publish_viewport_state(ctx.bounds());
@@ -1970,7 +1881,7 @@ impl Widget for VectorEditorCanvas {
                     "-" => {
                         self.zoom_view_around(
                             ctx.bounds(),
-                            Self::screen_center(ctx.bounds()),
+                            CanvasViewport::center(ctx.bounds()),
                             1.0 / zoom_step,
                         );
                         self.publish_viewport_state(ctx.bounds());
@@ -2087,13 +1998,11 @@ impl Widget for VectorEditorCanvas {
             let Some(object) = self.state.object(index) else {
                 continue;
             };
-            let corners = object
-                .corners()
-                .map(|corner| self.to_screen(ctx.bounds(), corner));
+            let transform = self.object_to_screen_transform(ctx.bounds(), object);
             let mut object_node = SemanticsNode::new(
                 vector_object_semantics_id(ctx.widget_id(), index),
                 SemanticsRole::Image,
-                vector_points_bounds(&corners),
+                transform.transform_rect_bbox(object.local_bounds()),
             );
             object_node.parent = Some(ctx.widget_id());
             object_node.name = Some(VECTOR_OBJECT_LABELS[index].to_string());
@@ -2133,12 +2042,6 @@ fn vector_object_semantics_id(parent: WidgetId, index: usize) -> WidgetId {
             .wrapping_add(index as u64 + 1)
             & LOW_MASK),
     )
-}
-
-fn vector_line_path(from: Point, to: Point) -> Path {
-    let mut path = PathBuilder::new();
-    path.move_to(from).line_to(to);
-    path.build()
 }
 
 fn vector_closed_polyline_path(points: &[Point]) -> Path {
@@ -2269,7 +2172,7 @@ mod tests {
         let state = VectorDemoState::new();
         assert_eq!(state.object_order(), vec![3, 2, 1, 0]);
         assert_eq!(state.object_paint_order(), vec![0, 1, 2, 3]);
-        assert_eq!(state.hit_test(Point::new(92.0, 44.0)), Some(2));
+        assert_eq!(state.hit_test(Point::new(92.0, 44.0), 1.0), Some(2));
 
         state.set_selected_object(2);
         state.set_selected_width(180.0);
@@ -2393,8 +2296,13 @@ mod tests {
             center: Point::new(130.0, 63.0),
             ..amber
         };
-        let resize_handle =
-            VectorEditorCanvas::document_to_screen(canvas.bounds, moved_object.corners()[2]);
+        let resize_handle = VectorEditorCanvas::document_to_screen(
+            canvas.bounds,
+            moved_object.local_to_document().transform_point(Point::new(
+                moved_object.size.width / 2.,
+                moved_object.size.height / 2.,
+            )),
+        );
         drag_pointer(
             &window,
             resize_handle,
@@ -2532,6 +2440,113 @@ mod tests {
             path_count <= 8,
             "the vector canvas should reserve analytic paths for actual vector geometry"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dragging_the_painted_rotation_handle_works_at_every_zoom() -> Result<()> {
+        let size = Size::new(1280., 800.);
+        for zoom in [0.5, 1., VECTOR_CANVAS_ZOOM, 1.5, 2., 3.] {
+            let state = VectorDemoState::new();
+            let mut canvas =
+                VectorEditorCanvas::new(state.clone(), VectorCanvasViewportState::new());
+            canvas.viewport = CanvasViewport::new()
+                .zoom(zoom)
+                .pan(Vector::new(40., 80.))
+                .rotation(0.22);
+            let mut runtime = Application::new()
+                .window(
+                    WindowBuilder::new()
+                        .title("Handles")
+                        .initial_size(size)
+                        .root(canvas),
+                )
+                .build()?;
+            let id = runtime.window_ids()[0];
+            runtime.handle_event(id, Event::Window(sui::WindowEvent::Resized(size)))?;
+            let initial = runtime.render(id)?;
+            let mut handle = None;
+            initial.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::FillRoundedRect { rect, .. } = command
+                    && (rect.width() - 1.24 * VECTOR_HANDLE_SIZE).abs() < 0.01
+                {
+                    handle = Some(Point::new(
+                        rect.x() + rect.width() / 2.,
+                        rect.y() + rect.height() / 2.,
+                    ));
+                }
+            });
+            let from = handle.expect("rotation grip painted in screen coordinates");
+            let original = state.selected_object_snapshot();
+            let mut down = PointerEvent::new(PointerEventKind::Down, from);
+            down.button = Some(PointerButton::Primary);
+            down.buttons = PointerButtons::new(1);
+            runtime.handle_event(id, Event::Pointer(down))?;
+            let mut moved = PointerEvent::new(PointerEventKind::Move, from + Vector::new(30., 0.));
+            moved.buttons = PointerButtons::new(1);
+            runtime.handle_event(id, Event::Pointer(moved))?;
+            let after = state.selected_object_snapshot();
+            assert_eq!(state.selected_object(), 1, "zoom {zoom}");
+            assert_eq!(after.center, original.center);
+            assert_eq!(after.size, original.size);
+            assert_ne!(
+                after.rotation_degrees, original.rotation_degrees,
+                "zoom {zoom}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_selection_has_no_grips_and_curves_keep_a_screen_space_target() {
+        let state = VectorDemoState::new();
+        let canvas = VectorEditorCanvas::new(state.clone(), VectorCanvasViewportState::new());
+        let bounds = Rect::new(40., 25., 800., 600.);
+        let selection = canvas.selection(bounds).unwrap();
+        let center = selection.rotate_center();
+        assert_eq!(
+            selection.hit_test(center),
+            Some(VectorCanvasDragMode::Rotate)
+        );
+        assert!(selection.hit_test(center + Vector::new(10., 10.)).is_none());
+        state.set_object_visible(state.selected_object(), false);
+        assert!(canvas.selection(bounds).is_none());
+
+        let mut curve = vector_default_objects()[3];
+        curve.stroke_width = 1.;
+        curve.rotation_degrees = 38.;
+        let start = curve.bezier_points()[0];
+        for zoom in [0.5, 1., 3.] {
+            let point = |dx| {
+                curve
+                    .local_to_document()
+                    .transform_point(start + Vector::new(dx / zoom, 0.))
+            };
+            assert!(curve.contains(point(-8.), zoom));
+            assert!(!curve.contains(point(-12.), zoom));
+        }
+    }
+
+    #[test]
+    fn moving_over_an_idle_vector_canvas_does_not_request_a_frame() -> Result<()> {
+        let mut runtime = build_vector_canvas_test_application().build()?;
+        let id = runtime.window_ids()[0];
+        let frame = runtime.render(id)?;
+        let canvas = frame
+            .semantics
+            .iter()
+            .find(|n| n.role == SemanticsRole::Canvas)
+            .unwrap();
+        for offset in [10., 25., 50.] {
+            runtime.handle_event(
+                id,
+                Event::Pointer(PointerEvent::new(
+                    PointerEventKind::Move,
+                    canvas.bounds.origin + Vector::new(offset, offset),
+                )),
+            )?;
+            assert!(!runtime.needs_render(id)?);
+        }
         Ok(())
     }
 
