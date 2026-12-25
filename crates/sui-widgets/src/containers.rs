@@ -146,9 +146,6 @@ impl Padding {
 }
 
 impl Widget for Padding {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         let (min, max, padding) = match axis {
             Axis::Horizontal => (
@@ -258,9 +255,6 @@ impl Align {
 }
 
 impl Widget for Align {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         let (min, max, alignment) = match axis {
             Axis::Horizontal => (
@@ -500,7 +494,7 @@ impl SemanticRegion {
     where
         F: Fn() -> String + 'static,
     {
-        self.name_reader = Some(Box::new(name));
+        self.name_reader = Some(crate::binding::reader(name));
         self
     }
 
@@ -514,7 +508,7 @@ impl SemanticRegion {
     where
         F: Fn() -> String + 'static,
     {
-        self.description_reader = Some(Box::new(description));
+        self.description_reader = Some(crate::binding::reader(description));
         self
     }
 
@@ -547,9 +541,6 @@ impl SemanticRegion {
 }
 
 impl Widget for SemanticRegion {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         self.child.measure_axis(ctx, constraints, axis)
     }
@@ -622,10 +613,6 @@ impl CursorRegion {
 }
 
 impl Widget for CursorRegion {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
-
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         self.child.measure_axis(ctx, constraints, axis)
     }
@@ -722,9 +709,6 @@ impl Default for SizedBox {
 }
 
 impl Widget for SizedBox {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         let (min, max, explicit) = match axis {
             Axis::Horizontal => (constraints.min.width, constraints.max.width, self.width),
@@ -821,32 +805,12 @@ impl Widget for SizedBox {
     }
 }
 
-/// Keep an edge fringe for pixel snapping, glyph rasterization and
-/// antialiasing. A child also accounts for its own overhang and effects.
 pub(crate) fn paint_children(children: &WidgetChildren, ctx: &mut PaintCtx, viewport_paint: bool) {
-    if viewport_paint && let Some(clip) = ctx.paint_viewport() {
-        let feather = sui_runtime::window_render_options(ctx.window_id())
-            .filter(|options| options.feathering_enabled)
-            .map_or(0.0, |options| options.feather_width);
-        let margin = (feather * 0.5).max(1.0) + ctx.dpi().physical_pixels_to_logical(2.0);
-        let viewport = clip.inflate(margin, margin);
-        for child in children.as_slice() {
-            if !child.can_skip_paint(viewport, ctx) {
-                child.paint(ctx);
-            }
-        }
-    } else {
+    if viewport_paint {
         children.paint(ctx);
+    } else {
+        ctx.with_full_paint(|ctx| children.paint(ctx));
     }
-}
-
-// Descendants can overflow the parent, own a layer or have a custom
-// paint callback. A group may be omitted only if every child agrees.
-pub(crate) fn can_skip_children(children: &WidgetChildren, viewport: Rect, ctx: &PaintCtx) -> bool {
-    children
-        .as_slice()
-        .iter()
-        .all(|child| child.can_skip_paint(viewport, ctx))
 }
 
 pub struct Stack {
@@ -864,13 +828,13 @@ impl Stack {
             spacing: 0.0,
             alignment: Alignment::Start,
             children: WidgetChildren::new(),
-            viewport_paint: false,
+            viewport_paint: true,
         }
     }
 
-    /// Skip painting eligible offscreen children while preserving layout,
-    /// input and accessibility for the entire stack. Defaults to false.
-    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    /// Skip offscreen paint by default. Pass false to keep offscreen
+    /// commands for this entire subtree. Layout, input and accessibility
+    /// always cover the full set of children.
     pub fn viewport_paint(mut self, enabled: bool) -> Self {
         self.viewport_paint = enabled;
         self
@@ -975,9 +939,6 @@ impl Stack {
 impl Widget for Stack {
     reuse_widget_boxes!(STACKS, Self::vertical());
 
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn intrinsic_width_is_natural(&self) -> bool {
         // The default intrinsic query only changes the row's height constraint.
         // Its width is the sum of the same child widths and gaps.
@@ -1018,8 +979,8 @@ impl Widget for Stack {
         paint_children(&self.children, ctx, self.viewport_paint);
     }
 
-    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
-        can_skip_children(&self.children, viewport, ctx)
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.viewport_paint
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -1723,14 +1684,14 @@ impl Flex {
             style: FlexStyle::new(axis),
             items: Vec::new(),
             children: WidgetChildren::new(),
-            viewport_paint: false,
+            viewport_paint: true,
             measured: None,
         }
     }
 
-    /// Skip painting eligible offscreen children while preserving layout,
-    /// input and accessibility for the entire flex. Defaults to false.
-    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    /// Skip offscreen paint by default. Pass false to keep offscreen
+    /// commands for this entire subtree. Layout, input and accessibility
+    /// always cover the full set of children.
     pub fn viewport_paint(mut self, enabled: bool) -> Self {
         self.viewport_paint = enabled;
         self
@@ -2011,9 +1972,6 @@ impl Flex {
 }
 
 impl Widget for Flex {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_axis(&mut self, ctx: &mut MeasureCtx, constraints: Constraints, axis: Axis) -> f32 {
         let extent = |size: Size| match axis {
             Axis::Horizontal => size.width,
@@ -2087,8 +2045,8 @@ impl Widget for Flex {
         paint_children(&self.children, ctx, self.viewport_paint);
     }
 
-    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
-        can_skip_children(&self.children, viewport, ctx)
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.viewport_paint
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -2132,7 +2090,7 @@ impl SwitchView {
     where
         F: Fn() -> usize + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self.selected_source = None;
         self
     }
@@ -4262,7 +4220,7 @@ impl ScrollView {
             content_size: Size::ZERO,
             focus_animation: AnimatedScalar::new(0.0),
             retain_content: false,
-            local_content: false,
+            local_content: true,
             scroll_bars: true,
             bars: None,
             touch_scroll: None,
@@ -4486,11 +4444,11 @@ impl ScrollView {
         self
     }
 
-    /// Share a scroll origin across the content instead of rearranging
-    /// every row on each scroll. Use for position-independent layouts
-    /// (e.g. a stack of labels). Children must be arranged via their pods
-    /// and must not rely on arrange callbacks for changes of position alone.
-    /// Input, painting and accessibility still see current window positions.
+    /// Share a scroll origin across the content on ordinary translations
+    /// (the default). Transforms and widgets that depend on global position
+    /// automatically use the full arrangement path. Set this to false to
+    /// propagate movement through each pod explicitly. Both paths keep
+    /// input, painting and accessibility in current window coordinates.
     pub fn local_content_layout(mut self, enabled: bool) -> Self {
         self.local_content = enabled;
         self
@@ -7381,10 +7339,6 @@ mod tests {
     }
 
     impl Widget for ReusedPaintCounter {
-        fn supports_output_reuse(&self) -> bool {
-            true
-        }
-
         fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
             constraints.clamp(Size::new(80.0, 15.0))
         }
@@ -8970,7 +8924,8 @@ mod tests {
     #[test]
     fn flat_scrolling_keeps_text_and_semantics_current_across_direction_changes() {
         let first = Signal::new(String::from("before"));
-        let mut stack = Stack::vertical();
+        // Exercise the full offscreen text-run cache even when rows are hidden.
+        let mut stack = Stack::vertical().viewport_paint(false);
         stack.push(crate::Label::new("").text_from(first.clone()));
         for i in 1..260 {
             stack.push(crate::Label::new(format!("Row {i}")));
@@ -9020,7 +8975,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_view_repaints_content_by_default_after_scroll_input() {
+    fn scroll_view_reuses_default_row_paint_at_the_new_positions() {
         let counts = Rc::new(RefCell::new(vec![0usize; 2]));
         let (mut runtime, window_id) = build_runtime(
             SizedBox::new()
@@ -9050,7 +9005,16 @@ mod tests {
             .unwrap();
         let output = runtime.render(window_id).unwrap();
 
-        assert_eq!(*counts.borrow(), vec![2, 2]);
+        assert_eq!(*counts.borrow(), vec![1, 1]);
+        let mut tops = Vec::new();
+        output.frame.scene.visit_commands(&mut |cmd| {
+            if let SceneCommand::FillRect { rect, .. } = cmd
+                && rect.height() == 60.0
+            {
+                tops.push(rect.y());
+            }
+        });
+        assert_eq!(tops, [-32.0, 28.0]);
         assert!(
             output
                 .frame
@@ -9106,7 +9070,8 @@ mod tests {
             .expect("nested retained layer remains in the scene");
 
         assert_eq!(*nested_paints.borrow(), 2);
-        assert_eq!(*sibling_paints.borrow(), vec![2]);
+        // Rebuilding the layer does not require invoking a clean sibling.
+        assert_eq!(*sibling_paints.borrow(), vec![1]);
         assert_eq!(descriptor.bounds, nested.bounds);
         assert!(output.frame.layer_updates.iter().any(|update| {
             update.owner == content_id && update.kind == sui_scene::SceneLayerUpdateKind::Content
@@ -9117,7 +9082,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_scroll_origin_keeps_input_ink_and_semantics_aligned() {
+    fn default_scroll_origin_keeps_input_ink_and_semantics_aligned() {
         struct Row {
             height: Signal<f32>,
             pressed: Rc<RefCell<Vec<usize>>>,
@@ -9164,7 +9129,7 @@ mod tests {
                     index,
                 });
             }
-            let mut view = ScrollView::vertical(content).local_content_layout(true);
+            let mut view = ScrollView::vertical(content);
             if retained {
                 view = view.retain_content_layer();
             }
@@ -9659,7 +9624,7 @@ mod tests {
         let (mut runtime, window_id) =
             build_runtime(SizedBox::new().size(Size::new(80.0, 80.0)).child(scroll));
         let output = runtime.render(window_id).unwrap();
-        assert_eq!(*counts.borrow(), vec![1, 1, 1, 1]);
+        assert_eq!(*counts.borrow(), vec![1, 1, 1, 0]);
         let scroll_bar = output
             .semantics
             .iter()
@@ -9668,13 +9633,22 @@ mod tests {
 
         drag_vertical_scroll_bar(&mut runtime, window_id, scroll_bar.bounds, 44, 20.0);
         assert!(state.current_offset().y > 0.0);
-        let _ = runtime.render(window_id).unwrap();
-
-        assert_eq!(
-            *counts.borrow(),
-            vec![2, 2, 2, 2],
-            "the first frame after a virtual scroll-bar drag must repaint visible rows"
-        );
+        let output = runtime.render(window_id).unwrap();
+        let offset = state.current_offset().y;
+        assert!(offset > 0.0, "the drag must survive the next render");
+        let mut tops = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::FillRect { rect, .. } = command
+                && rect.height() == 30.0
+            {
+                tops.push(rect.y());
+            }
+        });
+        let expected: Vec<_> = (0..4)
+            .map(|i| i as f32 * 30.0 - offset)
+            .filter(|&y| y < 80.0 && y + 30.0 > 0.0)
+            .collect();
+        assert_eq!(tops, expected, "visible rows at offset {offset}");
     }
 
     #[test]
@@ -11500,9 +11474,8 @@ mod tests {
         );
 
         let _ = runtime.render(window_id).unwrap();
-        // The visible window extends by 75% of the viewport above and below,
-        // so the third item is included in the initial overdraw buffer.
-        assert_eq!(*counts.borrow(), vec![1, 1, 1, 0]);
+        // Overscan arranges the third item but does not paint it.
+        assert_eq!(*counts.borrow(), vec![1, 1, 0, 0]);
 
         let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
         scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -32.0)));
@@ -11511,9 +11484,9 @@ mod tests {
             .unwrap();
         let _ = runtime.render(window_id).unwrap();
 
-        // After scrolling 32px, the overdraw buffer still includes item 0 and
-        // extends far enough to bring item 3 into the painted range.
-        assert_eq!(*counts.borrow(), vec![2, 2, 2, 1]);
+        // Only item 2 enters the viewport. Item 0 is still inside the
+        // conservative antialiasing fringe.
+        assert_eq!(*counts.borrow(), vec![2, 2, 1, 0]);
     }
 
     #[test]
@@ -11596,9 +11569,7 @@ mod tests {
 
     #[test]
     fn virtual_scroll_view_repaints_exposed_strip_while_visible_range_is_unchanged() {
-        // Use a wider viewport (80px) so the overdraw buffer (35% = 28px)
-        // is large enough that a small 4px scroll does not bring new items
-        // into the visible range.
+        // A small scroll moves the same visible rows.
         let counts = Rc::new(RefCell::new(vec![0usize; 4]));
         let (mut runtime, window_id) = build_runtime(
             SizedBox::new().size(Size::new(80.0, 80.0)).child(
@@ -11631,8 +11602,8 @@ mod tests {
         );
 
         let _ = runtime.render(window_id).unwrap();
-        // All 4 items fit within the 80px viewport + 28px overdraw = 108px.
-        assert_eq!(*counts.borrow(), vec![1, 1, 1, 1]);
+        // All four are arranged, but the last row is offscreen.
+        assert_eq!(*counts.borrow(), vec![1, 1, 1, 0]);
 
         let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
         scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -4.0)));
@@ -11644,7 +11615,7 @@ mod tests {
         // A small 4px scroll should not change the visible range when
         // the overdraw buffer covers all items, but it still needs to repaint
         // the newly exposed strip so equivalent final offsets stay history-independent.
-        assert_eq!(*counts.borrow(), vec![2, 2, 2, 2]);
+        assert_eq!(*counts.borrow(), vec![2, 2, 2, 0]);
         assert!(output.frame.layer_updates.iter().any(|update| {
             update.kind == sui_scene::SceneLayerUpdateKind::Content
                 && update.damage
@@ -11677,7 +11648,7 @@ mod tests {
         let (mut runtime, window_id) =
             build_runtime(SizedBox::new().size(Size::new(80.0, 80.0)).child(view));
         let before = tops(&runtime.render(window_id).unwrap());
-        assert_eq!(*counts.borrow(), vec![1; 8]);
+        assert_eq!(*counts.borrow(), vec![1, 1, 1, 1, 1, 1, 0, 0]);
 
         let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
         scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -4.0)));
@@ -11688,11 +11659,11 @@ mod tests {
 
         // What the rows hold is drawn where it now stands from what it
         // painted.
-        assert_eq!(*counts.borrow(), vec![1; 8]);
-        assert_eq!(before, (0..8).map(|i| i as f32 * 15.0).collect::<Vec<_>>());
+        assert_eq!(*counts.borrow(), vec![1, 1, 1, 1, 1, 1, 0, 0]);
+        assert_eq!(before, (0..6).map(|i| i as f32 * 15.0).collect::<Vec<_>>());
         assert_eq!(
             after,
-            (0..8).map(|i| i as f32 * 15.0 - 4.0).collect::<Vec<_>>()
+            (0..6).map(|i| i as f32 * 15.0 - 4.0).collect::<Vec<_>>()
         );
     }
 

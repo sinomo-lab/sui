@@ -183,7 +183,7 @@ impl ActionCard {
     where
         F: Fn() -> bool + 'static,
     {
-        self.enabled_reader = Some(Box::new(enabled));
+        self.enabled_reader = Some(crate::binding::reader(enabled));
         self
     }
 
@@ -316,6 +316,10 @@ impl ActionCard {
 }
 
 impl Widget for ActionCard {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        false
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if !self.is_enabled() {
             if self.hovered || self.pressed {
@@ -1433,7 +1437,7 @@ impl DetailRow {
     where
         F: Fn() -> String + 'static,
     {
-        self.label_reader = Some(Box::new(label));
+        self.label_reader = Some(crate::binding::reader(label));
         self
     }
 
@@ -1441,7 +1445,7 @@ impl DetailRow {
     where
         F: Fn() -> String + 'static,
     {
-        self.value_reader = Some(Box::new(value));
+        self.value_reader = Some(crate::binding::reader(value));
         self
     }
 
@@ -2205,6 +2209,10 @@ impl FormSection {
 }
 
 impl Widget for FormSection {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.elevation == SurfaceElevation::None
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();

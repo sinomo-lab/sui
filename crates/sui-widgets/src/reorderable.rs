@@ -577,6 +577,11 @@ impl ReorderableList {
 }
 
 impl Widget for ReorderableList {
+    fn depends_on_global_position(&self) -> bool {
+        // Drop and drag handling uses stored row rectangles in window space.
+        true
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         match event {
             Event::Keyboard(key) => self.handle_key(ctx, key),

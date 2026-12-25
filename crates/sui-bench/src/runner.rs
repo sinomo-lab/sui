@@ -573,6 +573,8 @@ mod tests {
             let config = Config {
                 fixture: "controls-grid".into(),
                 size: 128,
+                // Count hits across the entire grid, including offscreen rows.
+                viewport_paint: false,
                 steps: 3,
                 warmup: 32,
                 diagnostics: true,
@@ -714,6 +716,7 @@ mod tests {
                 fixture: "controls-grid".into(),
                 mutation: mutation.into(),
                 size: 32,
+                viewport_paint: false,
                 fraction: 0.25,
                 steps: 3,
                 warmup: 0,

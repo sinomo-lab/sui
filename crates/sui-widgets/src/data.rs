@@ -314,7 +314,7 @@ impl ListView {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -1142,7 +1142,7 @@ impl LayerListItem {
     where
         F: Fn() -> String + 'static,
     {
-        self.detail_reader = Some(Rc::new(detail));
+        self.detail_reader = Some(Rc::new(crate::binding::untracked(detail)));
         self
     }
 
@@ -1161,7 +1161,7 @@ impl LayerListItem {
     where
         F: Fn() -> bool + 'static,
     {
-        self.visible_reader = Some(Rc::new(visible));
+        self.visible_reader = Some(Rc::new(crate::binding::untracked(visible)));
         self
     }
 
@@ -1175,7 +1175,7 @@ impl LayerListItem {
     where
         F: Fn() -> bool + 'static,
     {
-        self.locked_reader = Some(Rc::new(locked));
+        self.locked_reader = Some(Rc::new(crate::binding::untracked(locked)));
         self
     }
 
@@ -1379,7 +1379,7 @@ impl LayerList {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -3567,7 +3567,7 @@ impl Table {
     where
         F: Fn() -> String + 'static,
     {
-        self.name_reader = Some(Box::new(name));
+        self.name_reader = Some(crate::binding::reader(name));
         self
     }
 
@@ -3610,7 +3610,7 @@ impl Table {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -4568,7 +4568,7 @@ impl VirtualTable {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -5902,7 +5902,7 @@ impl Breadcrumb {
     where
         F: Fn() -> String + 'static,
     {
-        self.name_reader = Some(Box::new(name));
+        self.name_reader = Some(crate::binding::reader(name));
         self
     }
 
@@ -5910,7 +5910,7 @@ impl Breadcrumb {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.current_reader = Some(Box::new(current));
+        self.current_reader = Some(crate::binding::reader(current));
         self
     }
 

@@ -788,6 +788,11 @@ impl TooltipOverlay {
 }
 
 impl Widget for TooltipOverlay {
+    fn depends_on_global_position(&self) -> bool {
+        // The tail joins window-space trigger and bubble rectangles.
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
         let state = self.state.borrow();
         state.theme.follow(ctx);
@@ -1006,6 +1011,11 @@ impl Tooltip {
 }
 
 impl Widget for Tooltip {
+    fn depends_on_global_position(&self) -> bool {
+        // Resolve the bubble against the window on each move.
+        true
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         match event {
             // Touch motion is not hover. Keeping its tooltip open can cover
@@ -1722,6 +1732,11 @@ impl Popover {
 }
 
 impl Widget for Popover {
+    fn depends_on_global_position(&self) -> bool {
+        // Resolve the popup side and clamp it to the window.
+        true
+    }
+
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         if command.get(OVERLAY_DISMISS_REQUEST).is_some() && self.open {
             // Focus in the surface's content returns to the trigger rather
@@ -3141,6 +3156,11 @@ impl ContextMenu {
 }
 
 impl Widget for ContextMenu {
+    fn depends_on_global_position(&self) -> bool {
+        // The panel layout stores window-space placement and hit targets.
+        true
+    }
+
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         if let Some(request) = command.get(OVERLAY_DISMISS_REQUEST)
             && self.open

@@ -398,7 +398,7 @@ impl PresetStrip {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -862,7 +862,7 @@ impl StatusBarSegment {
     where
         F: Fn() -> String + 'static,
     {
-        self.reader = Some(Box::new(text));
+        self.reader = Some(crate::binding::reader(text));
         self
     }
 
@@ -940,7 +940,7 @@ impl StatusBar {
     where
         F: Fn() -> String + 'static,
     {
-        self.description_reader = Some(Box::new(description));
+        self.description_reader = Some(crate::binding::reader(description));
         self
     }
 
@@ -1375,7 +1375,7 @@ impl StatusBadge {
     where
         F: Fn() -> SemanticTone + 'static,
     {
-        self.tone_reader = Some(Box::new(tone));
+        self.tone_reader = Some(crate::binding::reader(tone));
         self
     }
 

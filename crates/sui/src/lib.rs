@@ -125,10 +125,10 @@ pub use sui_runtime::{
     WindowOutputColorPrimaries, WindowRenderOptions, WindowStemDarkening, WindowTextCoveragePolicy,
     WindowTextHinting, WindowTextSubpixelOrder, WindowToneMappingMode, app_motion_preference,
     clear_icon_set, clear_window_render_options, default_sui_logo_image, has_icon_set,
-    install_icon_set, motion_policy, motion_time_scale, reset_motion_settings,
-    set_app_motion_preference, set_motion_time_scale, set_system_motion_preference,
-    set_window_render_options, system_motion_preference, window_output_color_range,
-    window_output_color_range_signal, window_render_options,
+    install_icon_set, mark_output_untracked, motion_policy, motion_time_scale,
+    reset_motion_settings, set_app_motion_preference, set_motion_time_scale,
+    set_system_motion_preference, set_window_render_options, system_motion_preference,
+    window_output_color_range, window_output_color_range_signal, window_render_options,
 };
 pub use sui_scene::{
     Border, Brush, GradientStop, ImagePixelSnap, ImageRegistry, ImageSampling, ImageSource,

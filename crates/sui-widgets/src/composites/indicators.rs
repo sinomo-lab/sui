@@ -344,7 +344,7 @@ impl PlacementBadge {
     where
         F: Fn() -> SemanticTone + 'static,
     {
-        self.tone_reader = Some(Box::new(tone));
+        self.tone_reader = Some(crate::binding::reader(tone));
         self
     }
 
@@ -358,7 +358,7 @@ impl PlacementBadge {
     where
         F: Fn() -> Option<(usize, usize)> + 'static,
     {
-        self.coverage_reader = Some(Box::new(coverage));
+        self.coverage_reader = Some(crate::binding::reader(coverage));
         self
     }
 

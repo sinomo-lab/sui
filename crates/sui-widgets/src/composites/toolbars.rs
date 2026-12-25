@@ -1066,7 +1066,7 @@ impl ToolPalette {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 

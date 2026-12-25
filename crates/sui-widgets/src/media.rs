@@ -313,7 +313,7 @@ impl SignalMeter {
     where
         F: Fn() -> bool + 'static,
     {
-        self.active_reader = Some(Box::new(active));
+        self.active_reader = Some(crate::binding::reader(active));
         self
     }
 
@@ -336,7 +336,7 @@ impl SignalMeter {
     where
         F: Fn() -> f32 + 'static,
     {
-        self.level_reader = Some(Box::new(level));
+        self.level_reader = Some(crate::binding::reader(level));
         self
     }
 
@@ -350,7 +350,7 @@ impl SignalMeter {
     where
         F: Fn() -> SemanticTone + 'static,
     {
-        self.tone_reader = Some(Box::new(tone));
+        self.tone_reader = Some(crate::binding::reader(tone));
         self
     }
 
@@ -1007,7 +1007,7 @@ impl ColorPalette {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -2312,7 +2312,7 @@ impl ColorPicker {
     where
         F: Fn() -> Color + 'static,
     {
-        self.color_reader = Some(Box::new(color));
+        self.color_reader = Some(crate::binding::reader(color));
         self
     }
 
@@ -3150,7 +3150,7 @@ impl SimpleColorPicker {
     where
         F: Fn() -> Color + 'static,
     {
-        self.color_reader = Some(Box::new(color));
+        self.color_reader = Some(crate::binding::reader(color));
         self
     }
 

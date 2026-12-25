@@ -61,9 +61,8 @@ mode always follows its platform's event flow.
 Fixture version 2 places the content revision marker in its own semantic leaf,
 so verification does not invalidate the entire semantic tree on each mutation.
 The modal fixture keeps its marker on the root ancestor because unrelated
-semantic leaves are filtered while a modal is active. Benchmark adapters opt
-into `Widget::supports_output_reuse`; widget content and mutation traces match
-between revisions.
+semantic leaves are filtered while a modal is active. The adapters use
+the runtime's default output reuse and viewport behavior.
 
 ## Fixtures and mutations
 
@@ -100,12 +99,12 @@ logical item/control count, not the actual pod count; samples record mounted
 widgets separately. Composite widgets add pods, while virtual lists mount only
 their viewport window.
 
-Use `--viewport-paint` to opt into clipping-aware painting on the control
-grids, the inner Flex list, the scrollable stacks and the streaming
-document. It leaves layout, widget construction and accessibility enabled.
-Compare `paint_executions` and `semantics_executions` with and without the
-flag in diagnostic runs. A separately movable retained layer still needs
-all its offscreen content.
+Offscreen paint is skipped by default. Use `--full-paint` to retain
+offscreen commands for comparison. `--viewport-paint` explicitly selects
+the default. Compare `paint_executions` and `semantics_executions` across
+the two modes in diagnostic runs. Both keep layout, widget construction
+and accessibility enabled. A separately movable layer keeps the content
+it can reveal as it moves.
 
 Further controls are `--depth`, `--width`, `--height`, `--dpr`, `--warmup`,
 `--steps`, `--trials`, `--cold-processes`, and `--timeout-secs`. Run serially on a

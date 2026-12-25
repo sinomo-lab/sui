@@ -652,14 +652,6 @@ impl Widget for Label {
         }
     }
 
-    fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
-        if self.supports_output_reuse() {
-            sui_runtime::SemanticsReuse::WidgetBounds
-        } else {
-            sui_runtime::SemanticsReuse::Never
-        }
-    }
-
     fn clamps_probe_height(&self) -> bool {
         self.supports_output_reuse()
     }
@@ -1058,7 +1050,7 @@ impl Link {
     where
         F: Fn() -> String + 'static,
     {
-        self.label_reader = Some(Box::new(reader));
+        self.label_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -1066,7 +1058,7 @@ impl Link {
     where
         F: Fn() -> String + 'static,
     {
-        self.url_reader = Some(Box::new(reader));
+        self.url_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -1103,7 +1095,7 @@ impl Link {
     where
         F: Fn() -> bool + 'static,
     {
-        self.enabled_reader = Some(Box::new(enabled));
+        self.enabled_reader = Some(crate::binding::reader(enabled));
         self
     }
 

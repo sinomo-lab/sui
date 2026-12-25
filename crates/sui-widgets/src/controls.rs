@@ -486,6 +486,11 @@ impl Icon {
 }
 
 impl Widget for Icon {
+    fn paint_when_offscreen(&self) -> bool {
+        // An application icon renderer may draw outside the requested box.
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         let side = self.resolved_size();
@@ -1207,7 +1212,7 @@ impl IconButton {
     where
         F: Fn() -> IconGlyph + 'static,
     {
-        self.icon_reader = Some(Box::new(icon));
+        self.icon_reader = Some(crate::binding::reader(icon));
         self
     }
 
@@ -1280,7 +1285,7 @@ impl IconButton {
     where
         F: Fn() -> bool + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -1393,6 +1398,10 @@ impl IconButton {
 }
 
 impl Widget for IconButton {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        false
+    }
+
     fn supports_output_reuse(&self) -> bool {
         // An icon reader can change what is drawn without a word to the button.
         self.icon_reader.is_none()
@@ -2049,7 +2058,7 @@ impl Button {
         F: Fn() -> String + 'static,
     {
         self.label = reader();
-        self.label_reader = Some(Box::new(reader));
+        self.label_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -2444,7 +2453,7 @@ impl Checkbox {
         F: Fn() -> bool + 'static,
     {
         let current = checked();
-        self.checked_reader = Some(Box::new(checked));
+        self.checked_reader = Some(crate::binding::reader(checked));
         self.checked_source = None;
         self.checked(current)
     }
@@ -2694,7 +2703,7 @@ impl Checkbox {
         F: Fn() -> String + 'static,
     {
         self.label = reader();
-        self.label_reader = Some(Box::new(reader));
+        self.label_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -3033,7 +3042,7 @@ impl Switch {
         F: Fn() -> bool + 'static,
     {
         let current = checked();
-        self.checked_reader = Some(Box::new(checked));
+        self.checked_reader = Some(crate::binding::reader(checked));
         self.checked_source = None;
         self.checked(current)
     }
@@ -3365,7 +3374,7 @@ impl Switch {
         F: Fn() -> String + 'static,
     {
         self.label = reader();
-        self.label_reader = Some(Box::new(reader));
+        self.label_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -3753,7 +3762,7 @@ impl RadioButton {
         F: Fn() -> bool + 'static,
     {
         let current = checked();
-        self.checked_reader = Some(Box::new(checked));
+        self.checked_reader = Some(crate::binding::reader(checked));
         self.checked_source = None;
         self.checked(current)
     }
@@ -4008,7 +4017,7 @@ impl RadioButton {
         F: Fn() -> String + 'static,
     {
         self.label = reader();
-        self.label_reader = Some(Box::new(reader));
+        self.label_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -4392,7 +4401,7 @@ impl RadioGroup {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -4904,7 +4913,7 @@ impl Slider {
     where
         F: Fn() -> f64 + 'static,
     {
-        self.value_reader = Some(Box::new(value));
+        self.value_reader = Some(crate::binding::reader(value));
         self
     }
 
@@ -5429,7 +5438,7 @@ impl NumberInput {
     where
         F: Fn() -> f64 + 'static,
     {
-        self.value_reader = Some(Box::new(value));
+        self.value_reader = Some(crate::binding::reader(value));
         self
     }
 
@@ -7293,7 +7302,7 @@ impl Select {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -7620,6 +7629,11 @@ impl Select {
 }
 
 impl Widget for Select {
+    fn depends_on_global_position(&self) -> bool {
+        // Menu placement is clamped to the window.
+        true
+    }
+
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         if command.get(OVERLAY_DISMISS_REQUEST).is_some() && self.expanded {
             self.set_expanded(ctx, false);

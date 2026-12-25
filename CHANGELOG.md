@@ -4,6 +4,34 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## Unreleased
+
+### Custom widgets and painting
+
+Widgets now reuse clean output and skip offscreen paint by default. A
+container can just arrange children through their pods and call
+`child.paint(ctx)`. Layout, hit testing and accessibility still cover
+offscreen widgets. Scroll views share a content origin when possible.
+
+- Use current bounds when handling input, painting and producing semantics.
+  Return `true` from `Widget::depends_on_global_position` if moving the
+  widget changes its layout, drawing or semantics beyond a translation.
+  This also keeps position-sensitive descendants up to date inside a
+  moving layer. For just a position-dependent accessible name, return
+  `SemanticsReuse::Exact` from `Widget::semantics_reuse`.
+- Return `true` from `Widget::paint_when_offscreen` for required paint
+  callbacks or unbounded drawing. If only some positions need an overhang,
+  implement `Widget::can_skip_paint` to check the ink against the viewport.
+  Expose children through both widget visitors so the runtime can respect
+  their bounds, layers and opt-outs.
+- Observe changing data or explicitly invalidate the affected widget.
+  For an untracked getter call `sui::mark_output_untracked()` while producing
+  the output. Return `false` from `Widget::supports_output_reuse` to opt the
+  subtree out of caching. This is independent of offscreen culling.
+- To export a complete scene, use `ctx.with_full_paint(|ctx| child.paint(ctx))`
+  or `.viewport_paint(false)` on a `Stack`, `Grid`, `Flex` or
+  `RichDocumentView`. These options keep rendering clips in effect.
+
 ## [0.8.2] - 2026-12-22
 
 Scroll views reuse painted rows, dotted grids take one draw command, and

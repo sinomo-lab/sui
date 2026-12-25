@@ -482,7 +482,7 @@ impl CanvasRuler {
     where
         F: Fn() -> (CanvasViewport, Size) + 'static,
     {
-        self.viewport_reader = Some(Box::new(reader));
+        self.viewport_reader = Some(crate::binding::reader(reader));
         self
     }
 
@@ -981,6 +981,11 @@ impl Canvas {
 }
 
 impl Widget for Canvas {
+    fn depends_on_global_position(&self) -> bool {
+        // Custom zoom transforms receive the canvas rectangle.
+        true
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if ctx.phase() == EventPhase::Capture {
             if let Event::Pointer(pointer) = event
@@ -2863,6 +2868,17 @@ impl PixelCanvas {
 }
 
 impl Widget for PixelCanvas {
+    fn supports_output_reuse(&self) -> bool {
+        // Tools can update the shared canvas state from a sibling's
+        // callback. That state has no observable revision.
+        false
+    }
+
+    fn depends_on_global_position(&self) -> bool {
+        // Publish changes to the canvas viewport state.
+        true
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let history_changed = self.apply_pending_history_commands();
         let viewport_changed = self.apply_pending_viewport_commands(ctx.bounds());

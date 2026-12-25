@@ -320,7 +320,7 @@ impl Presence {
         F: Fn() -> bool + 'static,
     {
         let initial = shown();
-        self.shown_reader = Some(Box::new(shown));
+        self.shown_reader = Some(crate::binding::reader(shown));
         self.shown(initial)
     }
 

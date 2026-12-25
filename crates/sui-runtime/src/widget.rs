@@ -158,8 +158,9 @@ pub enum SemanticsReuse {
     Never,
     /// Reuse output only for unchanged geometry.
     Exact,
-    /// The widget emits one node at its own bounds. Moving it changes only
-    /// that rectangle. The runtime checks the ID, bounds and node count.
+    /// Move a single node anchored at its widget's bounds. Other fragments
+    /// fall back to exact geometry. The runtime checks the ID, bounds and
+    /// node count.
     WidgetBounds,
 }
 
@@ -285,41 +286,60 @@ pub trait Widget {
         None
     }
 
+    /// Arrange children relative to `bounds`. The runtime can move a clean
+    /// subtree without arranging it again. Use the current context or pod
+    /// bounds when painting, handling events and producing accessibility.
     fn arrange(&mut self, _ctx: &mut ArrangeCtx, _bounds: Rect) {}
 
     fn paint(&self, _ctx: &mut PaintCtx) {}
 
-    /// May an enclosing viewport omit this widget's entire paint call?
+    /// Return true if a translation in the window changes more than where
+    /// this widget appears. Examples include saving absolute coordinates
+    /// during arrange, drawing relative to the window instead of the widget,
+    /// or including the screen position in an accessible name.
     ///
-    /// Called only when the arranged bounds lie outside the viewport. Return
-    /// true only if all ink, including effects and descendants, is also
-    /// outside it. Skipping must preserve event handling, subscriptions and
-    /// application callbacks. The default keeps every paint call.
+    /// A move then runs arrange again and invalidates paint and semantics,
+    /// even inside scroll content or an independently retained layer.
+    /// Changing this policy requires a new arrangement.
+    fn depends_on_global_position(&self) -> bool {
+        false
+    }
+
+    /// Keep calling this widget's paint callback during paint traversals
+    /// even when its bounds are outside the viewport. Use this for
+    /// unbounded ink or required side effects. Descendants make their own
+    /// decisions. This does not schedule extra frames.
+    fn paint_when_offscreen(&self) -> bool {
+        false
+    }
+
+    /// Can the widget's own ink be omitted at this particular viewport?
+    ///
+    /// By default ink stays within the arranged bounds. Override this for
+    /// known overhangs or effects, or use [`Self::paint_when_offscreen`]
+    /// for an unconditional opt-out. The runtime checks descendants,
+    /// focus and independent layers separately.
     ///
     /// This is a read-only query. Use `bounds` for the widget's geometry.
     /// `ctx` belongs to the enclosing container and provides shared drawing
     /// resources such as DPI and font metrics.
     fn can_skip_paint(&self, _bounds: Rect, _viewport: Rect, _ctx: &PaintCtx) -> bool {
-        false
+        true
     }
 
-    /// Opt into retaining paint and semantics between targeted invalidations.
-    /// Output must depend only on widget state, context, and observed sources;
-    /// changes must invalidate the widget. Untracked readers and callbacks with
-    /// side effects should keep the default. An opaque descendant also prevents
-    /// caching its ancestors. Explicit subtree/window requests always rerun them.
+    /// Retain paint and semantics between targeted invalidations. Output
+    /// must depend only on widget state, context and observed sources.
+    /// Changes must invalidate the widget. Return false for untracked
+    /// readers or callbacks that must run on every traversal. This also
+    /// prevents caching enclosing fragments. Explicit subtree/window
+    /// requests invalidate the requested output.
     /// A source observed only in paint or semantics invalidates that callback,
     /// not its descendants. Mutating child state requires a child/subtree request.
     ///
-    /// A widget that only moved keeps what it painted, drawn where it now
-    /// stands, so what it paints must not depend on where it stands. This
-    /// holds for a move by a whole number of device pixels of a widget that
-    /// paints under no transform of its own. Some requests move what a widget
-    /// holds and keep the painted output of the widgets under it that moved:
-    /// a measure, an arrange or a paint of part of its area requested by a
-    /// widget in [`LayerCompositionMode::Scroll`], and a transform request.
+    /// By default a clean widget can reuse its paint across a move by
+    /// whole device pixels. See [`Self::depends_on_global_position`].
     fn supports_output_reuse(&self) -> bool {
-        false
+        true
     }
 
     /// Allow semantics to be retained independently of paint. The callback
@@ -327,10 +347,12 @@ pub trait Widget {
     /// the widget. Use [`SemanticsReuse::WidgetBounds`] only if the name,
     /// value, actions and state are independent of the widget's position.
     fn semantics_reuse(&self) -> SemanticsReuse {
-        if self.supports_output_reuse() {
+        if !self.supports_output_reuse() {
+            SemanticsReuse::Never
+        } else if self.depends_on_global_position() {
             SemanticsReuse::Exact
         } else {
-            SemanticsReuse::Never
+            SemanticsReuse::WidgetBounds
         }
     }
 
@@ -1243,6 +1265,8 @@ pub struct WidgetPod {
     query_context: Option<crate::measure_cache::QueryContext>,
     last_probe_invalidation: u64,
     force_paint_boundary: bool,
+    // A later layer-only repaint starts below its enclosing paint scope.
+    full_layer_paint: Cell<bool>,
     inert: bool,
     observed_phases: Cell<u8>,
     /// What this widget sees of the values provided above it and by itself,
@@ -1319,7 +1343,7 @@ struct ProbeCache {
     intrinsics: [Option<(f32, IntrinsicSize)>; 2],
 }
 
-/// All flat descendants in an opt-in scrolling subtree share the same
+/// All flat descendants in a scrolling subtree can share the same
 /// displacement from the arrangement that established their geometry.
 #[derive(Debug)]
 struct ScrollOrigin {
@@ -1343,6 +1367,9 @@ struct LayoutState {
     last_constraints: Constraints,
     measure_valid: bool,
     arrange_valid: bool,
+    // Includes descendants, so moving an ancestor cannot bypass the path
+    // to a child that needs fresh global coordinates.
+    position_dependent: bool,
 }
 
 impl Default for LayoutState {
@@ -1354,6 +1381,7 @@ impl Default for LayoutState {
             last_constraints: Constraints::default(),
             measure_valid: false,
             arrange_valid: false,
+            position_dependent: false,
         }
     }
 }
@@ -1381,6 +1409,7 @@ impl WidgetPod {
             query_context: None,
             last_probe_invalidation: 0,
             force_paint_boundary: false,
+            full_layer_paint: Cell::new(false),
             inert: false,
             observed_phases: Cell::new(0),
             inherited: None,
@@ -1882,9 +1911,9 @@ impl WidgetPod {
 
     /// Arrange content whose only response to a changed origin is to move
     /// its children together. Pure scrolls update one shared displacement.
-    /// Descendants must be arranged through their pods and must not need
-    /// an arrange callback for a translation alone. Size and measurement
-    /// changes, explicit rearrangements and transforms keep the full path.
+    /// Descendants must be arranged through their pods. Position-dependent
+    /// widgets, size changes, explicit rearrangements and transforms keep
+    /// the full path.
     pub fn arrange_scroll_content(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
         if ctx.scroll_origin.is_some() || !ctx.presentation_transform().is_identity() {
             self.arrange(ctx, bounds);
@@ -1893,6 +1922,7 @@ impl WidgetPod {
         let origin = match &self.parent_space {
             ParentSpace::Scrolled(origin) if origin.owner == self.id => {
                 if !origin.has_transform.get()
+                    && !self.layout_state.position_dependent
                     && self.layout_state.arrange_valid
                     && self.layout_state.arranged_bounds.size == bounds.size
                     && !ctx.scope().must_rearrange(self.id)
@@ -1955,11 +1985,27 @@ impl WidgetPod {
             (_, Some(transform)) => ParentSpace::Transformed(transform),
             _ => ParentSpace::Flat,
         };
+        let delta = bounds.origin - previous.origin;
         if same_origin
             && self.layout_state.arrange_valid
             && !parent_ctx.scope().must_rearrange(self.id)
-            && previous == bounds
+            && previous.size == bounds.size
+            // Recompute fractional placements from the container's current
+            // origin. Repeatedly adding rounded deltas can make retained
+            // children differ from a freshly laid out tree.
+            && (previous == bounds
+                || (!self.layout_state.position_dependent
+                    && delta.x.fract() == 0.0
+                    && delta.y.fract() == 0.0
+                    && scroll_origin.as_ref().is_none_or(|o| !o.has_transform.get())))
+            && (!self.layout_state.position_dependent
+                || self.layout_state.presentation_transform == presentation_transform)
         {
+            if previous.origin != bounds.origin {
+                self.store_bounds(bounds);
+                self.translate_descendants(delta);
+                crate::layout_work::record(|work| work.translations += 1);
+            }
             if self.layout_state.presentation_transform != presentation_transform {
                 self.layout_state.presentation_transform = presentation_transform;
                 let mut visitor = ReprojectPresentationVisitor {
@@ -1967,12 +2013,12 @@ impl WidgetPod {
                 };
                 self.visit_children_mut(&mut visitor);
             }
+            parent_ctx.position_dependent |= self.layout_state.position_dependent;
             crate::layout_work::record(|work| work.arrange_cache_hits += 1);
             return;
         }
         crate::layout_work::record(|work| work.arrange_executions += 1);
         let size_changed = previous.size != bounds.size;
-        let delta = bounds.origin - previous.origin;
         crate::layout_work::record(|work| work.translations += u64::from(delta != Vector::ZERO));
         self.store_bounds(bounds);
         self.layout_state.presentation_transform = presentation_transform;
@@ -2005,6 +2051,9 @@ impl WidgetPod {
         );
         self.widget.arrange(&mut child_ctx, bounds);
         drop(observations);
+        self.layout_state.position_dependent =
+            child_ctx.position_dependent || self.widget.depends_on_global_position();
+        parent_ctx.position_dependent |= self.layout_state.position_dependent;
         record_widget_timing(
             self.id,
             self.widget.debug_name(),
@@ -2029,18 +2078,44 @@ impl WidgetPod {
     /// [`PaintCtx::paint_viewport`]. Keep independently moving layers,
     /// transformed content and the focused widget on the normal path.
     pub fn can_skip_paint(&self, viewport: Rect, ctx: &PaintCtx) -> bool {
+        !self.current_layer_options().emits_layer() && self.can_skip_flat_paint(viewport, ctx)
+    }
+
+    fn can_skip_flat_paint(&self, viewport: Rect, ctx: &PaintCtx) -> bool {
         let bounds = self.bounds();
-        (bounds.max_y() < viewport.y()
+        if !(bounds.max_y() < viewport.y()
             || bounds.y() > viewport.max_y()
             || bounds.max_x() < viewport.x()
             || bounds.x() > viewport.max_x())
-            && self.layout_state.measure_valid
-            && self.layout_state.arrange_valid
-            && self.layout_state.presentation_transform.is_identity()
-            && !matches!(self.parent_space, ParentSpace::Transformed(_))
-            && ctx.focused_widget_id() != Some(self.id)
-            && self.widget.can_skip_paint(bounds, viewport, ctx)
-            && !self.current_layer_options().emits_layer()
+            || !self.layout_state.measure_valid
+            || !self.layout_state.arrange_valid
+            || !self.layout_state.presentation_transform.is_identity()
+            || matches!(self.parent_space, ParentSpace::Transformed(_))
+            || ctx.focused_widget_id() == Some(self.id)
+            || self.widget.paint_when_offscreen()
+            || !self.widget.can_skip_paint(bounds, viewport, ctx)
+        {
+            return false;
+        }
+        // A container's layout box need not enclose its children. Check
+        // them even when the container itself draws nothing.
+        struct Check<'a> {
+            viewport: Rect,
+            ctx: &'a PaintCtx,
+            hidden: bool,
+        }
+        impl WidgetPodVisitor for Check<'_> {
+            fn visit(&mut self, child: &WidgetPod) {
+                self.hidden = self.hidden && child.can_skip_paint(self.viewport, self.ctx);
+            }
+        }
+        let mut check = Check {
+            viewport,
+            ctx,
+            hidden: true,
+        };
+        self.visit_children(&mut check);
+        check.hidden
     }
 
     fn paint_into(&self, parent_ctx: &mut PaintCtx, emit_layer: bool) {
@@ -2050,18 +2125,44 @@ impl WidgetPod {
         let layered = emit_layer
             && presentation_transform.is_identity()
             && self.current_layer_options().emits_layer();
-        let output_cache = parent_ctx.output_cache.as_ref().and_then(|cache| {
-            let reusable = self.widget.supports_output_reuse();
-            parent_ctx.output_reusable &= reusable;
-            reusable.then(|| cache.clone())
+        if layered {
+            self.full_layer_paint.set(!parent_ctx.viewport_paint);
+        }
+        let clip = if !layered && relative_transform.is_identity() {
+            parent_ctx.active_clip()
+        } else {
+            None
+        };
+        let viewport = clip.map(|rect| {
+            let fringe = parent_ctx.resources.fringe;
+            rect.inflate(fringe, fringe)
         });
+        if emit_layer
+            && let Some(viewport) = viewport
+            && self.can_skip_flat_paint(viewport, parent_ctx)
+        {
+            // A partial fragment must never be translated into a different
+            // viewport. Keep complete siblings independently reusable.
+            parent_ctx.mark_viewport_used();
+            return;
+        }
+        let child_cache = parent_ctx
+            .output_cache
+            .as_ref()
+            .filter(|_| self.widget.supports_output_reuse());
+        // A required callback prevents reuse of its own fragment and its
+        // ancestors, but ordinary children still make their own decisions.
+        let output_cache = child_cache.filter(|_| !self.widget.paint_when_offscreen());
+        if parent_ctx.output_cache.is_some() && output_cache.is_none() {
+            parent_ctx.output_reusable = false;
+        }
         let key = crate::output_cache::GeometryKey {
             bounds: self.bounds(),
             transform: presentation_transform,
         };
         let cached = output_cache
-            .as_ref()
-            .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system));
+            .and_then(|cache| cache.paint(self.id, key, &parent_ctx.resources.text_system))
+            .filter(|(hit, delta)| viewport.is_none_or(|v| hit.children_intersect(v, *delta)));
         let cached = match cached {
             Some((hit, delta)) if relative_transform.is_identity() && !layered => {
                 crate::layout_work::record(|work| work.paint_cache_hits += 1);
@@ -2121,13 +2222,14 @@ impl WidgetPod {
             } else {
                 let mut child_ctx =
                     parent_ctx.child(self.id, self.bounds(), presentation_transform);
+                if !emit_layer && self.full_layer_paint.get() {
+                    child_ctx.viewport_paint = false;
+                }
                 child_ctx.inherited = self.inherited.clone();
-                child_ctx.output_cache = output_cache.clone();
+                child_ctx.output_cache = child_cache.cloned();
                 // A layer can be translated independently of the clip
                 // containing it. Only flat children share that viewport.
-                if !layered && relative_transform.is_identity() {
-                    child_ctx.inherited_clip = parent_ctx.active_clip();
-                }
+                child_ctx.inherited_clip = clip;
                 crate::layout_work::record(|work| work.paint_executions += 1);
                 let started = start_widget_timing();
                 let observations = ObservationScope::new(
@@ -2137,6 +2239,9 @@ impl WidgetPod {
                     &self.observed_phases,
                 );
                 self.widget.paint(&mut child_ctx);
+                if child_ctx.output_reusable && output_cache.is_some() {
+                    child_ctx.output_reusable = observations.output_reusable();
+                }
                 drop(observations);
                 record_widget_timing(
                     self.id,
@@ -2150,7 +2255,7 @@ impl WidgetPod {
                 let parts = child_ctx.into_parts();
                 if can_reuse
                     && parts.1.is_empty()
-                    && let Some(cache) = &output_cache
+                    && let Some(cache) = output_cache
                 {
                     cache.put_paint(self.id, key, &parts.0, &parts.2, parts.3);
                 }
@@ -2291,6 +2396,9 @@ impl WidgetPod {
             &self.observed_phases,
         );
         self.widget.semantics(&mut child_ctx);
+        if child_ctx.output_reusable && child_ctx.output_cache.is_some() {
+            child_ctx.output_reusable = observations.output_reusable();
+        }
         drop(observations);
         record_widget_timing(
             self.id,
@@ -2786,10 +2894,16 @@ impl WidgetPod {
         }
 
         self.layout_state.arranged_bounds = self.layout_state.arranged_bounds.translate(delta);
+        if self.layout_state.position_dependent {
+            self.layout_state.arrange_valid = false;
+        }
         self.translate_descendants(delta);
     }
 
     fn reproject_presentation_subtree(&mut self, parent_transform: Transform) {
+        if self.layout_state.position_dependent {
+            self.layout_state.arrange_valid = false;
+        }
         self.layout_state.presentation_transform = match self.parent_space {
             ParentSpace::Transformed(t) => t.then(parent_transform),
             _ => parent_transform,
@@ -2815,6 +2929,10 @@ impl WidgetPod {
                 LayerCompositionMode::Normal
             ))
             .with_composition_mode(options.composition_mode)
+    }
+
+    pub(crate) fn depends_on_global_position(&self) -> bool {
+        self.widget.depends_on_global_position()
     }
 
     pub(crate) fn current_layer_options(&self) -> LayerOptions {
@@ -4134,6 +4252,7 @@ pub struct ArrangeCtx {
     presentation_transform: Transform,
     scope: Rc<ArrangeScope>,
     scroll_origin: Option<Rc<ScrollOrigin>>,
+    position_dependent: bool,
     invalidations: Vec<InvalidationRequest>,
     // A freshly arranged subtree emits paint requests at every level.
     // Pass empty storage between siblings while keeping their requests local.
@@ -4198,6 +4317,7 @@ impl ArrangeCtx {
             presentation_transform,
             scope,
             scroll_origin: None,
+            position_dependent: false,
             invalidations: Vec::new(),
             spare_invalidations: Vec::new(),
             wake_requests: Vec::new(),
@@ -4413,6 +4533,7 @@ struct PaintResources {
     font_registry: Arc<FontRegistry>,
     image_registry: Arc<ImageRegistry>,
     viewport_used: Cell<bool>,
+    fringe: f32,
     // Empty storage shared only by this paint traversal. No borrow is
     // held across a widget callback or a nested paint.
     spare: std::cell::RefCell<Vec<PaintBuffers>>,
@@ -4428,6 +4549,7 @@ struct PaintBuffers {
 pub struct PaintCtx {
     pub(crate) output_cache: Option<crate::output_cache::OutputScope>,
     output_reusable: bool,
+    viewport_paint: bool,
     window_id: WindowId,
     widget_id: WidgetId,
     focused_widget_id: Option<WidgetId>,
@@ -4522,6 +4644,12 @@ impl PaintCtx {
         font_registry: Arc<FontRegistry>,
         image_registry: Arc<ImageRegistry>,
     ) -> Self {
+        // Keep a conservative fringe for snapping, feathering and
+        // antialiasing. Individual widgets can account for wider ink.
+        let feather = crate::window_render_options(window_id)
+            .filter(|options| options.feathering_enabled)
+            .map_or(0.0, |options| options.feather_width);
+        let fringe = (feather * 0.5).max(1.0) + dpi_info.physical_pixels_to_logical(2.0);
         Self::with_resources(
             window_id,
             widget_id,
@@ -4533,6 +4661,7 @@ impl PaintCtx {
                 font_registry,
                 image_registry,
                 viewport_used: Cell::new(false),
+                fringe,
                 spare: Default::default(),
             }),
             Transform::IDENTITY,
@@ -4540,7 +4669,7 @@ impl PaintCtx {
     }
 
     fn child(&self, id: WidgetId, bounds: Rect, transform: Transform) -> Self {
-        Self::with_resources(
+        let mut child = Self::with_resources(
             self.window_id,
             id,
             bounds,
@@ -4549,7 +4678,9 @@ impl PaintCtx {
             Rc::clone(&self.resources),
             transform,
         )
-        .with_frame_time(self.frame_time)
+        .with_frame_time(self.frame_time);
+        child.viewport_paint = self.viewport_paint;
+        child
     }
 
     fn with_resources(
@@ -4565,6 +4696,7 @@ impl PaintCtx {
         Self {
             output_cache: None,
             output_reusable: true,
+            viewport_paint: true,
             window_id,
             widget_id,
             focused_widget_id,
@@ -4969,7 +5101,7 @@ impl PaintCtx {
     }
 
     fn active_clip(&self) -> Option<Rect> {
-        if !self.presentation_transform.is_identity() {
+        if !self.viewport_paint || !self.presentation_transform.is_identity() {
             return None;
         }
         self.scene.current_clip_bounds(self.inherited_clip)
@@ -4991,8 +5123,22 @@ impl PaintCtx {
     pub fn paint_viewport(&mut self) -> Option<Rect> {
         self.output_reusable = false;
         let clip = self.active_clip()?;
-        self.resources.viewport_used.set(true);
+        self.mark_viewport_used();
         Some(clip)
+    }
+
+    fn mark_viewport_used(&mut self) {
+        self.output_reusable = false;
+        self.resources.viewport_used.set(true);
+    }
+
+    /// Keep offscreen commands while painting a subtree, for example
+    /// when exporting a complete scene. Rendering clips still apply.
+    pub fn with_full_paint<R>(&mut self, paint: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = std::mem::replace(&mut self.viewport_paint, false);
+        let result = paint(self);
+        self.viewport_paint = previous;
+        result
     }
 
     pub(crate) fn used_viewport(&self) -> bool {
@@ -5029,6 +5175,7 @@ impl PaintCtx {
         let presentation_transform = transform.then(self.presentation_transform);
         let mut child_ctx = self.child(self.widget_id, self.bounds, presentation_transform);
         child_ctx.inherited = self.inherited.clone();
+        child_ctx.output_cache = self.output_cache.clone();
         let output = paint(&mut child_ctx);
         self.output_reusable &= child_ctx.output_reusable;
         let (scene, images, mut widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();

@@ -827,11 +827,35 @@ impl BindingRuntimeWidget {
     }
 }
 
+// Direct delegation bypasses a child pod. Preserve the inner widget's
+// movement and visibility policies at each binding boundary.
+macro_rules! forward_output_policy {
+    () => {
+        fn depends_on_global_position(&self) -> bool {
+            self.inner.depends_on_global_position()
+        }
+
+        fn paint_when_offscreen(&self) -> bool {
+            self.inner.paint_when_offscreen()
+        }
+
+        fn can_skip_paint(&self, bounds: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
+            self.inner.can_skip_paint(bounds, viewport, ctx)
+        }
+
+        fn supports_output_reuse(&self) -> bool {
+            false
+        }
+    };
+}
+
 /// Transparent: the built widget's layout, layers, overlay behavior, and
 /// commands all pass through, as if it were in the tree directly. Output
 /// reuse stays off, so a binding subtree repaints and re-reads its state
 /// whenever it paints.
 impl Widget for BindingRuntimeWidget {
+    forward_output_policy!();
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.inner.event(ctx, event);
     }
@@ -971,6 +995,8 @@ impl BindingUiTaskRootWidget {
 }
 
 impl Widget for BindingUiTaskRootWidget {
+    forward_output_policy!();
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.inner.event(ctx, event);
         self.drain_ui_tasks(ctx);
@@ -1089,6 +1115,8 @@ pub(crate) struct BindingScrollControlledWidget {
 }
 
 impl Widget for BindingScrollControlledWidget {
+    forward_output_policy!();
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.controller.apply_pending(&self.state);
         self.inner.event(ctx, event);

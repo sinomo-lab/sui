@@ -364,6 +364,25 @@ pub(crate) enum CachedPaint {
     },
 }
 
+impl CachedPaint {
+    /// A complete fragment remains usable when a clip cuts through a
+    /// child. Revisit the group if a descendant can now be omitted entirely.
+    pub fn children_intersect(&self, clip: Rect, delta: Vector) -> bool {
+        let visible = |&(_, bounds): &(WidgetId, Rect)| {
+            bounds.max_y() + delta.y >= clip.y()
+                && bounds.y() + delta.y <= clip.max_y()
+                && bounds.max_x() + delta.x >= clip.x()
+                && bounds.x() + delta.x <= clip.max_x()
+        };
+        match self {
+            Self::Scene(fragment) => fragment.bounds.iter().all(visible),
+            Self::Text { blocks, .. } => {
+                blocks.iter().all(|block| block.bounds.iter().all(visible))
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct TextBlock {
     count: usize,
@@ -1190,7 +1209,7 @@ mod tests {
     }
 
     #[test]
-    fn widgets_that_a_scroll_container_only_moved_keep_their_painted_output() {
+    fn widgets_that_any_container_only_moved_keep_their_painted_output() {
         use crate::{
             Application, ArrangeCtx, EventCtx, EventPhase, LayerOptions, MeasureCtx,
             PaintBoundaryMode, PaintCtx, Widget, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
@@ -1208,9 +1227,6 @@ mod tests {
             transformed: bool,
         }
         impl Widget for Row {
-            fn supports_output_reuse(&self) -> bool {
-                true
-            }
             fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
                 c.clamp(Size::new(100.0, 20.0))
             }
@@ -1358,9 +1374,9 @@ mod tests {
         let (paints, tops) = scroll_by(true, &[8.5]);
         assert_eq!(paints, [2, 2, 2]);
         assert_eq!(tops, [-8.5, 11.5, 31.5]);
-        // Arranging any other widget again still paints all it holds again.
+        // Ordinary containers get the same translation reuse as scroll views.
         let (paints, tops) = scroll_by(false, &[8.0]);
-        assert_eq!(paints, [2, 2, 2]);
+        assert_eq!(paints, [1, 1, 2]);
         assert_eq!(tops, [-8.0, 12.0, 32.0]);
     }
 
@@ -1484,9 +1500,6 @@ mod scope_tests {
         calls: Rc<Calls>,
     }
     impl Widget for Leaf {
-        fn supports_output_reuse(&self) -> bool {
-            true
-        }
         fn measure(&mut self, _: &mut MeasureCtx, c: Constraints) -> Size {
             c.clamp(Size::new(30.0, 20.0))
         }
@@ -1519,9 +1532,6 @@ mod scope_tests {
         observe_in_measure: bool,
     }
     impl Widget for Parent {
-        fn supports_output_reuse(&self) -> bool {
-            true
-        }
         fn measure(&mut self, c: &mut MeasureCtx, constraints: Constraints) -> Size {
             if self.observe_in_measure {
                 c.observe_with(&self.color, InvalidationKind::Paint);
@@ -1569,13 +1579,354 @@ mod scope_tests {
         }
     }
 
+    struct MovingContainer {
+        offset: Signal<f32>,
+        content: crate::SingleChild,
+        shared_origin: bool,
+    }
+
+    impl Widget for MovingContainer {
+        fn measure(&mut self, ctx: &mut MeasureCtx, limits: Constraints) -> Size {
+            self.content
+                .measure(ctx, Constraints::tight(Size::new(200., 20.)));
+            limits.clamp(Size::new(200., 80.))
+        }
+        fn arrange(&mut self, ctx: &mut ArrangeCtx, _: Rect) {
+            let bounds = Rect::new(0., ctx.observe(&self.offset), 200., 20.);
+            if self.shared_origin {
+                self.content.child_mut().arrange_scroll_content(ctx, bounds);
+            } else {
+                self.content.arrange(ctx, bounds);
+            }
+        }
+        fn paint(&self, ctx: &mut PaintCtx) {
+            ctx.push_clip_rect(Rect::new(0., 0., 200., 80.));
+            self.content.paint(ctx);
+            ctx.pop_clip();
+        }
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.content.semantics(ctx);
+        }
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.content.visit_children(visitor);
+        }
+        fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+            self.content.visit_children_mut(visitor);
+        }
+    }
+
+    fn group(children: Vec<WidgetPod>) -> Parent {
+        Parent {
+            color: Signal::new(Color::BLACK),
+            caption: Signal::new(0),
+            calls: Rc::default(),
+            children,
+            observe_in_measure: false,
+        }
+    }
+
+    #[test]
+    fn an_ordinary_widget_moves_without_an_opt_in() {
+        let offset = Signal::new(0.);
+        let calls = Rc::new(Calls::default());
+        let mut app = Application::new()
+            .window(WindowBuilder::new().root(MovingContainer {
+                offset: offset.clone(),
+                content: crate::SingleChild::new(Leaf {
+                    value: Signal::new(1),
+                    calls: calls.clone(),
+                }),
+                shared_origin: false,
+            }))
+            .build()
+            .unwrap();
+        let window = app.window_ids()[0];
+        for (y, paints) in [(0., 1), (15., 1), (8., 1), (8.5, 2)] {
+            offset.set(y);
+            let frame = app.render(window).unwrap();
+            assert_eq!(frame.semantics[0].bounds.y(), y);
+            assert_eq!(calls.semantics.get(), 1);
+            assert_eq!(calls.paint.get(), paints);
+            let mut tops = Vec::new();
+            frame.frame.scene.visit_commands(&mut |cmd| {
+                if let SceneCommand::FillRect { rect, .. } = cmd {
+                    tops.push(rect.y());
+                }
+            });
+            assert_eq!(tops, [y]);
+        }
+    }
+
+    #[test]
+    fn untracked_getters_exclude_the_enclosing_output_only() {
+        struct Reader(Rc<Cell<usize>>);
+        impl Widget for Reader {
+            fn paint(&self, ctx: &mut PaintCtx) {
+                crate::mark_output_untracked();
+                ctx.fill_rect(Rect::new(0., 0., self.0.get() as f32, 3.), Color::WHITE);
+            }
+            fn semantics(&self, ctx: &mut SemanticsCtx) {
+                crate::mark_output_untracked();
+                ctx.push_named(SemanticsRole::Text, &self.0.get().to_string(), &[]);
+            }
+        }
+        let trigger = Signal::new(0);
+        let read = Rc::new(Cell::new(1));
+        let clean = Rc::new(Calls::default());
+        let children = vec![
+            WidgetPod::new(group(vec![WidgetPod::new(Reader(read.clone()))])),
+            WidgetPod::new(Leaf {
+                value: trigger.clone(),
+                calls: Rc::default(),
+            }),
+            WidgetPod::new(Leaf {
+                value: Signal::new(9),
+                calls: clean.clone(),
+            }),
+        ];
+        let mut app = Application::new()
+            .window(WindowBuilder::new().root(group(children)))
+            .build()
+            .unwrap();
+        let window = app.window_ids()[0];
+        for n in 1..=3 {
+            read.set(n);
+            trigger.set(10 + n);
+            let out = app.render(window).unwrap();
+            assert!(
+                out.semantics
+                    .iter()
+                    .any(|node| node.name == Some(n.to_string()))
+            );
+            let mut widths = Vec::new();
+            out.frame.scene.visit_commands(&mut |cmd| {
+                if let SceneCommand::FillRect { rect, .. } = cmd
+                    && rect.height() == 3.
+                {
+                    widths.push(rect.width());
+                }
+            });
+            assert_eq!(widths, [n as f32]);
+            assert_eq!((clean.paint.get(), clean.semantics.get()), (1, 1));
+        }
+    }
+
+    #[test]
+    fn changing_a_clip_culls_cached_descendants_and_restores_their_current_output() {
+        struct Clipper {
+            width: Signal<f32>,
+            child: WidgetPod,
+        }
+        impl Widget for Clipper {
+            fn measure(&mut self, c: &mut MeasureCtx, limits: Constraints) -> Size {
+                self.child.measure(c, limits)
+            }
+            fn arrange(&mut self, c: &mut ArrangeCtx, bounds: Rect) {
+                self.child.arrange(c, bounds);
+            }
+            fn paint(&self, c: &mut PaintCtx) {
+                let width = c.observe(&self.width);
+                c.push_clip_rect(Rect::new(0., 0., width, 40.));
+                self.child.paint(c);
+                c.pop_clip();
+            }
+            fn semantics(&self, c: &mut SemanticsCtx) {
+                self.child.semantics(c);
+            }
+            fn visit_children(&self, v: &mut dyn WidgetPodVisitor) {
+                v.visit(&self.child);
+            }
+            fn visit_children_mut(&mut self, v: &mut dyn WidgetPodMutVisitor) {
+                v.visit(&mut self.child);
+            }
+        }
+        let last = Signal::new(1);
+        let width = Signal::new(200.);
+        let children = (0..4)
+            .map(|i| {
+                WidgetPod::new(Leaf {
+                    calls: Rc::default(),
+                    value: if i == 3 { last.clone() } else { Signal::new(0) },
+                })
+            })
+            .collect();
+        let group = group(children);
+        let group_calls = group.calls.clone();
+        let root = Clipper {
+            width: width.clone(),
+            child: WidgetPod::new(group),
+        };
+        let mut app = Application::new()
+            .window(WindowBuilder::new().root(root))
+            .build()
+            .unwrap();
+        let w = app.window_ids()[0];
+        for (clip, value, count) in [
+            (200., 1, 4),
+            (118., 1, 4),
+            (31., 1, 1),
+            (31., 0, 1),
+            (200., 0, 4),
+        ] {
+            if width.get() != clip {
+                width.set(clip);
+            }
+            if last.get() != value {
+                last.set(value);
+            }
+            let frame = app.render(w).unwrap();
+            assert_eq!(
+                frame.semantics.last().unwrap().name,
+                Some(value.to_string())
+            );
+            let mut inks = Vec::new();
+            frame.frame.scene.visit_commands(&mut |cmd| {
+                if let SceneCommand::FillRect { rect, brush } = cmd
+                    && rect.width() == 30.
+                {
+                    inks.push(brush.clone());
+                }
+            });
+            assert_eq!(inks.len(), count);
+            if clip == 118. {
+                // The final child is clipped but still intersects. Keep
+                // the entire group without invoking its callback again.
+                assert_eq!(group_calls.paint.get(), 1);
+            }
+            if count == 4 {
+                assert_eq!(
+                    inks[3],
+                    Brush::from(if value == 0 {
+                        Color::BLACK
+                    } else {
+                        Color::WHITE
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn position_dependent_descendant_updates_through_wrappers_and_layers() {
+        struct Position {
+            arranged: Rc<Cell<f32>>,
+            calls: Rc<Calls>,
+        }
+        impl Widget for Position {
+            fn depends_on_global_position(&self) -> bool {
+                true
+            }
+            fn arrange(&mut self, _: &mut ArrangeCtx, bounds: Rect) {
+                self.arranged.set(bounds.y());
+            }
+            fn paint(&self, c: &mut PaintCtx) {
+                self.calls.paint.set(self.calls.paint.get() + 1);
+                assert_eq!(c.bounds().y(), self.arranged.get());
+                c.fill_rect(Rect::new(1., c.bounds().y() * 2., 7., 7.), Color::WHITE);
+            }
+            fn semantics(&self, c: &mut SemanticsCtx) {
+                self.calls.semantics.set(self.calls.semantics.get() + 1);
+                c.push_named(SemanticsRole::Text, &format!("at {}", c.bounds().y()), &[]);
+            }
+        }
+        for (shared_origin, layered) in [(false, false), (true, false), (true, true)] {
+            let y = Signal::new(0.);
+            let arranged = Rc::new(Cell::new(-1.));
+            let calls = Rc::new(Calls::default());
+            let dependent = WidgetPod::new(Position {
+                arranged: arranged.clone(),
+                calls: calls.clone(),
+            });
+            let id = dependent.id();
+            let content =
+                crate::SingleChild::new(group(vec![WidgetPod::new(group(vec![dependent]))]));
+            let root = MovingContainer {
+                shared_origin,
+                content: if layered {
+                    content.with_paint_boundary()
+                } else {
+                    content
+                },
+                offset: y.clone(),
+            };
+            let mut app = Application::new()
+                .window(WindowBuilder::new().root(root))
+                .build()
+                .unwrap();
+            let w = app.window_ids()[0];
+            for (i, offset) in [0., 10., 17.5, 3.].into_iter().enumerate() {
+                y.set(offset);
+                let frame = app.render(w).unwrap();
+                let mut ink = Vec::new();
+                frame.frame.scene.visit_commands(&mut |command| {
+                    if let SceneCommand::FillRect { rect, .. } = command
+                        && rect.width() == 7.
+                    {
+                        ink.push(rect.y());
+                    }
+                });
+                assert_eq!(ink, [offset * 2.]);
+                assert_eq!(arranged.get(), offset);
+                let node = frame.semantics.iter().find(|n| n.id == id).unwrap();
+                assert_eq!(node.name, Some(format!("at {offset}")));
+                assert_eq!(node.bounds.y(), offset);
+                assert_eq!((calls.paint.get(), calls.semantics.get()), (i + 1, i + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn offscreen_opt_out_reaches_nested_leaf_and_hidden_sibling_can_return() {
+        struct Always(Rc<Cell<usize>>);
+        impl Widget for Always {
+            fn paint_when_offscreen(&self) -> bool {
+                true
+            }
+            fn paint(&self, ctx: &mut PaintCtx) {
+                self.0.set(self.0.get() + 1);
+                ctx.fill_rect(Rect::new(5., 5., 5., 5.), Color::WHITE);
+            }
+        }
+        let y = Signal::new(200.);
+        let value = Signal::new(1);
+        let calls = Rc::new(Calls::default());
+        let always = Rc::new(Cell::new(0));
+        let leaf = WidgetPod::new(Leaf {
+            value: value.clone(),
+            calls: calls.clone(),
+        });
+        let id = leaf.id();
+        let group = group(vec![
+            leaf,
+            WidgetPod::new(group(vec![WidgetPod::new(Always(always.clone()))])),
+        ]);
+        let mut app = Application::new()
+            .window(WindowBuilder::new().root(MovingContainer {
+                shared_origin: true,
+                content: crate::SingleChild::new(group),
+                offset: y.clone(),
+            }))
+            .build()
+            .unwrap();
+        let w = app.window_ids()[0];
+        for (i, offset) in [200., 220., 0., 200., 0.].into_iter().enumerate() {
+            y.set(offset);
+            if i == 3 {
+                value.set(2);
+            }
+            let frame = app.render(w).unwrap();
+            let node = frame.semantics.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(node.bounds.y(), offset);
+            assert_eq!(node.name.as_deref(), Some(if i >= 3 { "2" } else { "1" }));
+            assert_eq!(always.get(), i + 1);
+            assert_eq!(calls.paint.get(), [0, 0, 1, 1, 2][i]);
+        }
+    }
+
     #[test]
     fn named_children_replay_stops_at_a_miss_and_keeps_per_row_bounds() {
         struct Name(usize, Rc<Cell<usize>>);
         impl Widget for Name {
-            fn semantics_reuse(&self) -> crate::SemanticsReuse {
-                crate::SemanticsReuse::WidgetBounds
-            }
             fn semantics(&self, c: &mut SemanticsCtx) {
                 self.1.set(self.1.get() + 1);
                 c.push_named(SemanticsRole::Text, &self.0.to_string(), &[]);

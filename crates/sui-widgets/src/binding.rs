@@ -5,6 +5,19 @@ use std::any::Any;
 
 use sui_reactive::{Observable, Signal};
 
+/// Reader properties do not notify a widget when their value changes.
+/// Mark the output only when a callback actually consults such a property.
+pub(crate) fn untracked<T>(read: impl Fn() -> T + 'static) -> impl Fn() -> T + 'static {
+    move || {
+        sui_runtime::mark_output_untracked();
+        read()
+    }
+}
+
+pub(crate) fn reader<T>(read: impl Fn() -> T + 'static) -> Box<dyn Fn() -> T> {
+    Box::new(untracked(read))
+}
+
 pub(crate) enum Binding<T> {
     Fixed(T),
     Reader(Box<dyn Fn() -> T>),
@@ -23,8 +36,8 @@ impl<T: Clone + 'static> Binding<T> {
     }
 
     /// Read the value from `reader` whenever it is needed.
-    pub(crate) fn set_when(&mut self, reader: impl Fn() -> T + 'static) {
-        *self = Self::Reader(Box::new(reader));
+    pub(crate) fn set_when(&mut self, read: impl Fn() -> T + 'static) {
+        *self = Self::Reader(reader(read));
     }
 
     /// Follow `source`, which the widget subscribes to through [`Self::observe`].

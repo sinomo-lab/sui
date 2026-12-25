@@ -482,6 +482,11 @@ impl Dialog {
 }
 
 impl Widget for Dialog {
+    fn depends_on_global_position(&self) -> bool {
+        // The focus surface stores the window-space dialog frame.
+        true
+    }
+
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         self.sync_open();
         if command.get(OVERLAY_DISMISS_REQUEST).is_some() && self.shown {
@@ -1035,6 +1040,11 @@ impl CommandPalette {
 }
 
 impl Widget for CommandPalette {
+    fn depends_on_global_position(&self) -> bool {
+        // The inner dialog positions its focus surface in window coordinates.
+        true
+    }
+
     fn command(&mut self, ctx: &mut EventCtx, command: &Command<'_>) {
         self.inner.command(ctx, command);
     }

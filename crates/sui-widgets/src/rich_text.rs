@@ -503,6 +503,10 @@ impl Default for RichText {
 }
 
 impl Widget for RichText {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        false
+    }
+
     fn cursor_at(&self, _bounds: Rect, _point: Point) -> Option<CursorIcon> {
         // Text that can be selected shows the cursor for selecting it.
         self.selection_scope.is_some().then_some(CursorIcon::Text)

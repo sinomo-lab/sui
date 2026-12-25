@@ -728,6 +728,11 @@ impl FloatingWorkspace {
 }
 
 impl Widget for FloatingWorkspace {
+    fn depends_on_global_position(&self) -> bool {
+        // Floating windows are clamped to the current workspace rectangle.
+        true
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         match event {
             Event::Pointer(pointer)

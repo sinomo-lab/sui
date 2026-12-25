@@ -161,6 +161,18 @@ impl ForeignWidget {
 }
 
 impl Widget for ForeignWidget {
+    fn depends_on_global_position(&self) -> bool {
+        // Foreign callbacks may retain absolute layout coordinates.
+        true
+    }
+    fn paint_when_offscreen(&self) -> bool {
+        // Host callbacks can have side effects or paint beyond their bounds.
+        true
+    }
+    fn supports_output_reuse(&self) -> bool {
+        false
+    }
+
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let callbacks = Arc::clone(&self.callbacks);
         let mut foreign_ctx = ForeignEventCtx { inner: ctx };

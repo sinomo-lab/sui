@@ -760,9 +760,6 @@ fn a_scroll_that_changes_the_current_entry_repaints_the_rail_alone() -> Result<(
 fn page_items_that_only_moved_keep_what_they_painted() -> Result<()> {
     struct Painted(std::rc::Rc<std::cell::Cell<usize>>);
     impl sui::Widget for Painted {
-        fn supports_output_reuse(&self) -> bool {
-            true
-        }
         fn measure(&mut self, _: &mut sui::MeasureCtx, constraints: sui::Constraints) -> Size {
             constraints.clamp(Size::new(200.0, 15.0))
         }
@@ -794,7 +791,10 @@ fn page_items_that_only_moved_keep_what_they_painted() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(Size::new(200.0, 80.0), page)?;
     runtime.render(window_id)?;
     let painted = paints.get();
-    assert_eq!(painted, 8, "every item is near the viewport");
+    assert_eq!(
+        painted, 6,
+        "the final pair is entirely in the overscan area"
+    );
 
     let mut wheel = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
     wheel.scroll_delta = Some(sui::ScrollDelta::Pixels(Vector::new(0.0, -4.0)));

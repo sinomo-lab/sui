@@ -284,6 +284,10 @@ impl Surface {
 }
 
 impl Widget for Surface {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.elevation == SurfaceElevation::None && self.shadow.is_none() && self.glow.is_none()
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         let max_child = Size::new(
@@ -528,6 +532,10 @@ fn inside_border(
 }
 
 impl Widget for ShadowBox {
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.shadow.is_none() && self.glow.is_none()
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.theme.follow(ctx);
         self.child.measure(ctx, constraints)
@@ -661,7 +669,7 @@ impl FramedField {
     where
         F: Fn() -> bool + 'static,
     {
-        self.focused_reader = Some(Box::new(focused));
+        self.focused_reader = Some(crate::binding::reader(focused));
         self
     }
 
@@ -675,7 +683,7 @@ impl FramedField {
     where
         F: Fn() -> bool + 'static,
     {
-        self.invalid_reader = Some(Box::new(invalid));
+        self.invalid_reader = Some(crate::binding::reader(invalid));
         self
     }
 

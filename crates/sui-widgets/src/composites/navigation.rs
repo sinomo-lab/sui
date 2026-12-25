@@ -261,7 +261,7 @@ impl TabBar {
             self.selected = index;
             self.selection_from = index;
         }
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self.selected_source = None;
         self
     }
@@ -1171,7 +1171,7 @@ impl BrowserTabBar {
     where
         F: Fn() -> Vec<String> + 'static,
     {
-        self.tabs_reader = Some(Box::new(tabs));
+        self.tabs_reader = Some(crate::binding::reader(tabs));
         self
     }
 
@@ -1221,7 +1221,7 @@ impl BrowserTabBar {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -2182,7 +2182,7 @@ impl SegmentedControl {
     where
         F: Fn() -> Option<usize> + 'static,
     {
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 
@@ -2788,7 +2788,7 @@ impl Tabs {
             self.selection_from = index;
             self.selection_animation = Progress::new(1.0);
         }
-        self.selected_reader = Some(Box::new(selected));
+        self.selected_reader = Some(crate::binding::reader(selected));
         self
     }
 

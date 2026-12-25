@@ -2429,6 +2429,11 @@ impl DockWorkspace {
 }
 
 impl Widget for DockWorkspace {
+    fn depends_on_global_position(&self) -> bool {
+        // The dock layout stores absolute rectangles for splitters and tabs.
+        true
+    }
+
     fn capture_cursor_at(&self, _bounds: Rect, point: Point) -> Option<CursorIcon> {
         let along = |axis| match axis {
             Axis::Horizontal => CursorIcon::ColResize,

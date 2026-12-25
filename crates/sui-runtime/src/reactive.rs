@@ -218,12 +218,25 @@ struct ObservationFrame {
     widget_id: WidgetId,
     phase: u8,
     observed: bool,
+    untracked: bool,
     // Only a rerun of a committed phase needs a list of reads to reconcile.
     reads: Option<PhaseReads>,
 }
 
 thread_local! {
     static OBSERVATIONS: RefCell<Vec<ObservationFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Mark the current paint or semantics result as depending on an untracked
+/// input. A property reader can call this when it has no observable source.
+/// The runtime then keeps this result and enclosing fragments out of the
+/// output cache. This does not schedule an update or require offscreen paint.
+pub fn mark_output_untracked() {
+    OBSERVATIONS.with_borrow_mut(|frames| {
+        if let Some(frame) = frames.last_mut() {
+            frame.untracked = true;
+        }
+    });
 }
 
 /// Reconcile only a phase that actually executed. Cached measure/arrange and
@@ -245,12 +258,17 @@ impl<'a> ObservationScope<'a> {
                 widget_id,
                 phase: phase.bit(),
                 observed: false,
+                untracked: false,
                 reads: (observed_phases.get() & phase.bit() != 0
                     && phase.bit() & PROBE_PHASES == 0)
                     .then(PhaseReads::default),
             })
         });
         Self { observed_phases }
+    }
+
+    pub(crate) fn output_reusable(&self) -> bool {
+        OBSERVATIONS.with_borrow(|frames| !frames.last().expect("observation scope").untracked)
     }
 }
 

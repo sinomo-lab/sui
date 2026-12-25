@@ -90,6 +90,7 @@ pub use overlay::{
     OverlayFocusBehavior, OverlayInitialFocus, OverlayKind, OverlayManagerSnapshot,
     OverlayModality, OverlayOptions, OverlaySnapshot, OverlayTraceKind, OverlayTraceSample,
 };
+pub use reactive::mark_output_untracked;
 use std::rc::Rc;
 pub use sui_core::{DpiInfo, MotionPolicy, MotionPreference, SafeAreaInsets};
 pub use sui_layout::LayoutContext;
@@ -4290,13 +4291,12 @@ impl WindowState {
             cache.clear();
             return;
         }
-        // A scroll invalidates the container but some descendants can
-        // project their semantic node onto their new bounds.
-        let scroll_arrange = |id, kind| {
+        // Arranging a container can translate otherwise clean children.
+        // Independent requests for those children are still processed.
+        let moving_arrange = |kind| {
             kind == InvalidationKind::Arrange
                 && changes.compared
                 && !changes.moved_widgets.is_empty()
-                && self.graph.scroll_containers.contains(&id)
         };
         // Full window/explicit root requests need no per-node bookkeeping.
         // In particular, resizing must not build two dirty sets only to discard
@@ -4309,7 +4309,7 @@ impl WindowState {
                 InvalidationTarget::Widget(id) => {
                     id == self.root.id()
                         && !local_output.contains_key(&(id, request.kind))
-                        && !scroll_arrange(id, request.kind)
+                        && !moving_arrange(request.kind)
                 }
                 _ => true,
             };
@@ -4326,11 +4326,18 @@ impl WindowState {
                 }
             }
         }
-        let broad = |changed: &[WidgetId]| {
-            !changed.is_empty() && changed.len().saturating_mul(2) >= self.graph.nodes.len()
+        // A moving subtree can have as many dirty wrappers as reusable
+        // leaves. Even a single clean child in a two-node window should
+        // survive its parent's arrange. For structural churn keep the
+        // half-tree cutoff to avoid retaining most of a rebuilt tree.
+        let broad = |count: usize| {
+            let n = self.graph.nodes.len();
+            count != 0
+                && count.saturating_mul(2) >= n
+                && (changes.moved_widgets.is_empty() || !changes.same_order || count >= n)
         };
-        let broad_paint = broad(&changes.paint_output_widgets);
-        let broad_semantics = broad(&changes.output_widgets);
+        let broad_paint = broad(changes.paint_output_widgets.len());
+        let broad_semantics = broad(changes.output_widgets.len());
         if (explicit_full_paint || broad_paint) && (explicit_full_semantics || broad_semantics) {
             cache.disable_paint();
             cache.disable_semantics();
@@ -4389,8 +4396,8 @@ impl WindowState {
                 // before it shows them.
                 continue;
             }
-            let scroll = scroll_arrange(id, request.kind);
-            if !self.graph.contains(id) || (id == self.root.id() && !local && !scroll) {
+            let moving = moving_arrange(request.kind);
+            if !self.graph.contains(id) || (id == self.root.id() && !local && !moving) {
                 full_paint |= paint;
                 full_semantics |= semantics;
                 continue;
@@ -4417,8 +4424,8 @@ impl WindowState {
                 // else about it. The widgets under it then keep their painted
                 // output, which moves with them:
                 // - a transform moves the widget's whole subtree as painted;
-                // - a scroll container that measures or arranges again, or
-                //   paints part of its area, moves what it holds. A widget
+                // - an arrangement, or a scroll container that measures
+                //   again or paints part of its area, moves what it holds. A widget
                 //   under it that changed size is among the graph changes; of
                 //   the others, only those that stayed where they were are
                 //   painted again.
@@ -4426,7 +4433,8 @@ impl WindowState {
                 let moves_content = !local
                     && match request.kind {
                         InvalidationKind::Transform => true,
-                        InvalidationKind::Measure | InvalidationKind::Arrange => scrolls,
+                        InvalidationKind::Measure => scrolls,
+                        InvalidationKind::Arrange => moving,
                         InvalidationKind::Paint => scrolls && request.region.is_some(),
                         _ => false,
                     };
@@ -4442,7 +4450,7 @@ impl WindowState {
                 }
             }
             if semantics {
-                if !local && (scroll || request.kind == InvalidationKind::Transform) {
+                if !local && (moving || request.kind == InvalidationKind::Transform) {
                     semantics_dirty.extend(
                         ids.filter(|node| *node == id || !changes.moved_widgets.contains(node)),
                     );
@@ -4459,10 +4467,10 @@ impl WindowState {
         }
         // Broad updates have little reusable output. Avoid filling the cache
         // with copies that the next bulk update would immediately invalidate.
-        if full_paint || paint_dirty.len().saturating_mul(2) >= self.graph.nodes.len() {
+        if full_paint || broad(paint_dirty.len()) {
             cache.disable_paint();
         }
-        if full_semantics || semantics_dirty.len().saturating_mul(2) >= self.graph.nodes.len() {
+        if full_semantics || broad(semantics_dirty.len()) {
             cache.disable_semantics();
         } else if changes.moved_widgets.len().saturating_mul(2) >= self.graph.nodes.len() {
             cache.keep_movable_semantics();
@@ -4750,6 +4758,14 @@ impl WindowState {
                             != node.geometry.layout_bounds.size
                         || previous_node.parent != node.parent
                         || previous_node.children != node.children
+                        // A position-dependent descendant also prevents its
+                        // enclosing paint boundary from moving by composition
+                        // alone. Invalidate both output paths up to the root.
+                        || (!self.graph.position_dependent.is_empty()
+                            && (previous_node.geometry.layout_bounds.origin
+                                != node.geometry.layout_bounds.origin
+                                || previous_node.presentation_transform != node.presentation_transform)
+                            && self.graph.position_dependent.contains(&node.id))
                     {
                         output_widgets.push(node.id);
                         paint_output_widgets.push(node.id);
@@ -5696,6 +5712,7 @@ struct WidgetGraph {
     overlay_surfaces: FxHashMap<WidgetId, Vec<WidgetId>>,
     /// The widgets whose layer scrolls what it holds.
     scroll_containers: FxHashSet<WidgetId>,
+    position_dependent: FxHashSet<WidgetId>,
     child_buffers: Vec<Vec<WidgetId>>,
 }
 
@@ -5727,6 +5744,7 @@ impl WidgetGraph {
             overlay_parents: FxHashMap::default(),
             overlay_surfaces: FxHashMap::default(),
             scroll_containers: FxHashSet::default(),
+            position_dependent: FxHashSet::default(),
             child_buffers: Vec::new(),
         }
     }
@@ -5745,6 +5763,7 @@ impl WidgetGraph {
         self.overlay_parents.clear();
         self.overlay_surfaces.clear();
         self.scroll_containers.clear();
+        self.position_dependent.clear();
         let mut cursor = GraphCursor::default();
         self.collect(
             root,
@@ -6098,6 +6117,9 @@ impl WidgetGraph {
         let emits_layer = layer_options.emits_layer();
         if layer_options.composition_mode == LayerCompositionMode::Scroll {
             self.scroll_containers.insert(id);
+        }
+        if pod.depends_on_global_position() {
+            self.position_dependent.insert(id);
         }
         let is_direct_child_of_host = parent == Some(resolved_host);
         let is_stack_surface = id != self.root

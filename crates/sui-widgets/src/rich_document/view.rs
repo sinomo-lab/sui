@@ -503,7 +503,7 @@ impl RichDocumentView {
             highlighter: Rc::new(BasicSyntaxHighlighter),
             blocks: Vec::new(),
             synced_revision: None,
-            viewport_paint: false,
+            viewport_paint: true,
             ordered_bounds: false,
             always_paint: Vec::new(),
             dragging: false,
@@ -528,8 +528,8 @@ impl RichDocumentView {
     }
 
     /// Omit block draws outside the window viewport or a tighter clip
-    /// supplied by an enclosing widget such as a `ScrollView`. The default is
-    /// `false`, which keeps all offscreen commands in the scene.
+    /// supplied by an enclosing widget such as a `ScrollView`. Enabled by
+    /// default. Pass false to keep all offscreen commands in the scene.
     ///
     /// Layout, text selection and accessibility still cover the complete
     /// document. Custom renderers and image resolvers continue to run.
@@ -1046,6 +1046,15 @@ impl RichDocumentView {
 }
 
 impl Widget for RichDocumentView {
+    fn supports_output_reuse(&self) -> bool {
+        // Selection and image callbacks are resolved by the document.
+        false
+    }
+
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.viewport_paint && self.ordered_bounds && self.always_paint.is_empty()
+    }
+
     fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
         // Each built-in block observes its own input. Opaque custom
         // renderers still run and prevent reuse of the enclosing document.
@@ -1255,22 +1264,27 @@ impl Widget for RichDocumentView {
             let end = start
                 + self.blocks[start..]
                     .partition_point(|block| block.pod.bounds().y() <= clip.max_y() + padding);
-            // Keep unbounded/custom draws in their original stacking order.
-            for &i in self.always_paint.iter().take_while(|&&i| i < start) {
-                self.blocks[i].pod.paint(ctx);
-            }
-            for block in &self.blocks[start..end] {
-                block.pod.paint(ctx);
-            }
-            let tail = self.always_paint.partition_point(|&i| i < end);
-            for &i in &self.always_paint[tail..] {
-                self.blocks[i].pod.paint(ctx);
-            }
+            // This range already accounts for the block-specific ink and
+            // callback contracts, including overhangs and custom renderers.
+            ctx.with_full_paint(|ctx| {
+                for &i in self.always_paint.iter().take_while(|&&i| i < start) {
+                    self.blocks[i].pod.paint(ctx);
+                }
+                for block in &self.blocks[start..end] {
+                    block.pod.paint(ctx);
+                }
+                let tail = self.always_paint.partition_point(|&i| i < end);
+                for &i in &self.always_paint[tail..] {
+                    self.blocks[i].pod.paint(ctx);
+                }
+            });
             return;
         }
-        for block in &self.blocks {
-            block.pod.paint(ctx);
-        }
+        ctx.with_full_paint(|ctx| {
+            for block in &self.blocks {
+                block.pod.paint(ctx);
+            }
+        });
     }
 
     fn accepts_focus(&self) -> bool {
@@ -1798,10 +1812,6 @@ impl DefaultBlockView {
 }
 
 impl Widget for DefaultBlockView {
-    fn semantics_reuse(&self) -> sui_runtime::SemanticsReuse {
-        sui_runtime::SemanticsReuse::WidgetBounds
-    }
-
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if ctx.phase() == EventPhase::Capture {
             return;
@@ -4764,7 +4774,7 @@ mod tests {
         let scroll = ScrollState::new();
         let (mut runtime, window) = sized_runtime(
             SizedBox::new().size(Size::new(240.0, 100.0)).child(
-                ScrollView::vertical(RichDocumentView::new(model).viewport_paint(true))
+                ScrollView::vertical(RichDocumentView::new(model))
                     .retain_content_layer()
                     .state(scroll.clone()),
             ),
@@ -4792,7 +4802,6 @@ mod tests {
         let state = RichDocumentViewState::new();
         let opened = Rc::new(RefCell::new(Vec::new()));
         let doc = RichDocumentView::new(RichDocumentModel::from_markdown(source))
-            .viewport_paint(true)
             .state(state.clone())
             .on_link({
                 let opened = Rc::clone(&opened);
@@ -4855,7 +4864,6 @@ mod tests {
         });
         let view = RichDocumentView::new(model)
             .renderer_registry(registry)
-            .viewport_paint(true)
             .image_resolver({
                 let images = Rc::clone(&images);
                 move |_| {

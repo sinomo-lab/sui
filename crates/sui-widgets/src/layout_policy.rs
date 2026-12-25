@@ -12,7 +12,7 @@ use sui_runtime::{
 };
 use sui_scene::{LayerCompositionMode, LayerProperties};
 
-use crate::containers::{can_skip_children, paint_children};
+use crate::containers::paint_children;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridCell {
@@ -63,7 +63,7 @@ impl Grid {
             layout: grid_layout(&GridStyle::default(), &[], Constraints::default()),
             name: None,
             natural_cell_widths: false,
-            viewport_paint: false,
+            viewport_paint: true,
         }
     }
 
@@ -77,9 +77,9 @@ impl Grid {
         self
     }
 
-    /// Skip painting eligible offscreen children while preserving layout,
-    /// input and accessibility for the entire grid. Defaults to false.
-    /// Custom widgets can opt in with [`Widget::can_skip_paint`].
+    /// Skip offscreen paint by default. Pass false to keep offscreen
+    /// commands for this entire subtree. Layout, input and accessibility
+    /// always cover the full set of children.
     pub fn viewport_paint(mut self, enabled: bool) -> Self {
         self.viewport_paint = enabled;
         self
@@ -215,9 +215,6 @@ impl Grid {
 }
 
 impl Widget for Grid {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
     fn measure_size(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.measure_layout(ctx, constraints, true).size
     }
@@ -239,8 +236,8 @@ impl Widget for Grid {
         paint_children(&self.children, ctx, self.viewport_paint);
     }
 
-    fn can_skip_paint(&self, _: Rect, viewport: Rect, ctx: &PaintCtx) -> bool {
-        can_skip_children(&self.children, viewport, ctx)
+    fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
+        self.viewport_paint
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -561,6 +558,11 @@ impl LayoutTransition {
 }
 
 impl Widget for LayoutTransition {
+    fn depends_on_global_position(&self) -> bool {
+        // A new destination starts the compositor animation.
+        true
+    }
+
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
         self.child.measure(ctx, constraints)
     }
@@ -682,7 +684,6 @@ mod tests {
         use crate::{Button, Label, Stack};
         let value = Signal::new(String::from("old"));
         let root = Grid::new([GridTrack::Fixed(160.0), GridTrack::Fixed(220.0)])
-            .viewport_paint(true)
             .with_child(Label::new("first"))
             .with_child(
                 Stack::horizontal()
@@ -716,7 +717,6 @@ mod tests {
     fn viewport_paint_keeps_callbacks_and_overhanging_controls() {
         use crate::{Button, Label};
         let root = Grid::new([GridTrack::Fixed(160.0); 2])
-            .viewport_paint(true)
             .with_child(Label::new("visible"))
             .with_child(Button::new("overflow").padding(Padding {
                 left: -280.0,
@@ -740,7 +740,6 @@ mod tests {
         for text in ["M", "M שלום مرحبا 01"] {
             let root = Grid::new([GridTrack::Fixed(900.0)])
                 .rows([GridTrack::Fixed(56.0), GridTrack::Fixed(12.0)])
-                .viewport_paint(true)
                 .with_cell(
                     GridCell::new(1, 0),
                     Label::new(text).font_size(96.0).line_height(12.0),
@@ -760,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_paint_requires_opt_in_and_keeps_independent_layers() {
+    fn viewport_paint_is_automatic_and_keeps_independent_layers() {
         use sui_runtime::PaintBoundaryMode;
         struct Tile(bool);
         impl Widget for Tile {
@@ -777,9 +776,6 @@ mod tests {
                     LayerOptions::default()
                 }
             }
-            fn can_skip_paint(&self, _: Rect, _: Rect, _: &PaintCtx) -> bool {
-                true
-            }
             fn paint(&self, ctx: &mut PaintCtx) {
                 ctx.fill_bounds(Color::WHITE);
             }
@@ -790,8 +786,8 @@ mod tests {
                 .with_child(Tile(false))
                 .with_child(Tile(true))
                 .with_child(Fixed(Size::new(64.0, 32.0)));
-            if cull {
-                grid = grid.viewport_paint(true);
+            if !cull {
+                grid = grid.viewport_paint(false);
             }
             let (mut rt, id) = viewport_runtime(Size::new(64.0, 40.0), grid);
             let output = rt.render(id).unwrap();
@@ -802,13 +798,75 @@ mod tests {
                 }
             });
             if cull {
-                // Keep the visible tile, the explicit layer and the default
-                // custom widget. Only the second tile can be skipped.
-                assert_eq!(fills, [0.0, 160.0, 240.0]);
+                // Keep only the visible tile and the independently movable layer.
+                assert_eq!(fills, [0.0, 160.0]);
             } else {
                 assert_eq!(fills, [0.0, 80.0, 160.0, 240.0]);
             }
         }
+    }
+
+    #[test]
+    fn full_paint_is_inherited_by_independently_repainted_scroll_layers() {
+        use crate::{Label, ScrollView, Stack};
+        use sui_core::{PointerEvent, PointerEventKind, ScrollDelta};
+        let rows = Stack::vertical()
+            .gap(120.)
+            .with_child(Label::new("first"))
+            .with_child(Label::new("last"));
+        let root = Stack::vertical().viewport_paint(false).with_child(
+            crate::SizedBox::new()
+                .size(Size::new(120., 40.))
+                .child(ScrollView::vertical(rows).scroll_bars(false)),
+        );
+        let (mut runtime, w) = viewport_runtime(Size::new(120., 40.), root);
+        let before = runtime.render(w).unwrap();
+        assert_eq!(painted_labels(&before), ["first", "last"]);
+        let mut event = PointerEvent::new(PointerEventKind::Scroll, Point::new(12., 12.));
+        event.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0., -1000.)));
+        runtime.handle_event(w, Event::Pointer(event)).unwrap();
+        let after = runtime.render(w).unwrap();
+        assert!(
+            after
+                .semantics
+                .iter()
+                .any(|n| n.name.as_deref() == Some("first") && n.bounds.max_y() < 0.)
+        );
+        assert_eq!(painted_labels(&after), ["first", "last"]);
+    }
+
+    #[test]
+    fn a_live_reader_under_an_ordinary_parent_is_not_frozen_by_sibling_reuse() {
+        use crate::{Label, SemanticRegion, Stack};
+        use std::{cell::Cell, rc::Rc};
+        let name = Rc::new(Cell::new("old"));
+        let observed = Signal::new(String::from("one"));
+        let dynamic = SemanticRegion::new("", Label::new("inside")).name_when({
+            let name = name.clone();
+            move || name.get().to_owned()
+        });
+        let root = Stack::vertical()
+            .with_child(Stack::horizontal().with_child(dynamic))
+            .with_child(Label::new("").text_from(observed.clone()))
+            .with_child(Label::new("a"))
+            .with_child(Label::new("b"));
+        let (mut runtime, w) = viewport_runtime(Size::new(200., 180.), root);
+        let initial = runtime.render(w).unwrap();
+        let id = initial
+            .semantics
+            .iter()
+            .find(|n| n.name.as_deref() == Some("old"))
+            .unwrap()
+            .id;
+        name.set("new");
+        observed.set("two".to_owned());
+        let changed = runtime.render(w).unwrap();
+        assert!(
+            changed
+                .semantics
+                .iter()
+                .any(|n| n.id == id && n.name.as_deref() == Some("new"))
+        );
     }
 
     #[test]
@@ -852,7 +910,6 @@ mod tests {
         for retained in [false, true] {
             exercise(
                 Stack::vertical()
-                    .viewport_paint(true)
                     .gap(100.0)
                     .with_child(Label::new("first"))
                     .with_child(Label::new("last")),
@@ -860,7 +917,6 @@ mod tests {
             );
             exercise(
                 Flex::vertical()
-                    .viewport_paint(true)
                     .gap(100.0)
                     .with_child(Label::new("first"))
                     .with_child(Label::new("last")),

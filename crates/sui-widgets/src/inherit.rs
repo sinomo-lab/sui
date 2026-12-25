@@ -127,10 +127,6 @@ impl Provide {
 }
 
 impl Widget for Provide {
-    fn supports_output_reuse(&self) -> bool {
-        true
-    }
-
     fn provides(&self) -> Option<InheritedValues> {
         Some(self.values.clone())
     }
@@ -267,10 +263,6 @@ impl ThemeScope {
 }
 
 impl Widget for ThemeScope {
-    fn supports_output_reuse(&self) -> bool {
-        self.scope.supports_output_reuse()
-    }
-
     fn provides(&self) -> Option<InheritedValues> {
         self.scope.provides()
     }
@@ -436,7 +428,7 @@ impl WidgetTheme {
     /// Reads the widget's own theme from `reader` each time it is needed,
     /// as its `theme_when` setter does.
     pub fn set_reader(&mut self, reader: impl Fn() -> DefaultTheme + 'static) {
-        self.source = ThemeSource::Reader(Rc::new(reader));
+        self.source = ThemeSource::Reader(Rc::new(crate::binding::untracked(reader)));
     }
 
     /// Whether a reader supplies the theme. What such a widget paints can
@@ -499,7 +491,7 @@ pub(crate) enum ThemedValue<T> {
 
 impl<T: Clone> ThemedValue<T> {
     pub(crate) fn reader(reader: impl Fn() -> T + 'static) -> Self {
-        Self::Reader(Box::new(reader))
+        Self::Reader(crate::binding::reader(reader))
     }
 
     pub(crate) fn with_theme(make: impl Fn(&DefaultTheme) -> T + 'static) -> Self {

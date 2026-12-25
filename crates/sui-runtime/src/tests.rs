@@ -4138,7 +4138,7 @@ fn explicit_boundary_layer_opacity_marks_effect_without_content_rebuild() {
 }
 
 #[test]
-fn direct_flat_child_translation_repaints_nearest_boundary_root() {
+fn direct_flat_child_translation_repaints_root_and_reuses_child() {
     let (mut runtime, window_id, root_counters, leaf_counters) = build_direct_move_runtime();
 
     let first = runtime.render(window_id).unwrap();
@@ -4165,7 +4165,7 @@ fn direct_flat_child_translation_repaints_nearest_boundary_root() {
     let second = runtime.render(window_id).unwrap();
 
     assert_eq!(root_counters.borrow().paint, root_paint_before + 1);
-    assert_eq!(leaf_counters.borrow().paint, leaf_paint_before + 1);
+    assert_eq!(leaf_counters.borrow().paint, leaf_paint_before);
     assert!(!scene_has_layer_for(&second.frame.scene, layer_id));
     assert!(second.frame.layer_updates.is_empty());
 
