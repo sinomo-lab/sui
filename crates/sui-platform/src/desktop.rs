@@ -978,7 +978,7 @@ impl DesktopApp {
 
             let scale_factor = window.scale_factor();
             let physical_size = Self::initial_window_physical_size(&window);
-            let size = physical_size_to_logical_size(physical_size, scale_factor);
+            let size = window_logical_size(&window, physical_size, scale_factor);
             let mut unchanged = false;
             if let Some(state) = self.windows.get_mut(&window_id) {
                 unchanged = state.scale_factor == scale_factor
@@ -1168,7 +1168,8 @@ impl DesktopApp {
             let host_id = window.id();
             let monitor = window.current_monitor();
             let scale_factor = window.scale_factor();
-            let size = physical_size_to_logical_size(
+            let size = window_logical_size(
+                &window,
                 Self::initial_window_physical_size(&window),
                 scale_factor,
             );
@@ -1876,11 +1877,13 @@ impl DesktopApp {
             // last valid layout and process the restoring nonzero resize.
             WinitWindowEvent::Resized(size) if size.width == 0 || size.height == 0 => Ok(()),
             WinitWindowEvent::Resized(size) => {
-                let scale_factor = self.windows.get_mut(&window_id).map_or(1.0, |window| {
-                    window.update_monitor();
-                    window.scale_factor
-                });
-                let size = physical_size_to_logical_size(size, scale_factor);
+                let size = self.windows.get_mut(&window_id).map_or_else(
+                    || physical_size_to_logical_size(size, 1.0),
+                    |window| {
+                        window.update_monitor();
+                        window_logical_size(&window.window, size, window.scale_factor)
+                    },
+                );
                 self.process_event(
                     event_loop,
                     window_id,
@@ -1906,7 +1909,7 @@ impl DesktopApp {
                     window.display_capabilities_dirty = true;
                     window.monitor = window.window.current_monitor();
                     window.refresh_interval = monitor_refresh_interval(window.monitor.as_ref());
-                    physical_size_to_logical_size(window.window.inner_size(), scale_factor)
+                    window_logical_size(&window.window, window.window.inner_size(), scale_factor)
                 });
                 self.process_event(
                     event_loop,
@@ -3231,6 +3234,40 @@ fn safe_initial_window_placement(
     (size, Some(Point::new(x as f32, y as f32)))
 }
 
+fn window_logical_size(_window: &Window, size: PhysicalSize<u32>, scale_factor: f64) -> Size {
+    #[cfg(target_arch = "wasm32")]
+    if scale_factor != 1.0
+        && let Some(canvas) = _window.canvas()
+    {
+        return web_canvas_viewport(
+            size,
+            (canvas.client_width(), canvas.client_height()),
+            scale_factor,
+        );
+    }
+    physical_size_to_logical_size(size, scale_factor)
+}
+
+// Some browser resize observers report the CSS box in the device-pixel
+// field, notably under Chromium device emulation. Dividing that size by
+// the pixel ratio again would shrink layout while pointers use CSS points.
+// Preserve genuine physical sizes, including a fractional CSS box rounded
+// to physical pixels, and avoid querying layout on pointer events.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn web_canvas_viewport(reported: PhysicalSize<u32>, client: (i32, i32), scale_factor: f64) -> Size {
+    let (width, height) = client;
+    if width > 0
+        && height > 0
+        && reported.width == width as u32
+        && reported.height == height as u32
+        && ((f64::from(width) * (scale_factor - 1.)).abs() > 1.
+            || (f64::from(height) * (scale_factor - 1.)).abs() > 1.)
+    {
+        return Size::new(width as f32, height as f32);
+    }
+    physical_size_to_logical_size(reported, scale_factor)
+}
+
 fn physical_size_to_logical_size(size: PhysicalSize<u32>, scale_factor: f64) -> Size {
     let logical = size.to_logical::<f32>(scale_factor);
     Size::new(logical.width, logical.height)
@@ -3812,6 +3849,26 @@ mod tests {
 
         assert_eq!(size.width, 320.0);
         assert_eq!(size.height, 180.0);
+    }
+
+    #[test]
+    fn canvas_coordinates_use_the_pixel_ratio_once() {
+        let css = (412, 869);
+        let reported = PhysicalSize::new(412, 869);
+        let browser = super::web_canvas_viewport(reported, css, 2.625);
+        assert_eq!((browser.width, browser.height), (412., 869.));
+        for (size, client, scale) in [
+            (PhysicalSize::new(1082, 2281), css, 2.625),
+            (PhysicalSize::new(824, 1738), css, 2.),
+            (reported, css, 1.),
+            (reported, (0, 0), 2.),
+            (PhysicalSize::new(0, 0), css, 2.),
+        ] {
+            assert_eq!(
+                super::web_canvas_viewport(size, client, scale),
+                physical_size_to_logical_size(size, scale)
+            );
+        }
     }
 
     #[test]
