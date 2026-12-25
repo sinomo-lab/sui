@@ -776,6 +776,57 @@ store their local presentation transform and recompute absolute transforms from
 the current parent, avoiding cumulative floating-point drift during long zoom
 animations.
 
+### Picking objects on a canvas
+
+A Rust editor can draw many objects in one widget. Keep each `CanvasPath` in
+the object's own coordinates. Draw its original `path()` and reuse its sampled
+outline for stroke hits, marquee intersections and distance-based animation.
+`CanvasPath::new` uses 48 segments per curve. Choose a different precision
+with `with_curve_steps` when the zoom range calls for it.
+
+```rust
+use sui::prelude::*;
+
+let mut builder = Path::builder();
+builder.move_to(Point::ZERO).quad_to(Point::new(50., 80.), Point::new(100., 0.));
+let curve = CanvasPath::new(builder.build());
+let stroke = curve.stroke_region(4.);
+let mut index = CanvasSpatialIndex::new(128.);
+let id = index.insert(stroke.bounds(), "wire");
+
+let canvas = Rect::new(20., 40., 800., 600.);
+let surface = CanvasSurface::new(CanvasViewport::new().zoom(2.).rotation(0.3));
+let placement = surface.placement(canvas, curve.bounds());
+let pointer = placement.local_to_screen(Point::new(50., 40.));
+let mut picked = None;
+index.visit_point(surface.screen_to_world(canvas, pointer), |candidate, label| {
+    if candidate == id && placement.hit_test(&stroke, pointer) {
+        picked = Some(*label);
+    }
+});
+assert_eq!(picked, Some("wire"));
+```
+
+Use one coordinate space per `CanvasSpatialIndex`. In this example the
+curve's local coordinates are also world coordinates. Pan and zoom leave
+the index untouched. For an independently moved or rotated object, index
+its world-space bounding box and update it with `set_bounds`. Supply the
+composed transform to `CanvasPlacement::new`. Use `placement.transform()`
+when drawing, `screen_bounds()` for accessibility, and `screen_to_local()`
+for captured drags. A singular placement has no inverse.
+
+`visit_point` includes the boundary. `visit_rect` requires positive overlap.
+Both visit each candidate once in unspecified order. Apply the editor's
+paint order when multiple shapes match. Removing an item or calling `clear`
+invalidates its `CanvasItemId`. Inflate narrow stroke bounds to include any
+hit padding. For a constant screen-space tolerance under uniform zoom,
+divide the tolerance by the zoom when testing in world coordinates.
+
+`CanvasResizeHandle::CORNERS` names the four corner grips. Use
+`placement.handle_point(handle)` or `placement.resize_handles()` to project
+the centers, then paint and hit-test the grips in logical screen points
+to keep their size stable during zoom.
+
 ## Layout Contract for Custom Widgets
 
 The runtime uses two explicit phases:

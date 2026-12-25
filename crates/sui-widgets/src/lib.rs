@@ -139,8 +139,9 @@ pub use animation::{
     Transition, invalidation_for_animation_property,
 };
 pub use canvas::{
-    Canvas, CanvasColors, CanvasGridStyle, CanvasRuler, CanvasRulerAxis, CanvasRulerColors,
-    CanvasShape, CanvasStroke, CanvasSurface, CanvasViewport, CanvasZoomBehavior,
+    Canvas, CanvasColors, CanvasGridStyle, CanvasItemId, CanvasPath, CanvasPlacement,
+    CanvasResizeHandle, CanvasRuler, CanvasRulerAxis, CanvasRulerColors, CanvasShape,
+    CanvasSpatialIndex, CanvasStroke, CanvasSurface, CanvasViewport, CanvasZoomBehavior,
     CanvasZoomContext, PixelCanvas, PixelCanvasBlendMode, PixelCanvasBrushShape, PixelCanvasColors,
     PixelCanvasExportSnapshot, PixelCanvasState, PixelCanvasTool, paint_canvas_grid,
 };

@@ -1,3 +1,11 @@
+mod path;
+mod placement;
+mod spatial;
+
+pub use path::CanvasPath;
+pub use placement::{CanvasPlacement, CanvasResizeHandle};
+pub use spatial::{CanvasItemId, CanvasSpatialIndex};
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
