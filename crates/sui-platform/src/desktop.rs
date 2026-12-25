@@ -1050,6 +1050,7 @@ impl DesktopApp {
             window.redraw_requested = false;
             window.redraw_requested_at_ms = None;
             window.android_back_down_seen = false;
+            window.preedit_active = false;
             release_host_cursor(window);
             if window.ime_allowed {
                 window.window.set_ime_allowed(false);
@@ -1228,6 +1229,7 @@ impl DesktopApp {
                     suspended_size: None,
                     present_pending: false,
                     ime_allowed: false,
+                    preedit_active: false,
                     scale_factor,
                     refresh_interval: monitor_refresh_interval(monitor.as_ref()),
                     monitor,
@@ -1925,6 +1927,7 @@ impl DesktopApp {
                     window.focused = focused;
                     if !focused {
                         window.android_back_down_seen = false;
+                        window.preedit_active = false;
                         release_host_cursor(window);
                     }
                 }
@@ -2188,11 +2191,14 @@ impl DesktopApp {
                 Ok(())
             }
             WinitWindowEvent::Ime(ime) => {
-                if let Some(ime_event) = map_ime_event(ime) {
-                    self.process_event(event_loop, window_id, Event::Ime(ime_event))
-                } else {
-                    Ok(())
+                let Some(window) = self.windows.get_mut(&window_id) else {
+                    return Ok(());
+                };
+                let events = map_ime_event(ime, &mut window.preedit_active);
+                for event in events.into_iter().flatten() {
+                    self.process_event(event_loop, window_id, Event::Ime(event))?;
                 }
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -2978,6 +2984,7 @@ struct WindowState {
     /// even when nothing in the window changed.
     present_pending: bool,
     ime_allowed: bool,
+    preedit_active: bool,
     scale_factor: f64,
     monitor: Option<MonitorHandle>,
     /// The monitor's refresh period, when the platform reports it.
@@ -3437,15 +3444,30 @@ fn physical_key_to_string(key: &PhysicalKey) -> String {
     }
 }
 
-fn map_ime_event(event: Ime) -> Option<ImeEvent> {
+fn map_ime_event(event: Ime, preedit_active: &mut bool) -> [Option<ImeEvent>; 2] {
+    // X11 can enable the input method on focus and then deliver ordinary
+    // keystrokes. Starting a composition then would suppress those keys.
     match event {
-        Ime::Enabled => Some(ImeEvent::CompositionStart),
-        Ime::Preedit(text, cursor_range) => Some(ImeEvent::CompositionUpdate {
-            text,
-            cursor_range: cursor_range.map(|(start, end)| start..end),
-        }),
-        Ime::Commit(text) => Some(ImeEvent::CompositionCommit { text }),
-        Ime::Disabled => Some(ImeEvent::CompositionEnd),
+        Ime::Enabled => [None, None],
+        Ime::Preedit(text, cursor_range) if !text.is_empty() => {
+            let start = (!*preedit_active).then_some(ImeEvent::CompositionStart);
+            *preedit_active = true;
+            let update = ImeEvent::CompositionUpdate {
+                text,
+                cursor_range: cursor_range.map(|(start, end)| start..end),
+            };
+            [start, Some(update)]
+        }
+        // winit clears preedit with an empty string, including before
+        // a commit. A cancellation may have no subsequent commit at all.
+        Ime::Preedit(..) | Ime::Disabled => [
+            std::mem::take(preedit_active).then_some(ImeEvent::CompositionEnd),
+            None,
+        ],
+        Ime::Commit(text) => {
+            *preedit_active = false;
+            [Some(ImeEvent::CompositionCommit { text }), None]
+        }
     }
 }
 
@@ -3901,6 +3923,49 @@ mod tests {
             web_click_semantics_action(&node),
             Some(SemanticsActionRequest::Copy)
         );
+    }
+
+    #[test]
+    fn enabling_ime_leaves_plain_typing_available_until_preedit_begins() {
+        use super::{Ime, ImeEvent, map_ime_event};
+
+        let mut active = false;
+        let mut translate = |event| {
+            map_ime_event(event, &mut active)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        assert!(translate(Ime::Enabled).is_empty());
+        assert!(translate(Ime::Preedit(String::new(), None)).is_empty());
+        assert_eq!(
+            translate(Ime::Preedit("a".into(), Some((1, 1)))),
+            [
+                ImeEvent::CompositionStart,
+                ImeEvent::CompositionUpdate {
+                    text: "a".into(),
+                    cursor_range: Some(1..1),
+                },
+            ]
+        );
+        assert_eq!(
+            translate(Ime::Preedit("ab".into(), None)),
+            [ImeEvent::CompositionUpdate {
+                text: "ab".into(),
+                cursor_range: None,
+            }]
+        );
+        assert_eq!(
+            translate(Ime::Preedit(String::new(), None)),
+            [ImeEvent::CompositionEnd]
+        );
+        assert_eq!(
+            translate(Ime::Commit("啊不".into())),
+            [ImeEvent::CompositionCommit {
+                text: "啊不".into()
+            }]
+        );
+        assert!(translate(Ime::Disabled).is_empty());
     }
 
     #[test]
