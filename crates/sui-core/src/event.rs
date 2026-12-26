@@ -353,16 +353,14 @@ pub enum WindowEvent {
     SafeAreaChanged(SafeAreaInsets),
     Focused(bool),
     Occluded(bool),
-    /// A file from outside the application is being hovered over the host
-    /// window. Platforms emit one event per file when several files are
-    /// dragged together.
+    /// A file is hovering over the window. A custom root can mark this
+    /// per-path event handled to accept a window-wide drop. Handling a
+    /// positioned file drag's grouped Enter suppresses these events.
     ExternalFileHovered(PathBuf),
-    /// Files from outside the application left the host window without being
-    /// dropped.
+    /// The window-wide hover ended without a window-wide drop. The drag
+    /// may have left the window or landed on a more specific target.
     ExternalFileHoverCancelled,
-    /// A file from outside the application was dropped on the host window.
-    /// Platforms emit one event per file when several files are dropped
-    /// together.
+    /// A file was dropped on the window-wide fallback, one event per path.
     ExternalFileDropped(PathBuf),
     RedrawRequested,
 }

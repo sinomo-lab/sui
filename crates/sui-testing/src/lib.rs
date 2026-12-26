@@ -791,6 +791,37 @@ mod tests {
     }
 
     #[test]
+    fn file_drag_reports_the_current_target_without_a_native_source() -> Result<()> {
+        use sui::{DropEffect, DropTarget, FileDragEvent, Label, Padding, Point};
+
+        let app = TestApp::new(|| {
+            let target = DropTarget::new(Label::new("Import")).on_file_drop(|_, files, local| {
+                assert_eq!(files, &[PathBuf::from("design.svg")]);
+                assert_eq!(local, Point::new(8., 10.));
+            });
+            Application::new().window(WindowBuilder::new().root(Padding::all(20., target)))
+        })?;
+        let window = app.main_window()?;
+        let inside = Point::new(28., 30.);
+        assert_eq!(
+            window.dispatch_file_drag_now(FileDragEvent::Enter {
+                paths: vec!["design.svg".into()],
+                position: Point::ZERO,
+            })?,
+            DropEffect::None
+        );
+        assert_eq!(
+            window.dispatch_file_drag_now(FileDragEvent::Move(inside))?,
+            DropEffect::Copy
+        );
+        assert_eq!(
+            window.dispatch_file_drag_now(FileDragEvent::Drop(inside))?,
+            DropEffect::Copy
+        );
+        Ok(())
+    }
+
+    #[test]
     fn unbounded_timeouts_wait_and_bad_ones_are_refused() -> Result<()> {
         let app = build_switch_app()?;
         let window = app.main_window()?;

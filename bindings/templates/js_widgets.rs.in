@@ -3697,6 +3697,7 @@ pub fn js_drag_drop_host(
     on_external_hover: Option<Function<'_, FnArgs<(Vec<String>,)>, ()>>,
     on_external_drop: Option<Function<'_, FnArgs<(String,)>, ()>>,
     on_external_cancel: Option<Function<'_, (), ()>>,
+    external_file_preview: Option<bool>,
 ) -> Result<JsWidget> {
     let hover = on_external_hover
         .map(|callback| {
@@ -3713,13 +3714,16 @@ pub fn js_drag_drop_host(
             }))
         })
         .transpose()?;
-    Ok(JsWidget::from_binding(BindingWidget::drag_drop_host(
-        scope.inner.clone(),
-        child.binding_widget()?,
-        hover,
-        binding_string_action_from_js_callback(env, on_external_drop)?,
-        binding_action_from_js_callback(env, on_external_cancel)?,
-    )))
+    Ok(JsWidget::from_binding(
+        BindingWidget::drag_drop_host(
+            scope.inner.clone(),
+            child.binding_widget()?,
+            hover,
+            binding_string_action_from_js_callback(env, on_external_drop)?,
+            binding_action_from_js_callback(env, on_external_cancel)?,
+        )
+        .with_external_file_preview(external_file_preview.unwrap_or(false)),
+    ))
 }
 
 #[napi(js_name = "Draggable")]
@@ -3754,6 +3758,31 @@ pub fn js_draggable(
     .map_err(napi_invalid_arg)
 }
 
+type JsFileDragCallback<'env> = Function<'env, FnArgs<(Vec<String>, f64, f64)>, ()>;
+
+fn file_drag_action(
+    env: Env,
+    callback: Option<JsFileDragCallback<'_>>,
+) -> Result<Option<sui_bindings_core::BindingFileDragAction>> {
+    callback
+        .map(|callback| {
+            let env = JsEnvHandle::from_env(env);
+            let callback = callback.create_ref()?;
+            Ok(sui_bindings_core::BindingFileDragAction::new(
+                move |paths, x, y| {
+                    let env = env.to_env();
+                    let callback = callback
+                        .borrow_back(&env)
+                        .map_err(|e| ForeignCallbackFailure::new(e.to_string()))?;
+                    callback
+                        .call(FnArgs::from((paths, x, y)))
+                        .map_err(|e| ForeignCallbackFailure::new(e.to_string()))
+                },
+            ))
+        })
+        .transpose()
+}
+
 #[napi(js_name = "DropTarget")]
 #[allow(clippy::too_many_arguments)]
 pub fn js_drop_target(
@@ -3766,7 +3795,12 @@ pub fn js_drop_target(
     on_dock_panel_drop: Option<Function<'_, FnArgs<(String,)>, ()>>,
     dwell_seconds: Option<f64>,
     on_dwell: Option<Function<'_, (), ()>>,
+    on_file_over: Option<JsFileDragCallback<'_>>,
+    on_file_drop: Option<JsFileDragCallback<'_>>,
+    highlight: Option<bool>,
 ) -> Result<JsWidget> {
+    let over = file_drag_action(env, on_file_over)?;
+    let drop_files = file_drag_action(env, on_file_drop)?;
     let hover = on_hover_change
         .map(|callback| {
             let env = JsEnvHandle::from_env(env);
@@ -3792,6 +3826,7 @@ pub fn js_drop_target(
         dwell_seconds.unwrap_or(0.5),
         binding_action_from_js_callback(env, on_dwell)?,
     )
+    .map(|widget| widget.with_file_target(over, drop_files, highlight.unwrap_or(false)))
     .map(JsWidget::from_binding)
     .map_err(napi_invalid_arg)
 }

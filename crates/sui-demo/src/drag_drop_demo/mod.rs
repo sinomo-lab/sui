@@ -7,7 +7,11 @@ mod board;
 mod tests;
 mod widgets;
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 #[cfg(test)]
 use sui::Application;
@@ -23,7 +27,7 @@ use crate::demo_support::{DemoTextColor, demo_label, demo_mono_label};
 
 pub(crate) const DRAG_DROP_TAB_LABEL: &str = "Drag and drop";
 pub(crate) const DRAG_DROP_DEMO_SCROLL_NAME: &str = "Drag and drop demo scroll";
-const SUMMARY: &str = "Drag cards between columns, drop assets and snippets on them, and follow each drag in the event log.";
+const SUMMARY: &str = "Drag cards between columns. Drop desktop files above or below a card, or drop assets and snippets onto it.";
 
 pub(crate) const EVENT_LOG_NAME: &str = "Drag events";
 pub(crate) const SHELF_NAME: &str = "Shelf";
@@ -137,6 +141,37 @@ impl Page {
         self.log(format!("#{:<3} {}", self.session.get(), step.as_ref()));
     }
 
+    fn import_files(
+        &self,
+        paths: &[PathBuf],
+        column: Column,
+        slot: Option<(u32, bool)>,
+        point: Point,
+    ) {
+        self.board.update(|board| {
+            let at = slot
+                .and_then(|(id, after)| {
+                    let (_, index) = board.find(id)?;
+                    Some(index + usize::from(after))
+                })
+                .unwrap_or(board.column(column).len());
+            board.insert_cards(column, at, paths.iter().map(|p| file_title(p)));
+        });
+        self.files_hover.set(DropHover::Idle);
+        let count = paths.len();
+        let what = if count == 1 {
+            file_title(&paths[0])
+        } else {
+            format!("{count} files")
+        };
+        self.log(format!(
+            "file    {what} → {} at ({:.0}, {:.0})",
+            column.name(),
+            point.x,
+            point.y
+        ));
+    }
+
     fn title(&self, id: u32) -> String {
         self.board
             .get()
@@ -207,6 +242,17 @@ pub(crate) fn build_drag_drop_application() -> Application {
         .into_application()
 }
 
+fn file_title(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn insert_after(y: f32, height: f32) -> bool {
+    y >= (height + widgets::CARD_GAP) * 0.5
+}
+
 /// The host for the page's drags: it draws their previews and turns files
 /// dropped from the desktop into cards.
 fn host<W>(page: &Page, child: W) -> DragDropHost
@@ -218,6 +264,7 @@ where
     let drop = page.clone();
     let cancel = page.clone();
     DragDropHost::new(page.scope.clone(), child)
+        .external_file_preview(true)
         .preview(move |dragged| drag_preview(&preview, dragged))
         .on_external_file_hover(move |_, paths| {
             hover
@@ -233,10 +280,7 @@ where
             ));
         })
         .on_external_file_drop(move |_, path| {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = file_title(&path);
             drop.board.update(|board| {
                 board.add_card(Column::Todo, name.clone());
             });
@@ -558,9 +602,31 @@ fn card_view(page: &Page, column: Column, card: Signal<Card>) -> impl Widget + u
     let accept_pending = Rc::clone(&pending);
     let hover_page = page.clone();
     let drop_page = page.clone();
+    let import = page.clone();
+    let insertion = hint.clone();
     DropTarget::new(CardSlot::new(&hint, source))
         .scope(page.scope.clone())
+        .on_file_drop(move |ctx, paths, local| {
+            let after = insert_after(local.y, ctx.bounds().height());
+            import.import_files(paths, column, Some((id, after)), local);
+        })
+        .on_drag_over(move |ctx, drag| {
+            if drag.external_files().is_some() {
+                let bounds = ctx.bounds();
+                insertion.set(
+                    if insert_after(drag.position.y - bounds.y(), bounds.height()) {
+                        CardHint::InsertAfter
+                    } else {
+                        CardHint::InsertBefore
+                    },
+                );
+            }
+        })
         .accept(move |drag| {
+            if drag.external_files().is_some() {
+                accept_pending.set(CardHint::None);
+                return DropEffect::Copy;
+            }
             let (effect, kind) = card_accepts(&accept_board.get(), id, drag);
             accept_pending.set(kind);
             effect
@@ -575,6 +641,7 @@ fn card_view(page: &Page, column: Column, card: Signal<Card>) -> impl Widget + u
             let title = hover_page.title(id);
             let target = match kind {
                 CardHint::InsertBefore => format!("before “{title}”"),
+                CardHint::InsertAfter => format!("after “{title}”"),
                 CardHint::Attach => format!("attach to “{title}”"),
                 CardHint::Note => format!("note of “{title}”"),
                 // A card refuses itself, and assets it already has; that
@@ -770,13 +837,14 @@ fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
         match hover {
             DropHover::Accepting(_) => "Release to drop here",
             DropHover::Refusing => "Assets attach to cards",
-            DropHover::Idle => "Drop cards or snippets here",
+            DropHover::Idle => "Drop cards, text or files here",
         }
         .to_string()
     });
     let hover_page = page.clone();
     let hover_state = hover.clone();
     let drop_page = page.clone();
+    let import = page.clone();
     DropTarget::new(
         ZoneFrame::new(
             format!("End of {}", column.name()),
@@ -789,7 +857,9 @@ fn column_tail(page: &Page, column: Column) -> impl Widget + use<> {
         .min_height(48.0),
     )
     .scope(page.scope.clone())
+    .on_file_drop(move |_, paths, point| import.import_files(paths, column, None, point))
     .accept(|drag| match drag.payload.custom_kind() {
+        _ if drag.external_files().is_some() => DropEffect::Copy,
         Some(CARD_KIND) => drag.preferred_effect(),
         _ if drag.payload.as_text().is_some() => DropEffect::Copy,
         _ => DropEffect::None,
@@ -889,6 +959,7 @@ fn trash(page: &Page) -> impl Widget + use<> {
         .min_height(140.0),
     )
     .scope(page.scope.clone())
+    .external_files(true)
     .accept(|drag| {
         if drag.payload.custom_kind() == Some(CARD_KIND) {
             DropEffect::Move
@@ -956,6 +1027,7 @@ fn text_field(page: &Page) -> impl Widget + use<> {
         .min_height(140.0),
     )
     .scope(page.scope.clone())
+    .external_files(true)
     .accept(|drag| {
         if drag.payload.as_text().is_some() {
             DropEffect::Copy
@@ -1036,6 +1108,7 @@ fn locked_palette(page: &Page) -> impl Widget + use<> {
         .min_height(52.0),
     )
     .scope(scope.clone())
+    .external_files(true)
     .accept(|drag| {
         if drag.payload.custom_kind() == Some(SWATCH_KIND) {
             DropEffect::Copy
@@ -1083,7 +1156,7 @@ fn desktop_files(page: &Page) -> impl Widget + use<> {
     let note = if cfg!(target_arch = "wasm32") {
         "Dropping files from your desktop works in the desktop app."
     } else {
-        "Drop files from your desktop anywhere on this page; each becomes a card in To do."
+        "Drop files on a card to insert them at the blue line. Drop here to add them to To do."
     };
     ZoneFrame::new(
         FILES_NAME,

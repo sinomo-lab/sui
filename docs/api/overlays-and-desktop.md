@@ -385,8 +385,9 @@ read its `opened()` list to check what a test asked to open.
 
 ## Drag and Drop
 
-`Draggable` starts a drag of a `DragPayload` and `DropTarget` takes one. Both
-belong to a `DragDropScope`, and a target only hears drags of its own scope.
+`Draggable` starts a drag of a `DragPayload` and `DropTarget` takes one. For
+in-app drags, the source and target must share a `DragDropScope`. A target
+can also opt into [desktop files](#platform-file-drag-and-drop).
 The runtime owns the drag once it starts: it finds the target under the
 pointer on every move, wherever in the window that is, so a drag is not
 confined to the widget it started in.
@@ -427,9 +428,59 @@ widget must stay mounted until its `End` event.
 
 ## Platform File Drag and Drop
 
-Desktop window events normalize file hover, cancellation, and drop. Wrap the
-window content in a root `DragDropHost` to consume them without mixing platform
-events into ordinary drop-target payload logic:
+Use `DropTarget::on_file_drop` to receive files from the desktop on Windows,
+macOS, X11 and Wayland. A standalone target needs no drag source or host.
+
+```rust
+use sui::prelude::*;
+
+let target = DropTarget::new(Label::new("Drop images here"))
+    .highlight(true)
+    .accept(|drag| match drag.external_files() {
+        Some(paths) if paths.iter().all(|p| p.extension().is_some_and(
+            |ext| ext.eq_ignore_ascii_case("png"),
+        )) => DropEffect::Copy,
+        _ => DropEffect::None,
+    })
+    .on_file_drop(|_ctx, paths, point| {
+        println!("Import {paths:?} at {point:?}");
+    });
+```
+
+The callback runs once for the whole selection, in source order. The point
+is in logical units from the target's top left. Hit testing respects clips,
+custom hit shapes, scroll offsets, transforms, coordinate maps and modal
+overlays. SUI checks the final position again on release. The nearest
+participating target wins. An explicit refusal blocks an enclosing target
+or a window-wide import.
+
+Only `Copy` accepts external files. SUI passes paths and leaves file I/O
+to the application. A path can refer to a directory, be unreadable or change
+before opening. Validate the selection when importing. The desktop backend
+handles filesystem paths. Browser file objects, mobile content URIs and
+virtual files without paths are outside this API.
+
+- `highlight(true)` paints an accent or refusal border. To draw an insertion
+  guide, use `on_drag_over` and subtract `ctx.bounds().origin` from
+  `drag.position`. Clear it on `DropHover::Idle` in `on_hover_state`.
+  The **Drag and drop** demo uses the upper and lower halves of each card
+  to choose where to insert filenames.
+- The desktop source receives the current operation for its drag cursor.
+  Scroll views scroll when the pointer rests near an edge and retest the
+  content that moves under it. Dwell callbacks work for accepted files.
+- `DragDropHost::external_file_preview(true)` shows a filename or count
+  under the pointer. Its `preview` builder can replace the label. The preview
+  ignores hit tests. It is off by default because the desktop may already
+  show a drag image.
+- For a shared handler use `external_files(true)` and `on_drop`.
+  `drag.external_files()` identifies native offers. If both callbacks are
+  present, `on_file_drop` takes precedence for native files. Custom widgets
+  can call `ctx.accept_drop(DropEffect::Copy)` or `ctx.reject_drop()` on
+  `DragEventKind::Over`.
+
+For a window-wide fallback wrap the content in a `DragDropHost`. Its hover
+callback sees the selection on entry, and its drop callback runs once per
+path only when a more specific target has neither accepted nor refused it.
 
 ```rust,ignore
 let root = DragDropHost::new(scope, content)
@@ -443,6 +494,20 @@ let root = DragDropHost::new(scope, content)
     })
     .on_external_file_hover_cancelled(|ctx| ctx.request_paint());
 ```
+
+Older hosts that only supply per-path window events still work with these
+callbacks. A custom root using `WindowEvent::ExternalFileHovered` should call
+`ctx.set_handled()` to accept the window-wide drop. Handling the grouped
+native `Enter` instead suppresses the legacy events.
+
+Embedders can send `FileDragEvent::Enter { paths, position }`, `Move` and
+`Drop` or `Leave` to `Runtime::dispatch_file_drag`. Input points use the
+window's logical client coordinates. The return value is the operation to
+report to the source. Query `Runtime::file_drag_effect` after layout changes
+with a stationary pointer. In a test use `TestWindow::dispatch_file_drag_now`
+to drive the same sequence.
+
+## In-app previews and effects
 
 Internal drag previews also participate in the overlay stack, are never hit
 tested, and do not take focus. `DragDropHost::preview` returns the widget to

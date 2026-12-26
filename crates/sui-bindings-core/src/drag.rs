@@ -42,7 +42,45 @@ pub(crate) fn binding_drop_effect(value: &str) -> Result<DropEffect, String> {
 pub(crate) fn binding_drag_payload_text(event: &DragEvent) -> String {
     match &event.payload {
         DragPayload::Text(text) => text.clone(),
+        DragPayload::Files(_) => "files".to_string(),
         DragPayload::Image { handle, .. } => format!("image:{}", handle.get()),
         DragPayload::Custom { kind, .. } => kind.to_string(),
+    }
+}
+
+type FileDragCallback =
+    dyn Fn(Vec<String>, f64, f64) -> crate::ForeignCallbackResult<()> + Send + Sync;
+
+/// A group of files with coordinates local to the receiving widget.
+#[derive(Clone)]
+pub struct BindingFileDragAction(std::sync::Arc<FileDragCallback>);
+
+impl BindingFileDragAction {
+    pub fn new(
+        callback: impl Fn(Vec<String>, f64, f64) -> crate::ForeignCallbackResult<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(callback))
+    }
+
+    pub(crate) fn dispatch(
+        &self,
+        paths: &[std::path::PathBuf],
+        point: sui::Point,
+        errors: &crate::errors::ForeignErrorSink,
+    ) {
+        let paths = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if let Err(error) = (self.0)(paths, point.x.into(), point.y.into()) {
+            errors.push(crate::ForeignCallbackError::new(
+                crate::ForeignWidgetId::new(0),
+                crate::ForeignCallbackPhase::Event,
+                error.message,
+            ));
+        }
     }
 }

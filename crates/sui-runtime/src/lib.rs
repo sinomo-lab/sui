@@ -4,6 +4,7 @@ mod app;
 mod command;
 mod command_history;
 mod diagnostics;
+mod file_drag;
 mod icons;
 mod inherited;
 mod interaction;
@@ -1435,6 +1436,7 @@ struct ActiveDrag {
     hover_path: Vec<WidgetId>,
     accepted_target: Option<WidgetId>,
     accepted_effect: DropEffect,
+    legacy_file_hover: Option<DropEffect>,
 }
 
 impl ActiveDrag {
@@ -1453,6 +1455,7 @@ impl ActiveDrag {
             hover_path: Vec::new(),
             accepted_target: None,
             accepted_effect: DropEffect::None,
+            legacy_file_hover: None,
         }
     }
 
@@ -1843,6 +1846,7 @@ impl WindowState {
             if let Some(position) = position {
                 let effects = self.finish_active_drag(position, true);
                 self.apply_event_effects(effects, &mut invalidations);
+                self.refresh_cursor_icon();
             }
             self.reset_cursor_state();
         }
@@ -2333,10 +2337,18 @@ impl WindowState {
 
     fn dispatch_direct_event(&mut self, target: WidgetId, event: &Event) -> widget::EventDispatch {
         let path = self.graph.path_to(target);
+        // A rebuild can remove any part of the previous hover path. A
+        // stale Leave must neither reach the root nor scan the new tree.
+        if path.is_none()
+            && target != self.root.id()
+            && matches!(event, Event::Drag(drag) if drag.kind == DragEventKind::Leave)
+        {
+            return empty_dispatch();
+        }
         let dpi_info = self.current_dpi_info();
         self.root
             .dispatch_event_for_path(
-                path.as_deref().unwrap_or(&[self.root.id()]),
+                path.as_deref().unwrap_or(&[target]),
                 self.id,
                 dpi_info,
                 self.last_tick_time,
@@ -2971,6 +2983,10 @@ impl WindowState {
         for request in requests {
             match request {
                 DragRequest::Begin(request) => {
+                    if let Some(active) = &self.active_drag {
+                        let effects = self.finish_active_drag(active.position, true);
+                        self.apply_event_effects(effects, invalidations);
+                    }
                     self.active_drag = Some(ActiveDrag::from_request(request));
                     invalidations.push(InvalidationRequest::new(
                         InvalidationTarget::Window(self.id),
@@ -2987,7 +3003,7 @@ impl WindowState {
     fn is_drag_pointer(&self, pointer: &PointerEvent) -> bool {
         self.active_drag
             .as_ref()
-            .is_some_and(|drag| drag.pointer_id == pointer.pointer_id)
+            .is_some_and(|drag| !drag.is_external() && drag.pointer_id == pointer.pointer_id)
     }
 
     /// Update the targets of the active drag where its pointer is now.
@@ -2996,7 +3012,9 @@ impl WindowState {
             return EventEffects::default();
         };
         let hit_target = self.pointer_hit_target(position);
-        self.update_active_drag(position, hit_target)
+        let effects = self.update_active_drag(position, hit_target);
+        self.refresh_cursor_icon();
+        effects
     }
 
     /// Keys pressed during a drag: Escape cancels it, and a change to the
@@ -3014,6 +3032,7 @@ impl WindowState {
             let position = drag.position;
             let effects = self.finish_active_drag(position, true);
             self.apply_event_effects(effects, invalidations);
+            self.refresh_cursor_icon();
             return true;
         }
         let modifiers = drag_key_modifiers(key);
@@ -3058,14 +3077,23 @@ impl WindowState {
     ) -> EventEffects {
         let Some((previous_path, active_snapshot)) = self.active_drag.as_mut().map(|active| {
             active.position = position;
-            (active.hover_path.clone(), active.clone())
+            (std::mem::take(&mut active.hover_path), active.clone())
         }) else {
             return EventEffects::default();
         };
 
-        let next_path = hit_target
+        // Resolve the path once for Enter/Leave and Over. A modal's
+        // ancestors still supply coordinate maps but cannot take a drop.
+        let mut path = hit_target
             .and_then(|target| self.graph.path_to(target))
             .unwrap_or_default();
+        let start = self.overlay_manager.active_modal().map_or(0, |modal| {
+            path.iter()
+                .position(|&id| id == modal)
+                .unwrap_or(path.len())
+        });
+        let next_path = &path[start..];
+        let hit_target = next_path.last().copied();
 
         let mut effects = EventEffects::default();
         effects.invalidations.push(InvalidationRequest::new(
@@ -3098,7 +3126,17 @@ impl WindowState {
                 DropEffect::None,
                 None,
             );
-            effects.extend(self.dispatch_direct_event(widget_id, &event));
+            let dispatch = self.dispatch_direct_event(widget_id, &event);
+            if widget_id == self.root.id()
+                && !dispatch.handled
+                && active_snapshot.is_external()
+                && active_snapshot.legacy_file_hover.is_none()
+                && self.overlay_manager.active_modal().is_none()
+                && let Some(paths) = active_snapshot.payload.as_files()
+            {
+                self.legacy_file_hover(paths, &mut effects);
+            }
+            effects.extend(dispatch);
         }
 
         let mut accepted = None;
@@ -3110,8 +3148,9 @@ impl WindowState {
                 DropEffect::None,
                 None,
             );
-            let route = self.route_event(target, &event);
-            accepted = nearest_drop_acceptance(&route.effects.drop_acceptances, &route.path);
+            let route = self.route_event_along_path(target, &event, path, start);
+            path = route.path;
+            accepted = nearest_drop_acceptance(&route.effects.drop_acceptances, &path[start..]);
             if let Some(request) = route.focus_request {
                 effects.merge(self.apply_focus_request(request));
             }
@@ -3119,13 +3158,24 @@ impl WindowState {
         }
 
         if let Some(active) = self.active_drag.as_mut() {
-            active.hover_path = next_path;
+            path.drain(..start);
+            active.hover_path = path;
             if let Some(accepted) = accepted {
                 active.accepted_target = Some(accepted.target);
-                active.accepted_effect = accepted.effect;
+                active.accepted_effect =
+                    if !active.is_external() || active.allowed_effects.contains(accepted.effect) {
+                        accepted.effect
+                    } else {
+                        DropEffect::None
+                    };
             } else {
                 active.accepted_target = None;
-                active.accepted_effect = DropEffect::None;
+                active.accepted_effect =
+                    if hit_target.is_some() && self.overlay_manager.active_modal().is_none() {
+                        active.legacy_file_hover.unwrap_or(DropEffect::None)
+                    } else {
+                        DropEffect::None
+                    };
             }
         }
 
@@ -3139,7 +3189,16 @@ impl WindowState {
         self.drag_targets_stale = false;
 
         let mut effects = EventEffects::default();
-        let outcome = if !cancelled {
+        let window_drop = active.legacy_file_hover == Some(DropEffect::Copy)
+            && active.accepted_target.is_none()
+            && active.accepted_effect == DropEffect::Copy
+            && !cancelled;
+        let outcome = if window_drop {
+            DragOutcome::Dropped {
+                target: self.root.id(),
+                effect: DropEffect::Copy,
+            }
+        } else if !cancelled {
             active
                 .accepted_target
                 .filter(|_| active.accepted_effect.is_some())
@@ -3152,7 +3211,14 @@ impl WindowState {
             DragOutcome::Cancelled
         };
 
-        if let DragOutcome::Dropped { target, effect } = outcome {
+        if window_drop {
+            for path in active.payload.as_files().unwrap_or_default() {
+                effects.extend(self.dispatch_direct_event(
+                    self.root.id(),
+                    &Event::Window(WindowEvent::ExternalFileDropped(path.clone())),
+                ));
+            }
+        } else if let DragOutcome::Dropped { target, effect } = outcome {
             let event = active.event(
                 DragEventKind::Drop,
                 position,
@@ -3162,6 +3228,12 @@ impl WindowState {
             );
             effects.extend(self.dispatch_direct_event(target, &event));
         }
+        if active.legacy_file_hover.is_some() && !window_drop {
+            effects.extend(self.dispatch_direct_event(
+                self.root.id(),
+                &Event::Window(WindowEvent::ExternalFileHoverCancelled),
+            ));
+        }
 
         for widget_id in active.hover_path.iter().rev().copied() {
             let event = active.event(
@@ -3169,7 +3241,7 @@ impl WindowState {
                 position,
                 Some(widget_id),
                 DropEffect::None,
-                None,
+                active.is_external().then_some(outcome),
             );
             effects.extend(self.dispatch_direct_event(widget_id, &event));
         }
@@ -3444,7 +3516,9 @@ impl WindowState {
     /// it, which cursor to show.
     fn update_cursor_icon(&mut self, hit: impl FnOnce(&mut Self, Point) -> Option<WidgetId>) {
         let mut icon = CursorIcon::Default;
-        if let Some((pointer_id, position)) = self.cursor.pointer {
+        if let Some((pointer_id, position)) = self.cursor.pointer
+            && self.active_drag.is_none()
+        {
             let target = self
                 .pointer_capture
                 .get(&pointer_id)
@@ -3457,6 +3531,14 @@ impl WindowState {
                     .unwrap_or_default();
             }
         }
+        if let Some(drag) = &self.active_drag {
+            icon = match drag.accepted_effect {
+                DropEffect::Copy => CursorIcon::Copy,
+                DropEffect::Move => CursorIcon::Move,
+                DropEffect::Link => CursorIcon::Alias,
+                DropEffect::None => CursorIcon::NoDrop,
+            };
+        }
         if self.cursor.state.icon != icon {
             self.cursor.state.icon = icon;
             self.cursor.state.revision = self.cursor.state.revision.wrapping_add(1);
@@ -3468,6 +3550,16 @@ impl WindowState {
             .graph
             .path_to(target)
             .unwrap_or_else(|| vec![self.root.id()]);
+        self.route_event_along_path(target, event, path, 0)
+    }
+
+    fn route_event_along_path(
+        &mut self,
+        target: WidgetId,
+        event: &Event,
+        path: Vec<WidgetId>,
+        start: usize,
+    ) -> EventRouteResult {
         let dpi_info = self.current_dpi_info();
         let mut effects = EventEffects::default();
         let mut handled = false;
@@ -3477,7 +3569,7 @@ impl WindowState {
         let ignore_handled = matches!(event, Event::Drag(_));
 
         if !target_only && path.len() > 1 {
-            for path_len in 1..path.len() {
+            for path_len in start + 1..path.len() {
                 let dispatch = self
                     .root
                     .dispatch_event_for_path(
@@ -3560,7 +3652,7 @@ impl WindowState {
         }
 
         if !target_only && (!handled || ignore_handled) && path.len() > 1 {
-            for path_len in (1..path.len()).rev() {
+            for path_len in (start + 1..path.len()).rev() {
                 let dispatch = self
                     .root
                     .dispatch_event_for_path(

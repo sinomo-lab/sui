@@ -47,6 +47,10 @@ static NEXT_WIDGET_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TIMER_TOKEN: AtomicU64 = AtomicU64::new(1);
 static NEXT_ASYNC_WAKE_TOKEN: AtomicU64 = AtomicU64::new(1);
 static NEXT_DRAG_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_drag_session_id() -> DragSessionId {
+    DragSessionId::new(NEXT_DRAG_SESSION_ID.fetch_add(1, Ordering::Relaxed))
+}
 const WIDGET_IMAGE_HANDLE_NAMESPACE: u64 = 1 << 63;
 const TRANSFORM_EQ_ULPS: f32 = 16.0;
 
@@ -3776,7 +3780,7 @@ impl EventCtx {
         allowed_effects: impl Into<DropEffects>,
         preview_label: Option<String>,
     ) -> DragSessionId {
-        let session_id = DragSessionId::new(NEXT_DRAG_SESSION_ID.fetch_add(1, Ordering::Relaxed));
+        let session_id = next_drag_session_id();
         self.drag_requests
             .push(DragRequest::Begin(BeginDragRequest {
                 session_id,
@@ -3805,6 +3809,15 @@ impl EventCtx {
         self.drop_acceptances.push(DropAcceptanceRequest {
             target: self.widget_id,
             effect,
+        });
+    }
+
+    /// Refuse a drop here even if an enclosing target would accept it.
+    /// Use this on `Over` to protect a specific region of a larger target.
+    pub fn reject_drop(&mut self) {
+        self.drop_acceptances.push(DropAcceptanceRequest {
+            target: self.widget_id,
+            effect: DropEffect::None,
         });
     }
 

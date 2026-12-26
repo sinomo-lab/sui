@@ -1535,6 +1535,7 @@ impl BindingWidget {
         on_external_cancel: Option<BindingAction>,
     ) -> Self {
         Self::from_kind(BindingWidgetKind::DragDropHost {
+            external_file_preview: false,
             scope,
             child,
             on_external_hover,
@@ -1601,6 +1602,9 @@ impl BindingWidget {
             ));
         }
         Ok(Self::from_kind(BindingWidgetKind::DropTarget {
+            on_file_over: None,
+            on_file_drop: None,
+            highlight: false,
             scope,
             child,
             effect: binding_drop_effect(effect)?,
@@ -1610,6 +1614,40 @@ impl BindingWidget {
             dwell_seconds,
             on_dwell,
         }))
+    }
+
+    /// Configure the file preview of a drag host.
+    pub fn with_external_file_preview(mut self, enabled: bool) -> Self {
+        if let BindingWidgetKind::DragDropHost {
+            external_file_preview,
+            ..
+        } = Arc::make_mut(&mut self.inner)
+        {
+            *external_file_preview = enabled;
+        }
+        self
+    }
+
+    /// Opt a drop target into positioned native file callbacks. A handler
+    /// for drops and the Copy effect are both required to accept files.
+    pub fn with_file_target(
+        mut self,
+        over: Option<crate::BindingFileDragAction>,
+        drop: Option<crate::BindingFileDragAction>,
+        show_highlight: bool,
+    ) -> Self {
+        if let BindingWidgetKind::DropTarget {
+            on_file_over,
+            on_file_drop,
+            highlight,
+            ..
+        } = Arc::make_mut(&mut self.inner)
+        {
+            *on_file_over = over;
+            *on_file_drop = drop;
+            *highlight = show_highlight;
+        }
+        self
     }
 
     pub fn floating_workspace(

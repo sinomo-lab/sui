@@ -80,8 +80,15 @@ use crate::{
 #[cfg(target_os = "windows")]
 use crate::windows_accessibility::{AccessKitSnapshot, build_accesskit_snapshot};
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod file_drag;
+
 #[derive(Debug)]
 enum DesktopUserEvent {
+    #[cfg(target_os = "linux")]
+    FileDrag(file_drag::linux::Request),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    FileDragUpdated,
     ExternalWake(WakeSignal),
     ReactiveWake(WakeSignal),
     #[cfg(target_os = "windows")]
@@ -444,6 +451,7 @@ impl DesktopPlatform {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
+            #[allow(unused_mut)]
             let mut app = DesktopApp::new(
                 runtime,
                 self.renderer,
@@ -453,7 +461,11 @@ impl DesktopPlatform {
                 external_wake_pending,
                 reactive_wake_pending,
             );
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            let mut app = file_drag::Driver::new(app);
             event_loop.run_app(&mut app).map_err(map_event_loop_error)?;
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            let mut app = app.0.borrow_mut();
 
             if let Some(error) = app.last_error.take() {
                 return Err(error);
@@ -544,8 +556,8 @@ impl DesktopPlatform {
             reactive_wake_pending,
         );
         Ok(PumpedDesktop {
+            app: file_drag::Driver::new(app),
             event_loop,
-            app,
             exited: false,
         })
     }
@@ -661,8 +673,10 @@ pub enum DesktopPumpStatus {
 /// [`DesktopPlatform::run_with`].
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub struct PumpedDesktop {
+    // Release the windows and their Wayland read guards before winit
+    // joins its pump notifier, which can be waiting for those guards.
+    app: file_drag::Driver,
     event_loop: EventLoop<DesktopUserEvent>,
-    app: DesktopApp,
     exited: bool,
 }
 
@@ -678,7 +692,8 @@ impl PumpedDesktop {
             return Ok(DesktopPumpStatus::Exited);
         }
         let status = self.event_loop.pump_app_events(timeout, &mut self.app);
-        if let Some(error) = self.app.last_error.take() {
+        let mut app = self.app.0.borrow_mut();
+        if let Some(error) = app.last_error.take() {
             self.exited = true;
             return Err(error);
         }
@@ -688,8 +703,7 @@ impl PumpedDesktop {
                 Ok(DesktopPumpStatus::Exited)
             }
             PumpStatus::Continue => Ok(DesktopPumpStatus::Continue {
-                next_wake: self
-                    .app
+                next_wake: app
                     .next_wake
                     .get()
                     .map(|at| at.saturating_duration_since(Instant::now())),
@@ -704,7 +718,7 @@ impl PumpedDesktop {
 
     /// The application's windows as of the last turn.
     pub fn windows(&self) -> Vec<PlatformWindow> {
-        self.app.snapshot_windows()
+        self.app.0.borrow().snapshot_windows()
     }
 }
 
@@ -714,8 +728,8 @@ struct DesktopApp {
     // Native children owned by extensions must drop before their parent
     // windows, so this field intentionally precedes `windows`.
     extensions: Vec<Box<dyn DesktopExtension>>,
-    #[cfg(target_os = "windows")]
-    accesskit_event_proxy: EventLoopProxy<DesktopUserEvent>,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    file_drags: file_drag::Host,
     automation: Option<DesktopAutomationState>,
     started_at: Instant,
     frame_clock: f64,
@@ -915,15 +929,15 @@ impl DesktopApp {
             runtime.set_url_opener_backend(crate::web_interop::WebUrlOpenerBackend);
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let _ = event_loop_proxy;
 
         Self {
             runtime,
             renderer,
             extensions,
-            #[cfg(target_os = "windows")]
-            accesskit_event_proxy: event_loop_proxy,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            file_drags: file_drag::Host::new(event_loop_proxy),
             automation: automation.map(DesktopAutomationState::new),
             started_at: Instant::now(),
             frame_clock: 0.0,
@@ -1144,7 +1158,10 @@ impl DesktopApp {
                 // AccessKit must attach its native provider before the HWND is shown for
                 // the first time. The window is made visible after the adapter and the
                 // renderer-backed WindowState have both been installed below.
-                attributes = attributes.with_visible(false);
+                use winit::platform::windows::WindowAttributesExtWindows;
+                // SUI installs its own OLE destination. Two targets cannot
+                // register the same HWND.
+                attributes = attributes.with_visible(false).with_drag_and_drop(false);
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1165,6 +1182,10 @@ impl DesktopApp {
             let window = Arc::new(event_loop.create_window(attributes).map_err(map_os_error)?);
             window.set_ime_allowed(false);
 
+            // Set up the drop destination before desktop integrations that
+            // may initialize COM on the window thread.
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            let file_drop = self.file_drags.register(window_id, &window);
             let host_id = window.id();
             let monitor = window.current_monitor();
             let scale_factor = window.scale_factor();
@@ -1177,7 +1198,7 @@ impl DesktopApp {
             let accesskit_adapter = AccessKitAdapter::with_event_loop_proxy(
                 event_loop,
                 window.as_ref(),
-                self.accesskit_event_proxy.clone(),
+                self.file_drags.proxy.clone(),
             );
             #[cfg(target_os = "windows")]
             let mut accesskit_snapshot =
@@ -1205,6 +1226,8 @@ impl DesktopApp {
             self.windows.insert(
                 window_id,
                 WindowState {
+                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    _file_drop: file_drop,
                     id: window_id,
                     title,
                     display_capabilities_dirty: false,
@@ -1660,6 +1683,11 @@ impl DesktopApp {
         };
         if window.applied_cursor_revision == desired.revision {
             return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(listener) = &window._file_drop {
+            // The target can move under a stationary pointer during auto-scroll.
+            listener.refresh(window_id, self.runtime.file_drag_effect(window_id)?);
         }
 
         let requested_grab = if window.focused {
@@ -2883,6 +2911,19 @@ impl ApplicationHandler<DesktopUserEvent> for DesktopApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: DesktopUserEvent) {
         match event {
+            #[cfg(target_os = "linux")]
+            DesktopUserEvent::FileDrag(request) => {
+                request.dispatch(self);
+                if let Err(error) = self.drive_runtime(event_loop) {
+                    self.handle_error(event_loop, error);
+                }
+            }
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            DesktopUserEvent::FileDragUpdated => {
+                if let Err(error) = self.drive_runtime(event_loop) {
+                    self.handle_error(event_loop, error);
+                }
+            }
             DesktopUserEvent::ExternalWake(_signal) => {
                 self.external_wake_pending.store(false, Ordering::Release);
                 // Scheduler wakes and typed commands are processed outside the
@@ -2958,6 +2999,9 @@ fn monitor_refresh_interval(monitor: Option<&MonitorHandle>) -> Option<f64> {
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct WindowState {
+    // Unregister before releasing the native window.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    _file_drop: Option<file_drag::Registration>,
     id: WindowId,
     title: String,
     display_capabilities_dirty: bool,

@@ -4157,7 +4157,8 @@ pub fn py_pixel_canvas(
 
 #[pyfunction(name = "drag_drop_host")]
 #[pyo3(signature = (
-    scope, child, on_external_hover=None, on_external_drop=None, on_external_cancel=None
+    scope, child, on_external_hover=None, on_external_drop=None, on_external_cancel=None,
+    external_file_preview=false
 ))]
 pub fn py_drag_drop_host(
     scope: PyRef<'_, PyDragScope>,
@@ -4165,6 +4166,7 @@ pub fn py_drag_drop_host(
     on_external_hover: Option<Py<PyAny>>,
     on_external_drop: Option<Py<PyAny>>,
     on_external_cancel: Option<Py<PyAny>>,
+    external_file_preview: bool,
 ) -> PyResult<PyWidget> {
     let hover = on_external_hover.map(|callback| {
         BindingStringsAction::new(move |paths| {
@@ -4196,13 +4198,16 @@ pub fn py_drag_drop_host(
             })
         })
     });
-    Ok(PyWidget::from_binding(BindingWidget::drag_drop_host(
-        scope.inner.clone(),
-        child.binding_widget()?,
-        hover,
-        drop,
-        cancel,
-    )))
+    Ok(PyWidget::from_binding(
+        BindingWidget::drag_drop_host(
+            scope.inner.clone(),
+            child.binding_widget()?,
+            hover,
+            drop,
+            cancel,
+        )
+        .with_external_file_preview(external_file_preview),
+    ))
 }
 
 #[pyfunction(name = "draggable")]
@@ -4250,7 +4255,8 @@ pub fn py_draggable(
 #[pyfunction(name = "drop_target")]
 #[pyo3(signature = (
     scope, child, effect="copy", on_drop=None, on_hover_change=None,
-    on_dock_panel_drop=None, dwell_seconds=0.5, on_dwell=None
+    on_dock_panel_drop=None, dwell_seconds=0.5, on_dwell=None,
+    on_file_over=None, on_file_drop=None, highlight=false
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn py_drop_target(
@@ -4262,7 +4268,20 @@ pub fn py_drop_target(
     on_dock_panel_drop: Option<Py<PyAny>>,
     dwell_seconds: f64,
     on_dwell: Option<Py<PyAny>>,
+    on_file_over: Option<Py<PyAny>>,
+    on_file_drop: Option<Py<PyAny>>,
+    highlight: bool,
 ) -> PyResult<PyWidget> {
+    let file_action = |callback: Py<PyAny>| {
+        sui_bindings_core::BindingFileDragAction::new(move |paths, x, y| {
+            Python::attach(|py| {
+                callback
+                    .call1(py, (paths, x, y))
+                    .map(|_| ())
+                    .map_err(|error| foreign_py_error(py, error))
+            })
+        })
+    };
     let dock_panel_drop = on_dock_panel_drop.map(|callback| {
         BindingIdAction::new(move |panel| {
             Python::attach(|py| {
@@ -4313,6 +4332,13 @@ pub fn py_drop_target(
         dwell_seconds,
         dwell,
     )
+    .map(|widget| {
+        widget.with_file_target(
+            on_file_over.map(file_action),
+            on_file_drop.map(file_action),
+            highlight,
+        )
+    })
     .map(PyWidget::from_binding)
     .map_err(PyValueError::new_err)
 }

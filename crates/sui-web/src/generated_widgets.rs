@@ -3471,15 +3471,19 @@ pub fn js_drag_drop_host(
     on_external_hover: Option<Function>,
     on_external_drop: Option<Function>,
     on_external_cancel: Option<Function>,
+    external_file_preview: Option<bool>,
 ) -> Result<JsWidget> {
     let hover = js_strings_action(on_external_hover);
-    Ok(JsWidget::from_binding(BindingWidget::drag_drop_host(
-        scope.inner.clone(),
-        child.binding_widget()?,
-        hover,
-        js_string_action(on_external_drop),
-        js_action(on_external_cancel),
-    )))
+    Ok(JsWidget::from_binding(
+        BindingWidget::drag_drop_host(
+            scope.inner.clone(),
+            child.binding_widget()?,
+            hover,
+            js_string_action(on_external_drop),
+            js_action(on_external_cancel),
+        )
+        .with_external_file_preview(external_file_preview.unwrap_or(false)),
+    ))
 }
 
 #[wasm_bindgen(js_name = Draggable)]
@@ -3524,6 +3528,9 @@ pub fn js_drop_target(
     on_dock_panel_drop: Option<Function>,
     dwell_seconds: Option<f64>,
     on_dwell: Option<Function>,
+    on_file_over: Option<Function>,
+    on_file_drop: Option<Function>,
+    highlight: Option<bool>,
 ) -> Result<JsWidget> {
     let hover = js_bool_action(on_hover_change);
     BindingWidget::drop_target(
@@ -3536,6 +3543,13 @@ pub fn js_drop_target(
         dwell_seconds.unwrap_or(0.5),
         js_action(on_dwell),
     )
+    .map(|widget| {
+        widget.with_file_target(
+            js_file_action(on_file_over),
+            js_file_action(on_file_drop),
+            highlight.unwrap_or(false),
+        )
+    })
     .map(JsWidget::from_binding)
     .map_err(invalid_arg)
 }

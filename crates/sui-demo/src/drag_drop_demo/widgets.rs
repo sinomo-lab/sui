@@ -22,6 +22,8 @@ pub(super) enum CardHint {
     None,
     /// A dragged card would land just above this one.
     InsertBefore,
+    /// A file dropped in the lower half lands below this card.
+    InsertAfter,
     /// A shelf asset would be attached.
     Attach,
     /// A text snippet would be added to the note.
@@ -79,23 +81,18 @@ impl Widget for CardSlot {
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        if ctx.observe(&self.hint) == CardHint::InsertBefore {
-            let theme = ctx.theme();
-            let bounds = ctx.bounds();
-            ctx.fill(
-                Path::rounded_rect(
-                    Rect::new(
-                        bounds.x(),
-                        bounds.y() + (CARD_GAP - 3.0) * 0.5,
-                        bounds.width(),
-                        3.0,
-                    ),
-                    1.5,
-                ),
-                theme.palette.accent,
-            );
-        }
         self.child.paint(ctx);
+        let bounds = ctx.bounds();
+        let y = match ctx.observe(&self.hint) {
+            CardHint::InsertBefore => bounds.y() + (CARD_GAP - 3.) * 0.5,
+            CardHint::InsertAfter => bounds.max_y() - 3.,
+            _ => return,
+        };
+        let accent = ctx.theme().palette.accent;
+        ctx.fill(
+            Path::rounded_rect(Rect::new(bounds.x(), y, bounds.width(), 3.), 1.5),
+            accent,
+        );
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {

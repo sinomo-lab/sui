@@ -432,3 +432,95 @@ fn the_locked_palette_only_lands_in_its_own_well() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn file_drop_inserts_a_group_at_the_indicated_card_edge() -> Result<()> {
+    let mut rt = build_drag_drop_application().build()?;
+    let window = rt.window_ids()[0];
+    rt.handle_event(
+        window,
+        Event::Window(WindowEvent::Resized(Size::new(1440., 940.))),
+    )?;
+    let bounds = |nodes: &[SemanticsNode], name: &str| {
+        nodes
+            .iter()
+            .find(|n| n.role == SemanticsRole::ListItem && n.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("card missing: {name}"))
+            .bounds
+    };
+    let before = rt.render(window)?;
+    let card = bounds(&before.semantics, "Polish the drag preview");
+    let upper = Point::new(card.x() + 12., card.y() + 8.);
+    let lower = Point::new(upper.x, card.max_y() - 8.);
+    let files = vec![
+        PathBuf::from("/tmp/hello.md"),
+        PathBuf::from("/tmp/second.png"),
+    ];
+    assert_eq!(
+        rt.dispatch_file_drag(
+            window,
+            FileDragEvent::Enter {
+                paths: files,
+                position: upper
+            }
+        )?,
+        DropEffect::Copy
+    );
+    let top = rt.render(window)?;
+    assert_eq!(
+        rt.dispatch_file_drag(window, FileDragEvent::Move(lower))?,
+        DropEffect::Copy
+    );
+    let bottom = rt.render(window)?;
+    let lines = |output: &sui::RenderOutput| {
+        let mut lines = vec![];
+        output.frame.scene.visit_commands(&mut |cmd| {
+            if let sui::SceneCommand::FillPath { path, .. } = cmd {
+                let b = path.bounds();
+                if (b.height() - 3.).abs() < 0.01 && (b.width() - card.width()).abs() < 0.1 {
+                    lines.push(b.y());
+                }
+            }
+        });
+        lines
+    };
+    assert!(
+        lines(&top)
+            .iter()
+            .any(|&y| y < card.y() && y > card.y() - 12.),
+        "{:?} {card:?}",
+        lines(&top)
+    );
+    assert!(
+        lines(&bottom)
+            .iter()
+            .any(|&y| (y - card.max_y()).abs() < 4.),
+        "{:?} {card:?}",
+        lines(&bottom)
+    );
+    assert_eq!(
+        rt.dispatch_file_drag(window, FileDragEvent::Drop(lower))?,
+        DropEffect::Copy
+    );
+    // KeyedStack animates newly inserted rows from zero height. Drive
+    // the same frame clock as the desktop host before checking positions.
+    rt.render(window)?;
+    for frame in 1..=60 {
+        rt.tick(frame as f64 / 60.);
+        for (id, event) in rt.drain_ready_events() {
+            rt.handle_event(id, event)?;
+        }
+        rt.render(window)?;
+        if !rt.has_pending_animation_frames(window)? {
+            break;
+        }
+    }
+    let nodes = &rt.render(window)?.semantics;
+    assert_eq!(value_of(nodes, "Doing count").as_deref(), Some("4"));
+    assert_eq!(value_of(nodes, "To do count").as_deref(), Some("2"));
+    assert!(bounds(nodes, "Polish the drag preview").y() < bounds(nodes, "hello.md").y());
+    assert!(bounds(nodes, "hello.md").y() < bounds(nodes, "second.png").y());
+    assert!(bounds(nodes, "second.png").y() < bounds(nodes, "Review keyboard moves").y());
+    assert_eq!(value_of(nodes, FILES_NAME).as_deref(), Some("Idle"));
+    Ok(())
+}

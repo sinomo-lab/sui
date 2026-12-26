@@ -252,12 +252,16 @@ def test_a_drop_target_reports_a_drag_that_rests_on_it():
     state = tabs_state(1, 2)
     dwells = []
     texts = []
+    files = []
     running, center = workspace_with_neighbors(
         state,
         tray={
             "dwell_seconds": 0.4,
             "on_dwell": lambda: dwells.append(True),
             "on_drop": texts.append,
+            "on_file_over": lambda paths, x, y: files.append((paths, x, y)),
+            "on_file_drop": lambda paths, x, y: files.append((paths, x, y)),
+            "highlight": True,
         },
     )
     tray = center(name="Tray")
@@ -272,6 +276,7 @@ def test_a_drop_target_reports_a_drag_that_rests_on_it():
     # The drag goes on: the target still takes the drop.
     release(running, tray)
     assert texts == ["shelf-entry"]
+    assert files == []
     with pytest.raises(ValueError):
         sui.drop_target(sui.DragScope(), sui.label("Bad"), dwell_seconds=-1)
 

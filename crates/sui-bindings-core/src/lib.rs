@@ -131,7 +131,7 @@ pub use document_style::BindingThemeColor;
 pub use document_style::RICH_HEADING_LEVELS;
 pub use documents::BindingRichDocument;
 pub use documents::BindingRichDocumentUpdate;
-pub use drag::BindingDragScope;
+pub use drag::{BindingDragScope, BindingFileDragAction};
 pub use errors::FOREIGN_ERROR_SINK_CAPACITY;
 pub use errors::ForeignCallbackError;
 pub use errors::ForeignCallbackFailure;

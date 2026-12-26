@@ -18,7 +18,7 @@ pub use color::{Color, ColorSpace, Oklch};
 pub use dpi::{DpiInfo, SafeAreaInsets};
 pub use drag::{
     DragDropScope, DragEvent, DragEventKind, DragOutcome, DragPayload, DragPreview, DragScopeId,
-    DragSessionId, DropEffect, DropEffects,
+    DragSessionId, DropEffect, DropEffects, FileDragEvent,
 };
 pub use error::{Error, Result};
 pub use event::{

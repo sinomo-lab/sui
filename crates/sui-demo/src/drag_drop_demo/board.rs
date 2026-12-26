@@ -149,6 +149,25 @@ impl Board {
         id
     }
 
+    /// Insert an entire file offer in its original order.
+    pub(super) fn insert_cards(
+        &mut self,
+        column: Column,
+        index: usize,
+        titles: impl Iterator<Item = String>,
+    ) {
+        let cards = &mut self.columns[column.index()];
+        let at = index.min(cards.len());
+        cards.splice(
+            at..at,
+            titles.map(|title| {
+                let id = self.next_id;
+                self.next_id += 1;
+                Card::new(id, title)
+            }),
+        );
+    }
+
     /// Put card `id` where a card now at `index` of `column` is, or at the
     /// end past the last one, moving it or placing a copy. Returns the id of
     /// the card placed.

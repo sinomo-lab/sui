@@ -40,6 +40,9 @@ jni = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.9.1"
+percent-encoding = "2.3.2"
+rustix = { version = "1.1.7", features = ["event", "fs", "pipe"] }
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
 x11rb = { version = "0.14.0", features = ["resource_manager"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
@@ -50,7 +53,13 @@ open = "5.4.5"
 accesskit = { workspace = true }
 accesskit_winit = { workspace = true }
 unicode-segmentation = { workspace = true }
-windows = { version = "0.101.0", features = ["Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.101.0"
+windows = { version = "0.101.0", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSDragging", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSObject", "NSString", "NSGeometry", "NSURL"] }
 
 [dev-dependencies]
 accesskit_consumer = { workspace = true }

@@ -2547,6 +2547,7 @@ impl BindingWidget {
                 on_external_hover,
                 on_external_drop,
                 on_external_cancel,
+                external_file_preview,
             } => {
                 let mut host = DragDropHost::new(
                     scope.inner.clone(),
@@ -2555,6 +2556,7 @@ impl BindingWidget {
                 if let Some(theme) = errors.theme.clone() {
                     host = host.theme_when(move || theme.snapshot());
                 }
+                host = host.external_file_preview(*external_file_preview);
                 if let Some(action) = on_external_hover.clone() {
                     let callback_errors = errors.clone();
                     host = host.on_external_file_hover(move |_ctx, paths| {
@@ -2651,6 +2653,9 @@ impl BindingWidget {
             }
             BindingWidgetKind::DropTarget {
                 scope,
+                on_file_drop,
+                on_file_over,
+                highlight,
                 child,
                 effect,
                 on_drop,
@@ -2663,9 +2668,19 @@ impl BindingWidget {
                 // A dragged dock panel lands only on a target that asked for
                 // panels: one that takes text must not swallow a tab.
                 let takes_dock_panels = on_dock_panel_drop.is_some();
+                let takes_files = on_file_drop.is_some() && effect == sui::DropEffect::Copy;
                 let mut target = DropTarget::new(child.into_runtime_widget(errors.clone()))
                     .scope(scope.inner.clone())
+                    .highlight(*highlight)
+                    .external_files(on_file_over.is_some() || on_file_drop.is_some())
                     .accept(move |drag| {
+                        if drag.external_files().is_some() {
+                            return if takes_files {
+                                DropEffect::Copy
+                            } else {
+                                DropEffect::None
+                            };
+                        }
                         if !takes_dock_panels
                             && DockPanelId::from_drag_payload(&drag.payload).is_some()
                         {
@@ -2674,6 +2689,25 @@ impl BindingWidget {
                             effect
                         }
                     });
+                if let Some(action) = on_file_drop.clone() {
+                    let callback_errors = errors.clone();
+                    target = target.on_file_drop(move |_, paths, local| {
+                        action.dispatch(paths, local, &callback_errors)
+                    });
+                }
+                if let Some(action) = on_file_over.clone() {
+                    let callback_errors = errors.clone();
+                    target = target.on_drag_over(move |ctx, drag| {
+                        if let Some(paths) = drag.external_files() {
+                            let delta = drag.position - ctx.bounds().origin;
+                            action.dispatch(
+                                paths,
+                                sui::Point::new(delta.x, delta.y),
+                                &callback_errors,
+                            );
+                        }
+                    });
+                }
                 if on_drop.is_some() || on_dock_panel_drop.is_some() {
                     let on_drop = on_drop.clone();
                     let on_dock_panel_drop = on_dock_panel_drop.clone();

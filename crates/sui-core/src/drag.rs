@@ -1,6 +1,7 @@
 use std::{
     any::Any,
     fmt,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -15,6 +16,10 @@ static NEXT_DRAG_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
 pub struct DragScopeId(u64);
 
 impl DragScopeId {
+    /// The window system is the source. Ordinary widget scopes never opt
+    /// in to native file drags implicitly.
+    pub const EXTERNAL_FILES: Self = Self(u64::MAX);
+
     pub const fn new(raw: u64) -> Self {
         Self(raw)
     }
@@ -172,9 +177,26 @@ impl std::ops::BitOr for DropEffects {
     }
 }
 
+/// A native file drag over one window. Positions are logical window
+/// coordinates. A drop carries the final position even if no move preceded
+/// it. File paths are sent once, on entry, in the order offered by the OS.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileDragEvent {
+    Enter {
+        paths: Vec<PathBuf>,
+        position: Point,
+    },
+    Move(Point),
+    Drop(Point),
+    Leave,
+}
+
 #[derive(Clone)]
 pub enum DragPayload {
     Text(String),
+    /// Local files or directories offered together. No file is opened,
+    /// copied, moved or deleted by the drag dispatcher.
+    Files(Arc<[PathBuf]>),
     Image {
         handle: ImageHandle,
         region: Option<Rect>,
@@ -217,14 +239,21 @@ impl DragPayload {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Image { .. } | Self::Custom { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn as_files(&self) -> Option<&[PathBuf]> {
+        match self {
+            Self::Files(paths) => Some(paths),
+            _ => None,
         }
     }
 
     pub fn custom_kind(&self) -> Option<&str> {
         match self {
             Self::Custom { kind, .. } => Some(kind.as_ref()),
-            Self::Text(_) | Self::Image { .. } => None,
+            _ => None,
         }
     }
 
@@ -234,7 +263,7 @@ impl DragPayload {
     {
         match self {
             Self::Custom { data, .. } => data.downcast_ref(),
-            Self::Text(_) | Self::Image { .. } => None,
+            _ => None,
         }
     }
 }
@@ -243,6 +272,7 @@ impl fmt::Debug for DragPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Files(paths) => f.debug_tuple("Files").field(paths).finish(),
             Self::Image { handle, region } => f
                 .debug_struct("Image")
                 .field("handle", handle)
@@ -260,6 +290,7 @@ impl PartialEq for DragPayload {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Text(left), Self::Text(right)) => left == right,
+            (Self::Files(left), Self::Files(right)) => left == right,
             (
                 Self::Image {
                     handle: left_handle,
@@ -319,6 +350,16 @@ pub struct DragEvent {
 }
 
 impl DragEvent {
+    /// The paths of a native file drag, distinct from an in-app payload.
+    /// For these events the window root stands in for the external source.
+    pub fn external_files(&self) -> Option<&[PathBuf]> {
+        if self.scope_id == DragScopeId::EXTERNAL_FILES {
+            self.payload.as_files()
+        } else {
+            None
+        }
+    }
+
     /// The effect the held modifier keys ask for; see
     /// [`DropEffect::for_modifiers`].
     pub const fn requested_effect(&self) -> Option<DropEffect> {

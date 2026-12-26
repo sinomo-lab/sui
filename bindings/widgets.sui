@@ -992,7 +992,7 @@ widget DragDropHost
   core_constructor drag_drop_host
   python function py_drag_drop_host
   js function js_drag_drop_host
-  api function DragDropHost(scope: DragScope, child: Widget, onExternalHover?: (paths: string[]) => void, onExternalDrop?: (path: string) => void, onExternalCancel?: () => void): Widget;
+  api function DragDropHost(scope: DragScope, child: Widget, onExternalHover?: (paths: string[]) => void, onExternalDrop?: (path: string) => void, onExternalCancel?: () => void, externalFilePreview?: boolean): Widget;
   docs DragDropHost
   compat
 end
@@ -1012,7 +1012,7 @@ widget DropTarget
   core_constructor drop_target
   python function py_drop_target
   js function js_drop_target
-  api function DropTarget(scope: DragScope, child: Widget, effect?: "none" | "copy" | "move" | "link", onDrop?: (payload: string) => void, onHoverChange?: (hovered: boolean) => void, onDockPanelDrop?: (panel: id) => void, dwellSeconds?: number, onDwell?: () => void): Widget;
+  api function DropTarget(scope: DragScope, child: Widget, effect?: "none" | "copy" | "move" | "link", onDrop?: (payload: string) => void, onHoverChange?: (hovered: boolean) => void, onDockPanelDrop?: (panel: id) => void, dwellSeconds?: number, onDwell?: () => void, onFileOver?: (paths: string[], x: number, y: number) => void, onFileDrop?: (paths: string[], x: number, y: number) => void, highlight?: boolean): Widget;
   docs DropTarget
   compat
 end

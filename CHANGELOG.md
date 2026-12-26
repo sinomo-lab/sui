@@ -30,10 +30,22 @@ on absolute window coordinates may need changes.
 - Handle `DrawCustomShader` in exhaustive matches on `SceneCommand` or
   `sui_bindings_core::PaintCommand`. The scene command's optional input
   holds the child scene in the same logical coordinates.
+- Handle `DragPayload::Files` in exhaustive matches. A custom window root
+  using the per-file events should mark `ExternalFileHovered` handled to
+  accept a drop. Existing `DragDropHost` callbacks do this automatically.
 - Explicit layer translation and scale now move input, accessibility and
   IME geometry along with the pixels. Remove any manual compensation.
   Nested drawing transforms now apply the child's transform first and
   the parent's last, matching arrangement.
+
+### Desktop file drops
+
+Windows, macOS and Linux (X11 and Wayland) can route native file drags to
+individual widgets. `DropTarget::on_file_drop` receives the ordered selection
+and a point relative to the target. Use `highlight(true)` for feedback or
+`on_drag_over` for a custom insertion guide. Scroll views follow drags at
+their edges. The demo's **Drag and drop** board shows where the filenames
+will land. Python and Node expose `on_file_drop` and `onFileDrop`.
 
 ### Custom shaders
 

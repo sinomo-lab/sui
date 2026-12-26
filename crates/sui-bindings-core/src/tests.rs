@@ -3857,6 +3857,68 @@ fn binding_drop_target_without_a_dock_panel_callback_refuses_a_dragged_tab() {
 }
 
 #[test]
+fn binding_file_drag_delivers_a_group_in_target_coordinates_and_only_imports_copies() {
+    use sui::{DropEffect, FileDragEvent};
+
+    for (effect, expected) in [("copy", DropEffect::Copy), ("move", DropEffect::None)] {
+        let scope = BindingDragScope::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let action = |kind| {
+            let log = log.clone();
+            BindingFileDragAction::new(move |paths, x, y| {
+                log.lock().unwrap().push((kind, paths, x, y));
+                Ok(())
+            })
+        };
+        let target = BindingWidget::drop_target(
+            scope.clone(),
+            BindingWidget::label("Import"),
+            effect,
+            Some(BindingStringAction::new(|_| {
+                panic!("sent files to the text callback")
+            })),
+            None,
+            None,
+            0.5,
+            None,
+        )
+        .unwrap()
+        .with_file_target(Some(action("over")), Some(action("drop")), true);
+        let host = BindingWidget::drag_drop_host(
+            scope.clone(),
+            BindingWidget::padding(target, Insets::all(10.), true, true),
+            None,
+            None,
+            None,
+        )
+        .with_external_file_preview(true);
+        let mut app = BindingApp::new()
+            .with_window(BindingWindow::new("Files", host))
+            .start()
+            .unwrap();
+        let id = app.window_id_at(0).unwrap().into_sui();
+        let event = FileDragEvent::Enter {
+            paths: vec!["notes 1.txt".into(), "图.png".into()],
+            position: Point::new(16., 18.),
+        };
+        assert_eq!(app.runtime.dispatch_file_drag(id, event).unwrap(), expected);
+        assert!(scope.active());
+        let event = FileDragEvent::Drop(Point::new(20., 23.));
+        assert_eq!(app.runtime.dispatch_file_drag(id, event).unwrap(), expected);
+        assert!(!scope.active());
+        let log = log.lock().unwrap();
+        let files = vec!["notes 1.txt".to_owned(), "图.png".to_owned()];
+        assert_eq!(log[0], ("over", files.clone(), 6., 8.));
+        assert_eq!(log[1], ("over", files.clone(), 10., 13.));
+        if expected == DropEffect::Copy {
+            assert_eq!(log[2..], [("drop", files, 10., 13.)]);
+        } else {
+            assert_eq!(log.len(), 2);
+        }
+    }
+}
+
+#[test]
 fn binding_drop_target_reports_a_drag_that_rests_on_it() {
     let state = hidden_search_state();
     let (mut runtime, log) = dock_workspace_with_neighbors(&state, None, true);

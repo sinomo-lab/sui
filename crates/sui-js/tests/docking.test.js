@@ -241,11 +241,15 @@ test("a drop target reports a drag that rests on it", () => {
   const state = tabsState("1", "2");
   let dwells = 0;
   const texts = [];
+  const files = [];
   const { running, center } = workspaceWithNeighbors(state, {
     tray: {
       dwellSeconds: 0.4,
       onDwell: () => (dwells += 1),
       onDrop: (payload) => texts.push(payload),
+      onFileOver: (paths, x, y) => files.push([paths, x, y]),
+      onFileDrop: (paths, x, y) => files.push([paths, x, y]),
+      highlight: true,
     },
   });
   const tray = center({ name: "Tray" });
@@ -260,6 +264,7 @@ test("a drop target reports a drag that rests on it", () => {
   // The drag goes on: the target still takes the drop.
   release(running, tray);
   assert.deepEqual(texts, ["shelf-entry"]);
+  assert.deepEqual(files, []);
   assert.throws(() => sui.dropTarget(new sui.DragScope(), sui.label("Bad"), { dwellSeconds: -1 }));
 });
 

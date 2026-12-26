@@ -16,7 +16,7 @@ use sui_runtime::{
     OverlayKind, OverlayOptions, PaintBoundaryMode, PaintCtx, SemanticsCtx, SingleChild,
     StackSurfaceOptions, Widget, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
 };
-use sui_scene::{Border, LayerCompositionMode};
+use sui_scene::{Border, LayerCompositionMode, StrokeStyle};
 
 use crate::{DefaultTheme, WidgetTheme};
 
@@ -71,6 +71,7 @@ pub struct DragDropHost {
     preview: Option<SingleChild>,
     /// The drag whose preview is a built widget, so the label stays hidden.
     widget_preview_session: Rc<Cell<Option<DragSessionId>>>,
+    external_preview: bool,
     external_hovered: Vec<PathBuf>,
     on_external_hover: Option<Box<dyn FnMut(&mut EventCtx, &[PathBuf])>>,
     on_external_drop: Option<Box<dyn FnMut(&mut EventCtx, PathBuf)>>,
@@ -97,6 +98,7 @@ impl DragDropHost {
             preview_session: None,
             preview: None,
             widget_preview_session,
+            external_preview: false,
             external_hovered: Vec::new(),
             on_external_hover: None,
             on_external_drop: None,
@@ -159,9 +161,70 @@ impl DragDropHost {
     }
 
     fn follow_drag(&mut self, ctx: &mut EventCtx, drag: &DragEvent) {
-        if drag.scope_id != self.scope.id()
-            || !matches!(drag.kind, DragEventKind::Enter | DragEventKind::Over)
-        {
+        if let Some(paths) = drag.external_files() {
+            match drag.kind {
+                DragEventKind::Enter => {
+                    // Consume the whole offer once, including at the root.
+                    // The legacy per-file window messages remain available
+                    // for hosts without positioned drag support.
+                    ctx.set_handled();
+                    self.external_hovered = paths.to_vec();
+                    if let Some(hover) = &mut self.on_external_hover {
+                        hover(ctx, paths);
+                    }
+                    ctx.request_semantics();
+                }
+                DragEventKind::Over if self.on_external_drop.is_some() => {
+                    ctx.accept_drop(DropEffect::Copy)
+                }
+                DragEventKind::Drop => {
+                    self.external_hovered.clear();
+                    if let Some(drop) = &mut self.on_external_drop {
+                        for path in paths {
+                            drop(ctx, path.clone());
+                        }
+                    }
+                    ctx.request_semantics();
+                }
+                DragEventKind::Leave if !self.external_hovered.is_empty() => {
+                    self.external_hovered.clear();
+                    if !matches!(drag.outcome, Some(sui_core::DragOutcome::Dropped { .. }))
+                        && let Some(cancel) = &mut self.on_external_cancel
+                    {
+                        cancel(ctx);
+                    }
+                    ctx.request_semantics();
+                }
+                _ => {}
+            }
+            if !self.external_preview {
+                return;
+            }
+            match drag.kind {
+                DragEventKind::Enter => self.scope.set_active_drag(DragPreview {
+                    session_id: drag.session_id,
+                    scope_id: drag.scope_id,
+                    pointer_id: drag.pointer_id,
+                    source: drag.source,
+                    position: drag.position,
+                    start_position: drag.start_position,
+                    payload: drag.payload.clone(),
+                    allowed_effect: drag.allowed_effect,
+                    allowed_effects: drag.allowed_effects,
+                    preview_label: None,
+                }),
+                DragEventKind::Leave | DragEventKind::End
+                    if self.scope.finish_drag(drag.session_id) =>
+                {
+                    self.preview_session = None;
+                    ctx.request_measure();
+                }
+                _ => {}
+            }
+        } else if drag.scope_id != self.scope.id() {
+            return;
+        }
+        if !matches!(drag.kind, DragEventKind::Enter | DragEventKind::Over) {
             return;
         }
         // Drag events reach the host in its own coordinates, where the
@@ -199,6 +262,14 @@ impl DragDropHost {
         ctx.request_arrange();
     }
 
+    /// Show a pointer-following file preview, using the same builder as
+    /// internal drags. Disabled by default because some systems draw their
+    /// own file image. The preview never participates in hit testing.
+    pub fn external_file_preview(mut self, enabled: bool) -> Self {
+        self.external_preview = enabled;
+        self
+    }
+
     pub fn on_external_file_hover<F>(mut self, callback: F) -> Self
     where
         F: FnMut(&mut EventCtx, &[PathBuf]) + 'static,
@@ -224,6 +295,23 @@ impl DragDropHost {
     }
 }
 
+impl Drop for DragDropHost {
+    fn drop(&mut self) {
+        // The window or a dynamically built host may disappear before
+        // the platform can send Leave. An in-app preview belongs to its
+        // Draggable and must survive removal of another host.
+        if self.external_preview
+            && let Some(session) = self.preview_session
+            && self
+                .scope
+                .active_drag()
+                .is_some_and(|drag| drag.scope_id == sui_core::DragScopeId::EXTERNAL_FILES)
+        {
+            self.scope.finish_drag(session);
+        }
+    }
+}
+
 impl Widget for DragDropHost {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         match event {
@@ -239,7 +327,9 @@ impl Widget for DragDropHost {
                 }
                 ctx.request_paint();
                 ctx.request_semantics();
-                ctx.set_handled();
+                if self.on_external_drop.is_some() {
+                    ctx.set_handled();
+                }
             }
             Event::Window(WindowEvent::ExternalFileHoverCancelled) => {
                 self.external_hovered.clear();
@@ -744,7 +834,13 @@ impl DropHover {
     }
 }
 
+type FileDropCallback = Box<dyn FnMut(&mut EventCtx, &[PathBuf], Point)>;
+
 pub struct DropTarget {
+    external_files: bool,
+    on_file_drop: Option<FileDropCallback>,
+    on_drag_over: Option<DropCallback>,
+    highlight: Option<WidgetTheme>,
     scope: DragDropScope,
     child: SingleChild,
     accept: DropAcceptCallback,
@@ -770,6 +866,10 @@ impl DropTarget {
             scope: DragDropScope::new(),
             child: SingleChild::new(child),
             accept: Box::new(|_| DropEffect::Copy),
+            external_files: false,
+            on_file_drop: None,
+            on_drag_over: None,
+            highlight: None,
             hover: DropHover::Idle,
             on_drop: None,
             on_hover_change: None,
@@ -782,6 +882,44 @@ impl DropTarget {
 
     pub fn scope(mut self, scope: DragDropScope) -> Self {
         self.scope = scope;
+        self
+    }
+
+    /// Opt in to native files independently of the in-app drag scope.
+    /// The usual accept, hover, dwell and drop callbacks receive the
+    /// drag. Return Copy to import or None to refuse the files here.
+    pub fn external_files(mut self, enabled: bool) -> Self {
+        self.external_files = enabled;
+        self
+    }
+
+    /// Import a whole group of native files. Enables [`Self::external_files`].
+    /// The point is relative to the top left of the target, after undoing
+    /// scroll, transforms and coordinate maps. For files this takes precedence
+    /// over [`Self::on_drop`].
+    pub fn on_file_drop(
+        mut self,
+        callback: impl FnMut(&mut EventCtx, &[PathBuf], Point) + 'static,
+    ) -> Self {
+        self.external_files = true;
+        self.on_file_drop = Some(Box::new(callback));
+        self
+    }
+
+    /// Called once per Over, including when a stationary pointer's target
+    /// moves. Use the mapped position to update an insertion guide. Clear it
+    /// on [`DropHover::Idle`] with [`Self::on_hover_state`].
+    pub fn on_drag_over(
+        mut self,
+        callback: impl FnMut(&mut EventCtx, &DragEvent) + 'static,
+    ) -> Self {
+        self.on_drag_over = Some(Box::new(callback));
+        self
+    }
+
+    /// Paint a themed highlight above the child while accepting or refusing.
+    pub fn highlight(mut self, enabled: bool) -> Self {
+        self.highlight = enabled.then(WidgetTheme::default);
         self
     }
 
@@ -927,13 +1065,34 @@ impl Widget for DropTarget {
         let Event::Drag(drag) = event else {
             return;
         };
-        if drag.scope_id != self.scope.id() {
+        let files = drag.external_files();
+        let interested = if files.is_some() {
+            self.external_files
+        } else {
+            drag.scope_id == self.scope.id()
+        };
+        if !interested || ctx.phase() == sui_runtime::EventPhase::Capture {
             return;
         }
 
         match drag.kind {
             DragEventKind::Enter | DragEventKind::Over => {
+                if files.is_some() && drag.kind == DragEventKind::Enter {
+                    ctx.set_handled();
+                }
                 let effect = (self.accept)(drag);
+                let effect = if files.is_none() || drag.allowed_effects.contains(effect) {
+                    effect
+                } else {
+                    DropEffect::None
+                };
+                if drag.kind == DragEventKind::Over
+                    && let Some(over) = &mut self.on_drag_over
+                {
+                    let mut over_event = drag.clone();
+                    over_event.accepted_effect = effect;
+                    over(ctx, &over_event);
+                }
                 if effect.is_some() {
                     ctx.accept_drop(effect);
                     let arrived = !self.hover.is_accepting();
@@ -950,6 +1109,9 @@ impl Widget for DropTarget {
                         }
                     }
                 } else {
+                    if files.is_some() {
+                        ctx.reject_drop();
+                    }
                     self.cancel_dwell(ctx);
                     self.set_hover(ctx, DropHover::Refusing);
                 }
@@ -960,7 +1122,10 @@ impl Widget for DropTarget {
             }
             DragEventKind::Drop if drag.target == Some(ctx.widget_id()) => {
                 self.cancel_dwell(ctx);
-                if let Some(callback) = &mut self.on_drop {
+                if let (Some(paths), Some(callback)) = (files, &mut self.on_file_drop) {
+                    let offset = drag.position - ctx.bounds().origin;
+                    callback(ctx, paths, Point::new(offset.x, offset.y));
+                } else if let Some(callback) = &mut self.on_drop {
                     callback(ctx, drag);
                 }
                 self.set_hover(ctx, DropHover::Idle);
@@ -980,6 +1145,17 @@ impl Widget for DropTarget {
 
     fn paint(&self, ctx: &mut PaintCtx) {
         self.child.paint(ctx);
+        if let Some(theme) = &self.highlight {
+            theme.follow(ctx);
+            let theme = theme.get();
+            let color = match self.hover {
+                DropHover::Idle => return,
+                DropHover::Accepting(_) => theme.palette.accent_border_focus,
+                DropHover::Refusing => theme.colors.danger,
+            };
+            ctx.fill_rect(ctx.bounds(), color.with_alpha(0.1));
+            ctx.stroke_bounds(color, StrokeStyle::new(2.));
+        }
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -1002,6 +1178,14 @@ fn drag_preview_label(active: &DragPreview) -> String {
 
     match &active.payload {
         DragPayload::Text(text) if !text.is_empty() => text.clone(),
+        DragPayload::Files(paths) => match paths.as_ref() {
+            [path] => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            _ => format!("{} files", paths.len()),
+        },
         DragPayload::Image { .. } => "Image".to_string(),
         DragPayload::Custom { kind, .. } => kind.to_string(),
         DragPayload::Text(_) => "Dragging".to_string(),
@@ -1010,6 +1194,7 @@ fn drag_preview_label(active: &DragPreview) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod files;
     use std::{cell::RefCell, rc::Rc};
 
     use super::*;

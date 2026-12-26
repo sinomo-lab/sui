@@ -174,13 +174,13 @@ export function createFactories(native, { action, guard }) {
       return native.PixelCanvas(state, name, width, height, options.paperColor, options.desiredSize, options.viewport, options.fitOnFirstLayout, options.pixels);
     },
     dragDropHost(scope, child, options = {}) {
-      return native.DragDropHost(scope, child, action(options.onExternalHover), action(options.onExternalDrop), action(options.onExternalCancel));
+      return native.DragDropHost(scope, child, action(options.onExternalHover), action(options.onExternalDrop), action(options.onExternalCancel), options.externalFilePreview);
     },
     draggable(scope, child, payload, options = {}) {
       return native.Draggable(scope, child, payload, options.effect, options.previewLabel, options.threshold, action(options.onStart), action(options.onEnd), options.dockPanel);
     },
     dropTarget(scope, child, options = {}) {
-      return native.DropTarget(scope, child, options.effect, action(options.onDrop), action(options.onHoverChange), action(options.onDockPanelDrop), options.dwellSeconds, action(options.onDwell));
+      return native.DropTarget(scope, child, options.effect, action(options.onDrop), action(options.onHoverChange), action(options.onDockPanelDrop), options.dwellSeconds, action(options.onDwell), action(options.onFileOver), action(options.onFileDrop), options.highlight);
     },
     virtualList(name, model, options = {}) {
       return native.VirtualList(name, model, options.estimatedRowHeight, options.gap, options.padding, options.rowPadding, options.overscanViewports, options.cacheCapacity, options.selectable, options.transparent, options.stickToEnd, options.overlayScrollBars, action(options.onChange), action(options.onNearStart), action(options.onNearEnd));

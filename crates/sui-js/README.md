@@ -259,12 +259,32 @@ by retained `canvas(...)` and `canvasRuler(...)` factories.
 Portable `DragScope`, `dragDropHost(...)`, `draggable(...)`, and
 `dropTarget(...)` use text payloads and JavaScript callbacks. A draggable
 given `dockPanel` carries that dock panel instead of its text, while `onStart`
-and `onEnd` still receive the text. `onDrop` receives the text of every other
-payload; a dragged dock panel goes to `onDockPanelDrop(panel)` and is refused
+and `onEnd` still receive the text. `onDrop` receives text payloads.
+A dragged dock panel goes to `onDockPanelDrop(panel)` and is refused
 by a target without that callback. `onDwell` runs once per visit after an
 accepted drag has rested on the target for `dwellSeconds` (0.5 by default),
-without ending the drag. The drag-and-drop widgets also cover
-external file hover/drop delivery.
+without ending the drag.
+
+In a native desktop window on Windows, macOS or Linux, register
+`onFileDrop` to import a selection of paths from the file manager. With the
+default `"copy"` effect the target accepts files. Any other effect refuses
+them. Coordinates are logical units relative to the target's top left.
+
+```javascript
+const scope = new sui.DragScope();
+const target = sui.dropTarget(scope, sui.label("Drop files here"), {
+  highlight: true,
+  onFileOver(paths, x, y) { console.log("Over", x, y); },
+  onFileDrop(paths, x, y) { console.log("Import", paths, x, y); },
+});
+const root = sui.dragDropHost(scope, target, { externalFilePreview: true });
+```
+
+The target receives the whole selection once on drop. The optional host
+can show a preview and use `onExternalDrop(path)` as a fallback. The app
+decides how to open each path. These native file callbacks do not receive
+browser file objects.
+
 `FloatingWorkspaceState`, `FloatingView`, and `floatingWorkspace(...)` expose
 stable same-window editor panes with move, resize, visibility, z-order, and
 maximize controls.

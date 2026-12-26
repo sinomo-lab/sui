@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use sui_core::{Event, Result, SemanticsRole, WindowId};
+use sui_core::{DropEffect, Event, FileDragEvent, Result, SemanticsRole, WindowId};
 use sui_render_wgpu::{DebugCaptureArtifact, DebugCaptureRequest};
 use sui_runtime::WindowPerformanceSnapshot;
 
@@ -53,6 +53,16 @@ impl TestWindow {
         self.harness
             .borrow_mut()
             .dispatch_event_now(self.window_id, event)
+    }
+
+    /// Simulate a desktop file drag in logical window coordinates. Returns
+    /// the operation SUI would report to the source, without waiting for
+    /// animations or auto-scroll to settle.
+    pub fn dispatch_file_drag_now(&self, event: FileDragEvent) -> Result<DropEffect> {
+        let id = self.window_id;
+        self.harness
+            .borrow_mut()
+            .with_runtime(move |runtime| runtime.dispatch_file_drag(id, event))?
     }
 
     pub fn capture_screenshot(&self) -> Result<Screenshot> {

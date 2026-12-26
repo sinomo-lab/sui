@@ -202,12 +202,32 @@ by retained `canvas(...)` and `canvas_ruler(...)` factories.
 Portable `DragScope`, `drag_drop_host(...)`, `draggable(...)`, and
 `drop_target(...)` use text payloads and Python callbacks. A draggable given
 `dock_panel` carries that dock panel instead of its text, while `on_start` and
-`on_end` still receive the text. `on_drop` receives the text of every other
-payload; a dragged dock panel goes to `on_dock_panel_drop(panel)` and is
+`on_end` still receive the text. `on_drop` receives text payloads.
+A dragged dock panel goes to `on_dock_panel_drop(panel)` and is
 refused by a target without that callback. `on_dwell` runs once per visit
 after an accepted drag has rested on the target for `dwell_seconds` (0.5 by
-default), without ending the drag. The drag-and-drop widgets also cover external
-file hover/drop delivery.
+default), without ending the drag.
+
+On Windows, macOS and Linux, register `on_file_drop` to import a selection
+of paths from the file manager. With the default `"copy"` effect the target
+accepts files. Any other effect refuses them. Coordinates are logical units
+relative to the target's top left.
+
+```python
+scope = sui.DragScope()
+target = sui.drop_target(
+    scope, sui.label("Drop files here"),
+    highlight=True,
+    on_file_over=lambda paths, x, y: print("Over", x, y),
+    on_file_drop=lambda paths, x, y: print("Import", paths, x, y),
+)
+root = sui.drag_drop_host(scope, target, external_file_preview=True)
+```
+
+The target receives the whole selection once on drop. The optional host
+can show a preview and use `on_external_drop(path)` as a fallback. The app
+decides how to open each path.
+
 `FloatingWorkspaceState`, `FloatingView`, and `floating_workspace(...)` expose
 stable same-window editor panes with move, resize, visibility, z-order, and
 maximize controls.

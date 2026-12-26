@@ -1379,6 +1379,7 @@ pub(crate) enum BindingWidgetKind {
         extent: Option<f32>,
     },
     DragDropHost {
+        external_file_preview: bool,
         scope: BindingDragScope,
         child: BindingWidget,
         on_external_hover: Option<BindingStringsAction>,
@@ -1398,6 +1399,9 @@ pub(crate) enum BindingWidgetKind {
         dock_panel: Option<u64>,
     },
     DropTarget {
+        on_file_drop: Option<crate::BindingFileDragAction>,
+        on_file_over: Option<crate::BindingFileDragAction>,
+        highlight: bool,
         scope: BindingDragScope,
         child: BindingWidget,
         effect: DropEffect,

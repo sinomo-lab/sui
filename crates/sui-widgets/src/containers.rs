@@ -2501,25 +2501,44 @@ impl DragAutoScroll {
         self.velocity = Vector::ZERO;
     }
 
-    /// Follow `drag` over a scroll view showing `viewport`, which scrolls
-    /// along the axes marked in `axes` (horizontal, vertical).
-    fn follow(&mut self, ctx: &mut EventCtx, drag: &DragEvent, viewport: Rect, axes: (bool, bool)) {
+    /// Start scrolling only if the edge has more content to reveal.
+    fn follow(
+        &mut self,
+        ctx: &mut EventCtx,
+        drag: &DragEvent,
+        viewport: Rect,
+        offset: Vector,
+        maximum: Vector,
+    ) {
         if !self.enabled {
             return;
         }
         let was_scrolling = self.is_scrolling();
         match drag.kind {
             DragEventKind::Enter | DragEventKind::Over => {
-                let speed = |scrolls: bool, position: f32, start: f32, end: f32| {
-                    if scrolls {
-                        drag_edge_speed(position, start, end)
+                let speed = |position, start, end, offset, limit| {
+                    let v = drag_edge_speed(position, start, end);
+                    if (v < 0. && offset > 0.) || (v > 0. && offset < limit) {
+                        v
                     } else {
-                        0.0
+                        0.
                     }
                 };
                 self.velocity = Vector::new(
-                    speed(axes.0, drag.position.x, viewport.x(), viewport.max_x()),
-                    speed(axes.1, drag.position.y, viewport.y(), viewport.max_y()),
+                    speed(
+                        drag.position.x,
+                        viewport.x(),
+                        viewport.max_x(),
+                        offset.x,
+                        maximum.x,
+                    ),
+                    speed(
+                        drag.position.y,
+                        viewport.y(),
+                        viewport.max_y(),
+                        offset.y,
+                        maximum.y,
+                    ),
                 );
             }
             DragEventKind::Leave if drag.target == Some(ctx.widget_id()) => self.stop(),
@@ -5759,12 +5778,10 @@ impl Widget for ScrollView {
                 }
             }
             Event::Drag(drag) if ctx.phase() != EventPhase::Capture => {
-                let axes = (
-                    self.overflow_x.is_scrollable(),
-                    self.overflow_y.is_scrollable(),
-                );
                 let visible = self.viewport_rect(ctx.bounds());
-                self.drag_auto_scroll.follow(ctx, drag, visible, axes);
+                let maximum = self.clamp_offset(viewport, Vector::new(f32::MAX, f32::MAX));
+                self.drag_auto_scroll
+                    .follow(ctx, drag, visible, self.offset, maximum);
             }
             Event::Wake(WakeEvent::AnimationFrame { delta, .. })
                 if self.drag_auto_scroll.is_scrolling() =>
@@ -6090,8 +6107,14 @@ impl Widget for VirtualScrollView {
                 }
             }
             Event::Drag(drag) if ctx.phase() != EventPhase::Capture => {
-                self.drag_auto_scroll
-                    .follow(ctx, drag, viewport, (false, true));
+                let maximum = self.clamp_offset(viewport.height(), f32::MAX);
+                self.drag_auto_scroll.follow(
+                    ctx,
+                    drag,
+                    viewport,
+                    Vector::new(0., self.offset_y),
+                    Vector::new(0., maximum),
+                );
             }
             Event::Wake(WakeEvent::AnimationFrame { delta, .. })
                 if self.drag_auto_scroll.is_scrolling() =>

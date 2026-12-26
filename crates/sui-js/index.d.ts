@@ -1852,6 +1852,7 @@ export interface DragDropHostOptions {
   onExternalHover?: (paths: string[]) => void | Promise<void>;
   onExternalDrop?: (path: string) => void | Promise<void>;
   onExternalCancel?: () => void | Promise<void>;
+  externalFilePreview?: boolean;
 }
 
 export function dragDropHost(scope: DragScope, child: Widget, options?: DragDropHostOptions): Widget;
@@ -1874,6 +1875,9 @@ export interface DropTargetOptions {
   onDockPanelDrop?: (panel: string) => void | Promise<void>;
   dwellSeconds?: number;
   onDwell?: () => void | Promise<void>;
+  onFileOver?: (paths: string[], x: number, y: number) => void | Promise<void>;
+  onFileDrop?: (paths: string[], x: number, y: number) => void | Promise<void>;
+  highlight?: boolean;
 }
 
 export function dropTarget(scope: DragScope, child: Widget, options?: DropTargetOptions): Widget;

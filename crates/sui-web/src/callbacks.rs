@@ -60,6 +60,15 @@ pub(crate) fn js_strings_action(callback: Option<Function>) -> Option<BindingStr
     })
 }
 
+pub(crate) fn js_file_action(callback: Option<Function>) -> Option<BindingFileDragAction> {
+    wrap(callback, |callback| {
+        BindingFileDragAction::new(move |paths, x, y| {
+            let values = paths.into_iter().map(JsValue::from).collect::<Array>();
+            call_js(&callback, &[values.into(), x.into(), y.into()]).map(drop)
+        })
+    })
+}
+
 pub(crate) fn js_select_action(callback: Option<Function>) -> Option<BindingSelectAction> {
     wrap(callback, |callback| {
         BindingSelectAction::new(move |index, value| {

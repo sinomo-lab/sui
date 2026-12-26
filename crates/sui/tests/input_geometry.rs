@@ -1055,3 +1055,39 @@ fn mirroring_with_unchanged_bounds_repaints_the_placement() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_files_follow_hit_masks_and_report_target_local_coordinates() -> Result<()> {
+    let dropped = Rc::new(Cell::new(None));
+    let saved = dropped.clone();
+    let target = DropTarget::new(Label::new("target")).on_file_drop(move |_, paths, p| {
+        assert_eq!(paths, &[std::path::PathBuf::from("/tmp/report.pdf")]);
+        saved.set(Some(p));
+    });
+    let mut host = Host::new().add(CELL, target);
+    host.mask = Some(HitRegion::ellipse(CELL));
+    let effect = ShaderEffect::new(Shader::new(SQUARE))
+        .coordinate_map(square())
+        .child(host);
+    let (mut rt, id) = app(effect)?;
+    let position = Point::new(80., 35.);
+    let enter = |position| FileDragEvent::Enter {
+        paths: vec!["/tmp/report.pdf".into()],
+        position,
+    };
+    assert_eq!(
+        rt.dispatch_file_drag(id, enter(Point::new(64., 20.1)))?,
+        DropEffect::None
+    );
+    assert_eq!(
+        rt.dispatch_file_drag(id, FileDragEvent::Move(position))?,
+        DropEffect::Copy
+    );
+    assert_eq!(
+        rt.dispatch_file_drag(id, FileDragEvent::Drop(position))?,
+        DropEffect::Copy
+    );
+    // The warp maps 80 to 32. The child's arranged origin is (20, 20).
+    close(dropped.get().unwrap(), Point::new(12., 15.));
+    Ok(())
+}

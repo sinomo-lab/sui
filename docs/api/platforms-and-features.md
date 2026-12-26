@@ -40,8 +40,13 @@ and `wgpu` adapter/surface support on the target machine. Test the real target
 and graphics stack before shipping; a successful headless test does not prove
 surface creation or presentation on every driver.
 
-The platform layer also normalizes native file hover/drop events and provides
-the asynchronous `NativeFileDialogs` service on Linux, macOS, and Windows.
+Native file drags from Windows, macOS and Linux (X11 and Wayland) reach
+opted-in widgets with the paths and the drop position. See
+[Platform file drag and drop](overlays-and-desktop.md#platform-file-drag-and-drop)
+for targeting, previews and window-wide callbacks.
+
+The platform layer also provides the asynchronous `NativeFileDialogs`
+service on Linux, macOS and Windows.
 Linux builds use the selected native portal/backend support from the platform
 dependency; test dialogs in the actual desktop session and packaging format.
 See [Overlays and desktop interaction](overlays-and-desktop.md) for the portable
