@@ -467,9 +467,15 @@ impl WgpuRenderer {
                 .map(|fragment| fragment.translation),
             frame.viewport,
             framebuffer_size,
+            frame.scale_factor,
         );
         let batch_prepare_started = diagnostics_enabled.then(Instant::now);
-        let encodable_passes = flatten_fragment_passes(prepared_fragments, &fragment_translations);
+        let encodable_passes = flatten_fragment_passes(
+            prepared_fragments,
+            &fragment_translations,
+            frame.viewport,
+            framebuffer_size,
+        );
         if let Some(started) = batch_prepare_started {
             batch_prepare_time_us += started.elapsed().as_micros() as u64;
         }
@@ -649,6 +655,7 @@ impl WgpuRenderer {
                 stencil_view,
                 &prepared.bindings,
                 prepared.text_atlas_bind_group.as_ref(),
+                self.text_atlas_array.as_mut(),
                 prepared.analytic_path_resources.as_ref(),
                 Some(damage),
             )?
@@ -695,6 +702,7 @@ impl WgpuRenderer {
                 stencil_view,
                 &prepared.bindings,
                 prepared.text_atlas_bind_group.as_ref(),
+                self.text_atlas_array.as_mut(),
                 prepared.analytic_path_resources.as_ref(),
                 None,
             )?
@@ -735,6 +743,7 @@ pub(crate) fn prepare_frame_batches_with_analytic_slots(
     if let Some(slots) = analytic_path_slots {
         stamp_draw_op_analytic_path_slots(&mut draw_ops, slots);
     }
+    crate::text_gradient::resolve_simple_gradients(&mut draw_ops, framebuffer_size);
     reorder_draw_ops_for_batching(&mut draw_ops, batch_analytic_paths);
     let scene_clips = stamp_draw_op_clips(&mut draw_ops, viewport, framebuffer_size);
     let cached_passes = cache_draw_ops_internal(&draw_ops, batch_analytic_paths);
@@ -1138,9 +1147,25 @@ pub(crate) fn cache_draw_ops_internal(
     let mut passes = Vec::new();
 
     for op in &draw_ops.draw_ops {
+        // Decide once, when building the packet. Its retained instances
+        // can be translated every frame without revisiting the glyphs.
+        let needs_backdrop = op.kind == DrawOpKind::TextAtlas && {
+            let range = op.vertices.range();
+            draw_ops.text_instances[range.start as usize..range.end as usize]
+                .iter()
+                .any(|g| g.coverage_parameter == crate::text_engine::SAMPLE_BACKDROP)
+        };
         let share_pass = passes.last().is_some_and(|pass: &CachedPassBatch| {
             let op_clip = &draw_ops.clip_states[op.clip_state_index];
-            pass.clip_paths.len() == op_clip.clip_paths.len()
+            // A backdrop pass can absorb ordinary glyphs too. Continue
+            // until a non-text draw could change the paint under the run.
+            let same_backdrop = if pass.text_backdrop.is_some() {
+                op.kind == DrawOpKind::TextAtlas
+            } else {
+                !needs_backdrop
+            };
+            same_backdrop
+                && pass.clip_paths.len() == op_clip.clip_paths.len()
                 && pass
                     .clip_paths
                     .iter()
@@ -1150,6 +1175,7 @@ pub(crate) fn cache_draw_ops_internal(
         if !share_pass {
             let clip_state = &draw_ops.clip_states[op.clip_state_index];
             passes.push(CachedPassBatch {
+                text_backdrop: None,
                 clip_paths: clip_state
                     .clip_paths
                     .iter()
@@ -1163,6 +1189,17 @@ pub(crate) fn cache_draw_ops_internal(
         let pass = passes
             .last_mut()
             .expect("cached pass created before draw insertion");
+        if needs_backdrop {
+            let b = draw_op_ndc_bounds(draw_ops, op);
+            pass.text_backdrop = Some(pass.text_backdrop.map_or(b, |a| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            }));
+        }
         let mut kind = prepared_draw_kind(draw_ops, op);
         if batch_analytic_paths && matches!(kind, PreparedDrawKind::AnalyticPath { .. }) {
             kind = PreparedDrawKind::AnalyticPath {
@@ -1204,6 +1241,7 @@ pub(crate) fn prepare_cached_passes(
     cached_passes
         .iter()
         .map(|pass| PreparedPassBatch {
+            text_backdrop: pass.text_backdrop,
             clip_paths: pass
                 .clip_paths
                 .iter()
@@ -1450,6 +1488,7 @@ pub(crate) fn place_fragment_submission(
         .passes
         .iter()
         .map(|pass| PreparedPassBatch {
+            text_backdrop: pass.text_backdrop,
             clip_paths: pass.clip_paths.clone(),
             draws: pass
                 .draws
@@ -1484,12 +1523,17 @@ pub(crate) fn place_fragment_submission(
 pub(crate) fn flatten_fragment_passes(
     fragments: Vec<PreparedFragmentSubmission>,
     translations: &PreparedFragmentTranslations,
+    viewport: Size,
+    framebuffer_size: (u32, u32),
 ) -> Vec<EncodablePassBatch> {
     let mut flattened = Vec::with_capacity(fragments.len());
     for fragment in fragments {
         let translation_offset = translations.offset(fragment.translation);
         for pass in fragment.passes {
             flattened.push(EncodablePassBatch {
+                text_backdrop: pass.text_backdrop.and_then(|b| {
+                    fragment_pixel_bounds(b, fragment.translation, None, viewport, framebuffer_size)
+                }),
                 pass,
                 solid_buffer: fragment.solid_buffer.clone(),
                 scene_buffer: fragment.scene_buffer.clone(),
@@ -1515,6 +1559,7 @@ pub(crate) fn encode_fragment_passes(
     stencil_view: Option<&wgpu::TextureView>,
     bindings: &DrawBindings,
     text_atlas_bind_group: Option<&wgpu::BindGroup>,
+    atlas: Option<&mut crate::resources::CachedTextAtlasTexture>,
     analytic_path_resources: Option<&PreparedAnalyticPathResources>,
     damage: Option<PixelRect>,
 ) -> Result<usize> {
@@ -1523,12 +1568,47 @@ pub(crate) fn encode_fragment_passes(
     let mut index = 0;
     let mut render_pass_count = 0;
 
+    let mut atlas = atlas.filter(|_| {
+        view.texture()
+            .usage()
+            .contains(wgpu::TextureUsages::COPY_SRC)
+    });
     while index < passes.len() {
-        if passes[index].pass.clip_paths.is_empty() {
-            let start = index;
-            while index < passes.len() && passes[index].pass.clip_paths.is_empty() {
+        let start = index;
+        let mut backdrop = passes[index].text_backdrop;
+        let clipped = !passes[index].pass.clip_paths.is_empty();
+        index += 1;
+        if !clipped {
+            // Coalesce adjacent text-only packets into one GPU copy.
+            if let Some(mut bounds) = backdrop {
+                while let Some(next) = passes.get(index)
+                    && next.pass.clip_paths.is_empty()
+                    && let Some(rect) = next.text_backdrop
+                {
+                    bounds = bounds.union(rect);
+                    index += 1;
+                }
+                backdrop = Some(bounds);
+            }
+            // Solid paint that follows can stay in this pass. Stop before
+            // another label that must see the newly drawn paint.
+            while index < passes.len()
+                && passes[index].pass.clip_paths.is_empty()
+                && (atlas.is_none() || passes[index].text_backdrop.is_none())
+            {
                 index += 1;
             }
+        }
+        let backdrop = backdrop.and_then(|r| damage.map_or(Some(r), |d| d.intersection(r)));
+        let text_atlas_bind_group = if cleared
+            && let Some(rect) = backdrop
+            && let Some(atlas) = atlas.as_deref_mut()
+        {
+            Some(atlas.copy_backdrop(shared, encoder, view.texture(), target_format, rect))
+        } else {
+            text_atlas_bind_group
+        };
+        if !clipped {
             encode_unclipped_pass_run(
                 shared,
                 encoder,
@@ -1551,7 +1631,7 @@ pub(crate) fn encode_fragment_passes(
                 view,
                 target_format,
                 framebuffer_size,
-                &passes[index],
+                &passes[start],
                 translation_bind_group,
                 stencil_view,
                 bindings,
@@ -1561,7 +1641,6 @@ pub(crate) fn encode_fragment_passes(
                 &mut cleared,
             )?;
             render_pass_count += 1;
-            index += 1;
         }
     }
 

@@ -205,6 +205,14 @@ fn lcd_masks_require_opaque_supported_uniform_composition() {
             &mut RetainedCompositorState::default(),
         )
         .unwrap();
+        if !expected {
+            assert!(
+                engine
+                    .glyph_cache
+                    .keys()
+                    .all(|key| key.hinting_target == crate::text::GlyphHintingTarget::Slight)
+            );
+        }
         assert!(!engine.glyph_cache.is_empty());
         assert!(
             engine
@@ -279,7 +287,7 @@ fn changing_lcd_capability_rebuilds_text_without_resetting_the_atlas() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn segoe_hint_range_is_resolved_before_raster_size_bucketing() {
+fn lcd_segoe_hint_range_is_resolved_before_raster_size_bucketing() {
     use crate::text::GlyphHintingTarget;
     let path = std::path::PathBuf::from(
         std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()),
@@ -292,7 +300,7 @@ fn segoe_hint_range_is_resolved_before_raster_size_bucketing() {
     let mut frame = SceneFrame::new(WindowId::new(9940), Size::new(120.0, 100.0));
     frame.font_registry = Arc::new(fonts);
     frame.scene.push(SceneCommand::Clear(Color::WHITE));
-    for (i, size) in [19.49, 19.51].into_iter().enumerate() {
+    for (i, size) in [19.499, 19.501].into_iter().enumerate() {
         frame.scene.push(SceneCommand::DrawText(TextRun {
             rect: Rect::new(10.0, 8.0 + i as f32 * 32.0, 100.0, 28.0),
             text: "H".into(),
@@ -306,6 +314,9 @@ fn segoe_hint_range_is_resolved_before_raster_size_bucketing() {
         }));
     }
     let mut engine = TextEngine::new().unwrap();
+    engine.lcd_blending_supported = true;
+    engine.set_text_render_mode(sui_scene::TextRenderMode::LcdSubpixel);
+    engine.set_text_subpixel_order(TextSubpixelOrder::Rgb);
     prepare_with_compositor(&frame, &mut engine, &mut RetainedCompositorState::default()).unwrap();
     let keys: Vec<_> = engine.glyph_cache.keys().collect();
     assert_eq!(
@@ -313,7 +324,7 @@ fn segoe_hint_range_is_resolved_before_raster_size_bucketing() {
         2,
         "different font-directed hint modes must not alias in the atlas"
     );
-    assert_eq!(keys[0].scale_bucket, keys[1].scale_bucket);
+    assert_eq!(keys[0].ppem_bucket, keys[1].ppem_bucket);
     assert!(
         keys.iter()
             .any(|k| k.hinting_target == GlyphHintingTarget::Asymmetric)

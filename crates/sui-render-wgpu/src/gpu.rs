@@ -79,6 +79,7 @@ pub(crate) struct SharedRenderer {
     pub(crate) image_linear_sampler: wgpu::Sampler,
     pub(crate) image_nearest_sampler: wgpu::Sampler,
     pub(crate) text_atlas_sampler: wgpu::Sampler,
+    pub(crate) text_mask_table: wgpu::Buffer,
     pub(crate) text_quad_buffer: wgpu::Buffer,
     /// One transparent triangle covering the whole target, drawn by the
     /// damage clear pipeline under a scissor.
@@ -941,12 +942,12 @@ pub(crate) struct TextAtlasInstance {
     pub(crate) uv_min: [u16; 2],
     pub(crate) uv_max: [u16; 2],
     pub(crate) color: [f32; 4],
-    // LCD enabled, LCD mask, coverage policy (low 3 bits) plus small
-    // text contrast (high 5 bits), atlas kind. See text_atlas.wgsl.
+    // LCD enabled, LCD mask, coverage policy plus A8 table row, atlas kind.
+    // See text_atlas.wgsl for the per-instance encoding.
     pub(crate) coverage_flags: [u8; 4],
     pub(crate) coverage_parameter: f32,
-    /// Atlas page == texture-array layer this glyph lives on, in the atlas selected by
-    /// `coverage_flags[3]` (0 = single-channel mask, 1 = RGBA color/LCD).
+    /// Low 16 bits select the page in atlas `coverage_flags[3]` (0 or 2
+    /// for grayscale, 1 for RGBA). A gradient in mode 2 uses the high bits.
     pub(crate) layer: u32,
     /// The draw's rectangular clip; see `NO_CLIP`.
     pub(crate) clip: [f32; 4],
@@ -961,7 +962,7 @@ impl TextAtlasInstance {
         } else {
             TextAtlasKind::Mask
         };
-        kind.page_slot(self.layer as usize)
+        kind.page_slot((self.layer & 0xffff) as usize)
     }
 
     const ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![

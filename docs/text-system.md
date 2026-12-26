@@ -10,11 +10,26 @@ For application examples, see [Input and text editing](api/input-and-editing.md)
 For the performance and image-quality procedure, see
 [Text rendering benchmarks](text-rendering-benchmarks.md).
 
+## Choosing a font
+
+Set `TextStyle::font` to a registered handle when the exact font matters.
+SUI selects that file and collection face even if another installed or
+registered face has the same family name. A variable font uses the requested
+weight within its supported range. A static face stays selected when the
+requested weight differs. Use `TextStyle::font_families` without a handle
+to select siblings by weight, slant and stretch.
+
+Shaping can still fall back for missing glyphs. Where the platform supplies
+no common fallback list, SUI tries the UI text families before the shaper's
+last-resort search. This keeps plain digits in a text face when a script font
+lacks them. Emoji sequences, including keycaps, can still use an emoji font.
+
 Android font discovery reads `/system/fonts` and `/product/fonts` once when
-the text system initializes. Generic sans-serif prefers the installed Roboto
-family, and monospace prefers Droid Sans Mono. Bundled Noto fonts remain
-available when device fonts are missing and for script fallback. Explicit font
-handles and family stacks still choose the application's requested fonts.
+the text system initializes. Generic sans-serif prefers installed Roboto,
+and monospace prefers Droid Sans Mono. Bundled Noto fonts remain available
+for missing device fonts and script fallback. Platform font collections can
+differ. For consistent typography across devices, register the same fonts
+and supply coverage for the scripts the application uses.
 
 ## Architecture at a Glance
 
@@ -124,7 +139,13 @@ geometry.
 The layout cache is owned by `TextSystem`. Its key includes the document's
 text, layout-affecting span and paragraph styles, resolved faces, and optional
 box size. Paint-only color changes can reuse the same geometry. Cache counters
-are available through `TextSystem::layout_cache_snapshot`.
+are available through `TextSystem::layout_cache_snapshot`. When a registry
+changes, a family query or fallback can resolve differently. Subsequent
+requests recheck those layouts, including shapes still held by previous
+frames. A plain label fully covered by its explicit face can continue to use
+its geometry after unrelated registrations. Registering a font on a running
+`Runtime` schedules fresh layout, paint and accessibility output for windows
+that have already completed layout.
 
 The cache keeps what recent frames used and a few megabytes of older layouts.
 A `TextSystem` used outside the runtime has no frames of its own and keeps
@@ -344,8 +365,24 @@ ink and line boxes.
 
 Atlas coordinates are stored compactly as UNORM16 values; the shaders recover
 integer texel bounds before interpolation. Bilinear filtering supports transforms
-while a half-texel inset prevents sampling neighbouring glyphs. These raster rules
-do not change the text layout's fractional baseline calculation.
+while a half-texel inset prevents sampling neighbouring glyphs. Cache keys
+use physical pixels per em in 1/64 px units, so a 20 px request stays 20 px
+even for a 1000-unit font. Lightly hinted grayscale outlines use a
+[quarter-pixel vertical grid](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkAnalyticEdge.h#L51-L58)
+and [adaptive curve subdivision](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkAnalyticEdge.cpp#L438-L498)
+before Zeno integrates coverage. The rasterizer, hinting engine and
+variable font settings can still produce different pixels from Chrome.
+
+Horizontal lines follow Blink's ordinary
+[rounded font metrics](https://github.com/chromium/chromium/blob/153.0.8010.12/third_party/blink/renderer/platform/fonts/font_metrics.cc#L103-L118)
+and [leading split](https://github.com/chromium/chromium/blob/153.0.8010.12/third_party/blink/renderer/core/layout/inline/line_utils.cc#L36-L45).
+Ascent and descent round independently. The space above the text is half
+the remaining line height, rounded down in logical units. Tiny metrics
+stay fractional. Axis-aligned zoom recomputes the baseline at the zoomed
+size while display density only affects rasterization. If rounding the
+framebuffer extent adds or removes a fraction of a pixel, the text shader
+corrects the projection after retained translation. This keeps glyph texels
+aligned from the top to the bottom of the viewport.
 
 Glyph raster resolution includes display DPI and the scene transform, including
 inherited retained-layer transforms. Uniformly zoomed text uses the same physical
@@ -380,42 +417,73 @@ show both: text on a solid panel in LCD, text over an image in grayscale.
 Hosts report the preference in `DisplayCapabilities::text_subpixel_order`, so
 it is read again whenever a window's display capabilities are refreshed.
 
-Linux and Android use Skrifa's light hinting target with preserved horizontal
-metrics: ordinary TrueType outlines use vertical auto-hinting, while CFF and
-fonts requiring native instructions keep their interpreter. Font script/style
-analysis is shared across sizes in a 16-font LRU; hint instances use a separate
-16-entry LRU. Color outlines and bitmap emoji retain Swash's color path.
-This follows [FreeType's slight hinting model](https://freetype.org/freetype2/docs/hinting/text-rendering-general.html),
-keeping stems aligned vertically without snapping letter spacing horizontally.
+### Shared grayscale defaults
 
-On other platforms, when hinting is enabled, a valid version-1 OpenType `gasp` table selects the
-font's symmetric/non-symmetric smoothing range at the requested physical ppem.
-The non-symmetric path uses Skrifa with `symmetric_rendering: false`, a target
-matching the grayscale/LCD mask, and preserved horizontal metrics. Swash handles
-color glyphs and other smoothing ranges. Tiny-skia generates the discrete LCD
-samples; Zeno supplies grayscale and analytic fallback coverage.
-`None` and the hinting ppem limit remain authoritative. Selection happens before
-raster-size bucketing and the resolved target is part of glyph cache identity.
-The font-table and hint-instance LRUs hold at most 32 and 16 entries respectively.
+Grayscale rendering uses the same light hinting on every platform, including
+when a requested LCD mask falls back to grayscale. Skrifa fits ordinary
+TrueType outlines vertically while preserving horizontal metrics. CFF and
+fonts requiring native instructions keep their interpreter. Font script and
+style analysis is shared across sizes in a 16-font LRU. Hint instances use a
+separate 16-entry LRU.
 
-For grayscale, `TextCoveragePolicy::Perceptual` compensates edge coverage using
-foreground and solid-backdrop luminance. Linux uses a perceptual exponent of
-1.4 and contrast of 0.5; Android uses 1.4 and no added contrast; other platforms
-retain 1.8 and 0.5. The result is converted to the renderer's linear-light blend
-space. CPU policy evaluation and both atlas shaders share these parameters.
-Android's parameters follow
-[Chromium's Android text settings](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/skia/BUILD.gn).
-The curve adjusts thin-stroke weight through mask coverage, independently of the
-framebuffer transfer function.
+SUI uses [Chrome 153.0.8010.12 on Linux](https://github.com/chromium/chromium/blob/153.0.8010.12/DEPS#L340)
+as the reference for **grayscale SDR** text on every platform. This picks
+one policy even when the local browser uses different platform defaults.
+The links below refer to the Skia revision pinned by that Chromium build.
 
-For small, hinted grayscale text, the default perceptual policy also
-increases edge contrast before applying the luminance correction. The
-adjustment is strongest through 12 physical pixels per em and fades to zero
-at 14. It follows the requested size after display scaling and zoom, before
-raster-size bucketing. The shader reuses the same atlas mask, so glyph
-advances, line breaks and cache entries stay the same. Disabling hinting,
-selecting a different coverage policy or setting explicit stem darkening
-disables this adjustment. LCD masks and color glyphs keep their own paths.
+- The [Chromium build](https://github.com/chromium/chromium/blob/153.0.8010.12/skia/BUILD.gn#L112-L118)
+  sets gamma to 1.2 and contrast to 0.2.
+  [Skia's scaler](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkScalerContext.h#L81-L101)
+  truncates gamma to six fractional bits and rounds contrast to a byte.
+  The effective values are **76/64 (1.1875)** and **51/255 (0.2)**.
+- [Foreground quantization](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkMaskGamma.h#L126-L144)
+  reduces each encoded sRGB channel to its top three bits and expands it
+  back to eight. The [grayscale scaler](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkScalerContext.cpp#L65-L86)
+  uses the top three bits of [integer luminance](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkColorData.h#L124-L131)
+  to choose one of eight 256-byte ramps. Quantization order matters for colors
+  such as `#004b90`, which selects row 1. Computing luminance first gives row 2.
+- The [mask correction](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkMaskGamma.cpp#L74-L129)
+  uses a complementary gray to estimate contrast from the ink alone.
+  SUI builds the ramps once. The CPU and both atlas shaders use the same
+  2 KiB table. Changing ink, opacity or paper can reuse the raw glyph.
+- The actual background enters during compositing. SUI follows the
+  [A8 software blitter](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/opts/SkBlitMask_opts.h#L357-L415)
+  and its [byte scaling](https://github.com/google/skia/blob/9d07e5bad9e3e21da2426946e589daa647218271/src/core/SkVx.h#L823-L833)
+  for premultiplied source-over in encoded sRGB. Each channel gets its own
+  result, including when the ink is translucent. The shader converts the
+  resulting RGB back to linear light and supplies a premultiplied source
+  that produces that color with SUI's regular blend state.
+
+`TextCoveragePolicy::Perceptual` selects this behavior. `apply` and
+`PerceptualLuminance` evaluate a scalar for neutral gray endpoints and cannot
+represent a general RGB composite. `Linear`, `Gamma`, `CoverageBoost` and
+`TwoCoverageMinusCoverageSq` remain explicit overrides.
+
+Opaque solid interiors use paint metadata, including rectangular clips and
+inherited panels. For a glyph fully inside an unclipped opaque two-stop
+gradient in the same batch, the shader can reconstruct the linear ramp
+from its endpoints and direction. For an image, an ambiguous overlap or
+other unresolved paint, the renderer takes a GPU copy of the affected
+area before drawing the text. Adjacent text draws can share that copy. The extra render pass
+can cost time on tile-based GPUs. Transparent targets and external targets
+that cannot supply destination pixels keep the corrected mask for later
+composition. Extended-range colors use linear blending. The
+[comparison workflow](text-rendering-benchmarks.md#grayscale-color-comparison)
+separates mask choice, blending and differences in the rasterized outlines.
+
+Swash handles embedded color bitmaps and COLR v0 outlines. For COLR v1,
+Skrifa resolves the paint graph and tiny-skia draws the layers into the
+same color atlas. This includes glyphs whose base outline is empty. A
+cached color glyph keeps its palette colors when text opacity changes.
+
+### LCD rendering
+
+Eligible LCD glyphs use the font's version-1 OpenType `gasp` table to
+select symmetric or non-symmetric smoothing at the requested physical
+size. The non-symmetric path uses Skrifa with preserved horizontal metrics.
+The table cache holds up to 32 fonts. For both LCD and grayscale, the
+hinting setting and ppem limit are applied before raster-size bucketing,
+and the resolved hinting target is part of the glyph cache identity.
 
 Eligible LCD text uses independent R/G/B corrections modeled on
 [Skia's sRGB mask curve](https://github.com/google/skia/blob/main/src/core/SkMaskGamma.cpp)
@@ -426,16 +494,6 @@ physical R/G/B positions in the correct direction (outline offsets have the
 opposite sign to sample positions). BGR swaps the physical channel order.
 Dual-source blending attenuates each destination channel independently. The
 single-source shader uses grayscale coverage.
-
-Backdrop metadata follows clears and solid rectangular fills through packet
-and retained-layer boundaries. Rounded interiors and rectangular clips can
-establish a solid backdrop; images, gradients, path clips, or ambiguous overlap
-fall back to an assumed contrasting luminance. This is a bounded approximation,
-not framebuffer sampling. HDR colors outside SDR use linear coverage; color
-emoji bypass coverage remapping. Paint-only coverage/background changes do not
-duplicate glyph atlas entries, and geometry-only packets ignore text metadata.
-`Linear`, `Gamma`, `CoverageBoost`, and `TwoCoverageMinusCoverageSq` remain
-available for explicit comparison or product policy.
 
 ## Diagnostics and Benchmark Workflow
 

@@ -500,6 +500,7 @@ fn translation_uploads_follow_slot_contents_and_window_lifetime() {
             offsets.iter().copied(),
             Size::new(32.0, 32.0),
             size,
+            1.,
         );
         assert_eq!(translations.offset(zero), 0);
         for offset in offsets {

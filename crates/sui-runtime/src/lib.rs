@@ -417,11 +417,33 @@ impl Runtime {
     }
 
     pub fn register_font(&mut self, handle: FontHandle, font: RegisteredFont) -> Result<()> {
-        self.resources.register_font(handle, font)
+        self.resources.register_font(handle, font)?;
+        self.fonts_changed();
+        Ok(())
     }
 
     pub fn register_font_bytes(&mut self, data: impl Into<Vec<u8>>) -> Result<FontHandle> {
-        self.resources.register_font_bytes(data)
+        let handle = self.resources.register_font_bytes(data)?;
+        self.fonts_changed();
+        Ok(handle)
+    }
+
+    fn fonts_changed(&mut self) {
+        // A new face can change fallback and line wrapping in any window.
+        // Windows awaiting their first layout already use the new registry.
+        for window in &mut self.windows {
+            if window.viewport.is_none() {
+                continue;
+            }
+            let request = InvalidationRequest::new(
+                InvalidationTarget::Window(window.id),
+                InvalidationKind::Text,
+            );
+            window.schedule.mark(request.kind);
+            if !window.pending_invalidations.contains(&request) {
+                window.pending_invalidations.push(request);
+            }
+        }
     }
 
     pub fn register_image(&mut self, handle: ImageHandle, image: RegisteredImage) -> Result<()> {

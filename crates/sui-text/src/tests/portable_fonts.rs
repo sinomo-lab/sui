@@ -1,6 +1,92 @@
 use crate::{FontRegistry, TextFlowDirection, TextLayout, TextStyle, TextSystem};
 use sui_core::{Color, Point, Size};
 
+#[test]
+fn a_registered_subset_wins_over_the_installed_family_and_falls_back_per_glyph() {
+    use crate::{FontWeight, RegisteredFont};
+    use sui_core::FontHandle;
+
+    let system = TextSystem::with_bundled_fonts();
+    let handle = FontHandle::new(51);
+    let mut fonts = FontRegistry::new();
+    let subset = RegisteredFont::try_from_bytes(
+        include_bytes!("../../assets/NotoSans-Ag-subset.woff2").to_vec(),
+    )
+    .unwrap();
+    assert_eq!(subset.family_name().as_deref(), Some("Noto Sans"));
+    let full = include_bytes!("../../assets/NotoSans-Regular.ttf");
+    fonts.insert(handle, subset.clone());
+    for weight in [FontWeight::NORMAL, FontWeight::SEMIBOLD] {
+        let style = TextStyle {
+            font: Some(handle),
+            weight,
+            ..TextStyle::default()
+        };
+        let layout = system
+            .shape_text("A123g", Size::new(200., 40.), style, &fonts)
+            .unwrap();
+        assert_eq!(layout.glyphs().len(), 5);
+        for (i, glyph) in layout.glyphs().iter().enumerate() {
+            assert_ne!(glyph.glyph_id, 0);
+            assert_eq!(layout.glyph_style(glyph).weight, weight);
+            let face = layout.glyph_face(glyph);
+            if i == 0 || i == 4 {
+                assert_eq!(
+                    face.data_ptr(),
+                    subset.data_ptr(),
+                    "explicit glyph {i}, {weight:?}"
+                );
+            } else {
+                assert!(
+                    face.bytes() == full,
+                    "digit {i} did not fall back to the full face"
+                );
+            }
+        }
+        super::assert_cluster_run_ranges(&layout);
+    }
+}
+
+#[test]
+fn two_handles_for_the_same_family_keep_distinct_sources_and_follow_replacements() {
+    use crate::RegisteredFont;
+    use sui_core::FontHandle;
+
+    let system = TextSystem::with_bundled_fonts();
+    let mut fonts = FontRegistry::new();
+    let a = FontHandle::new(51);
+    let b = FontHandle::new(52);
+    let font =
+        || RegisteredFont::from_bytes(include_bytes!("../../assets/NotoSans-Regular.ttf").to_vec());
+    fonts.insert(a, font());
+    fonts.insert(b, font());
+    let shape = |fonts: &FontRegistry, handle| {
+        let layout = system
+            .shape_text(
+                "Ag",
+                Size::new(200., 40.),
+                TextStyle {
+                    font: Some(handle),
+                    ..TextStyle::default()
+                },
+                fonts,
+            )
+            .unwrap();
+        assert_eq!(
+            layout.run_face(0).data_ptr(),
+            fonts.get(handle).unwrap().data_ptr()
+        );
+        layout
+    };
+    let old = shape(&fonts, a);
+    let other = shape(&fonts, b);
+    assert_ne!(old.run_face(0).data_ptr(), other.run_face(0).data_ptr());
+    fonts.insert(a, font());
+    let new = shape(&fonts, a);
+    assert_ne!(old.run_face(0).data_ptr(), new.run_face(0).data_ptr());
+    assert!(other.shares_storage_with(&shape(&fonts, b)));
+}
+
 fn shape(system: &TextSystem, text: &str) -> TextLayout {
     let layout = system
         .shape_text(

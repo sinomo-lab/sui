@@ -186,6 +186,23 @@ pub(crate) struct TextLayoutCacheKey {
 }
 
 impl TextLayoutCacheKey {
+    // Only scan glyphs when the set of available fonts actually changes.
+    // A plain label supplied entirely by its explicit face is independent
+    // of other registrations. Family matches and fallback must be resolved
+    // again, even if the primary font and text stay the same.
+    fn check_explicit_face(&self, data: &TextLayoutData) -> Option<()> {
+        let CachedText::Plain { span, .. } = &self.text else {
+            return None;
+        };
+        span.style.font_handle?;
+        (data
+            .runs
+            .iter()
+            .all(|run| FaceCacheKey::new(&data.faces[run.face_index]) == span.face)
+            && data.glyphs.iter().all(|g| g.glyph_id != 0))
+        .then_some(())
+    }
+
     fn allocation_bytes(&self) -> usize {
         let paragraphs = match &self.text {
             CachedText::Plain { span, .. } => return span.text.capacity(),
@@ -418,6 +435,7 @@ struct TextLayoutCacheBucket {
 
 #[derive(Debug, Clone)]
 struct TextLayoutCacheEntry {
+    font_revision: u64,
     key: TextLayoutCacheKey,
     data: Arc<TextLayoutData>,
     document: CachedDocument,
@@ -444,6 +462,14 @@ pub(crate) fn label_handle(layout: &TextLayout) -> TextLayoutHandle {
 }
 
 impl TextLayoutCacheEntry {
+    fn check_fonts(&mut self, revision: u64) -> Option<()> {
+        if self.font_revision != revision {
+            self.key.check_explicit_face(&self.data)?;
+            self.font_revision = revision;
+        }
+        Some(())
+    }
+
     #[inline]
     fn layout(
         &mut self,
@@ -511,6 +537,7 @@ impl TextLayoutCacheEntry {
 
 #[derive(Debug)]
 struct PinnedShape {
+    font_revision: u64,
     key: TextLayoutCacheKey,
     data: Weak<TextLayoutData>,
     bytes: usize,
@@ -666,6 +693,7 @@ impl TextLayoutCache {
                 continue;
             }
             let pinned = PinnedShape {
+                font_revision: entry.font_revision,
                 key: entry.key,
                 data: Arc::downgrade(&entry.data),
                 bytes,
@@ -699,6 +727,7 @@ impl TextLayoutCache {
         paragraph: &TextParagraphStyle,
         face: FaceCacheKey,
         box_size: Option<Size>,
+        revision: u64,
     ) -> Option<&mut TextLayoutCacheEntry> {
         let key = PlainKey {
             text,
@@ -713,6 +742,7 @@ impl TextLayoutCache {
             .entries
             .iter_mut()
             .find(|entry| key.matches(&entry.key))?;
+        entry.check_fonts(revision)?;
         self.hits += 1;
         Some(entry)
     }
@@ -722,8 +752,16 @@ impl TextLayoutCache {
         text: &str,
         style: &TextStyle,
         face: FaceCacheKey,
+        revision: u64,
     ) -> Option<TextMeasurement> {
-        let entry = self.plain_entry(text, style, &TextParagraphStyle::default(), face, None)?;
+        let entry = self.plain_entry(
+            text,
+            style,
+            &TextParagraphStyle::default(),
+            face,
+            None,
+            revision,
+        )?;
         Some(entry.data.measurement)
     }
 
@@ -736,9 +774,10 @@ impl TextLayoutCache {
         paragraph: &TextParagraphStyle,
         face: FaceCacheKey,
         box_size: Option<Size>,
+        revision: u64,
     ) -> Option<TextLayout> {
         let available = self.max_bytes - self.retained_bytes - self.pinned_bytes;
-        let entry = self.plain_entry(text, style, paragraph, face, box_size)?;
+        let entry = self.plain_entry(text, style, paragraph, face, box_size, revision)?;
         let (layout, added) = entry.layout(text, style, paragraph, available);
         self.retained_bytes += added;
         Some(layout)
@@ -749,10 +788,11 @@ impl TextLayoutCache {
         text: &str,
         style: &TextStyle,
         face: FaceCacheKey,
+        revision: u64,
     ) -> Option<PersistentTextLayout> {
         let paragraph = TextParagraphStyle::default();
         let available = self.max_bytes - self.retained_bytes - self.pinned_bytes;
-        let entry = self.plain_entry(text, style, &paragraph, face, None)?;
+        let entry = self.plain_entry(text, style, &paragraph, face, None, revision)?;
         let (layout, added) = entry.layout(text, style, &paragraph, available);
         let handle = *entry
             .label_handle
@@ -766,6 +806,7 @@ impl TextLayoutCache {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
+        revision: u64,
     ) -> Option<Arc<TextLayoutData>> {
         let hash = TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size);
         let frame = self.frame;
@@ -774,13 +815,14 @@ impl TextLayoutCache {
             .get_mut(&hash)
             .and_then(|bucket| {
                 bucket.last_used_frame = frame;
-                bucket.entries.iter().find(|entry| {
+                let entry = bucket.entries.iter_mut().find(|entry| {
                     entry
                         .key
                         .matches_document(document, span_face_keys, box_size)
-                })
+                })?;
+                entry.check_fonts(revision)?;
+                Some(Arc::clone(&entry.data))
             })
-            .map(|entry| Arc::clone(&entry.data))
             .or_else(|| {
                 let pinned = self.pinned.get_mut(&hash)?;
                 // Keep frame age in LRU order even for a hash collision.
@@ -791,7 +833,12 @@ impl TextLayoutCache {
                 {
                     return None;
                 }
-                pinned.data.upgrade()
+                let data = pinned.data.upgrade()?;
+                if pinned.font_revision != revision {
+                    pinned.key.check_explicit_face(&data)?;
+                    pinned.font_revision = revision;
+                }
+                Some(data)
             });
         if cached.is_some() {
             self.hits += 1;
@@ -807,6 +854,7 @@ impl TextLayoutCache {
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
         layout: &TextLayout,
+        revision: u64,
     ) {
         let hash = TextLayoutCacheKey::bucket_hash(document, span_face_keys, box_size);
         let key = TextLayoutCacheKey::new(document, span_face_keys, box_size);
@@ -827,6 +875,7 @@ impl TextLayoutCache {
         bucket.last_used_frame = self.frame;
         if let Some(existing) = bucket.entries.iter_mut().find(|entry| entry.key == key) {
             self.retained_bytes -= existing.retained_bytes;
+            existing.font_revision = revision;
             existing.data = Arc::clone(&layout.data);
             existing.document = CachedDocument::Borrowed(Arc::downgrade(&layout.document));
             existing.version = layout.version();
@@ -834,6 +883,7 @@ impl TextLayoutCache {
             existing.retained_bytes = retained_bytes;
         } else {
             bucket.entries.push(TextLayoutCacheEntry {
+                font_revision: revision,
                 key,
                 data: Arc::clone(&layout.data),
                 document: CachedDocument::Borrowed(Arc::downgrade(&layout.document)),
@@ -1020,14 +1070,14 @@ mod tests {
                 .layout_plain_text(&text, &style, Default::default(), None, &fonts)
                 .unwrap();
             let mut cache = TextLayoutCache::default();
-            cache.insert(layout.document(), &[face], None, &layout);
+            cache.insert(layout.document(), &[face], None, &layout, 0);
             let initial = Arc::downgrade(&layout.document);
             let base = cache.retained_bytes;
             drop(layout);
             assert!(initial.upgrade().is_none());
 
             cache.max_bytes = base;
-            let label = cache.get_label(&text, &style, face).unwrap();
+            let label = cache.get_label(&text, &style, face, 0).unwrap();
             let handle = label.handle();
             let unowned = Arc::downgrade(&label.layout().document);
             drop(label);
@@ -1037,7 +1087,7 @@ mod tests {
             cache.max_bytes += 2048;
             let read = |cache: &mut TextLayoutCache| {
                 cache
-                    .get_plain(&text, &style, &Default::default(), face, None)
+                    .get_plain(&text, &style, &Default::default(), face, None, 0)
                     .unwrap()
             };
             let doc = Arc::downgrade(&read(&mut cache).document);
@@ -1045,13 +1095,13 @@ mod tests {
             let charged = cache.retained_bytes;
             assert_eq!(charged > base, short);
             assert!(charged <= cache.max_bytes);
-            let old = cache.get_label(&text, &style, face).unwrap();
+            let old = cache.get_label(&text, &style, face, 0).unwrap();
             assert_eq!(handle, old.handle());
             if short {
                 assert!(Arc::ptr_eq(&doc.upgrade().unwrap(), &old.layout().document));
             }
             let black = TextStyle::new(sui_core::Color::BLACK);
-            let updated = cache.get_label(&text, &black, face).unwrap();
+            let updated = cache.get_label(&text, &black, face, 0).unwrap();
             assert_ne!(old.handle(), updated.handle());
             assert_eq!(old.style().color, style.color);
             assert_eq!(updated.style().color, black.color);

@@ -464,6 +464,10 @@ pub(crate) fn configure_surface_for_strategy(
     {
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
     }
+    // Permit GPU backdrop copies for grayscale text over complex paint.
+    if capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+        config.usage |= wgpu::TextureUsages::COPY_SRC;
+    }
     // Lets a frame redrawn partially in a persistent texture be copied in.
     if crate::damage::PERSISTENT_SWAPCHAIN_REDRAW
         && capabilities.usages.contains(wgpu::TextureUsages::COPY_DST)

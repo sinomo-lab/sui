@@ -175,6 +175,54 @@ mod tests {
     }
 
     #[test]
+    fn registering_fonts_refreshes_existing_windows_only_after_success() {
+        use crate::{MeasureCtx, PaintCtx, Widget, WindowBuilder};
+        use std::{cell::Cell, rc::Rc};
+        use sui_core::Size;
+        use sui_layout::Constraints;
+
+        struct Probe(Rc<Cell<usize>>, Rc<Cell<usize>>);
+        impl Widget for Probe {
+            fn measure(&mut self, _: &mut MeasureCtx, constraints: Constraints) -> Size {
+                self.0.set(self.0.get() + 1);
+                constraints.min
+            }
+
+            fn paint(&self, ctx: &mut PaintCtx) {
+                self.1.set(ctx.font_registry().len());
+            }
+        }
+        let measured = Rc::new(Cell::new(0));
+        let painted = Rc::new(Cell::new(0));
+        let builder = || WindowBuilder::new().root(Probe(measured.clone(), painted.clone()));
+        let mut runtime = Application::new()
+            .window(builder())
+            .window(builder())
+            .build()
+            .unwrap();
+        let windows = runtime.window_ids();
+        for &id in &windows {
+            runtime.render(id).unwrap();
+        }
+        let data = include_bytes!("../../sui-text/assets/NotoSans-Ag-subset.woff2");
+        let handle = runtime.register_font_bytes(data.to_vec()).unwrap();
+        for &id in &windows {
+            let before = measured.get();
+            let schedule = runtime.schedule(id).unwrap();
+            assert!(schedule.text && schedule.measure && schedule.paint && schedule.semantics);
+            runtime.render(id).unwrap();
+            assert!(measured.get() > before);
+            assert_eq!(painted.get(), 1);
+        }
+        let font = RegisteredFont::from_bytes(data.to_vec());
+        assert!(runtime.register_font(handle, font.clone()).is_err());
+        assert!(runtime.register_font_bytes(vec![]).is_err());
+        assert!(windows.iter().all(|&id| !runtime.needs_render(id).unwrap()));
+        runtime.register_font(FontHandle::new(91), font).unwrap();
+        assert!(windows.iter().all(|&id| runtime.needs_render(id).unwrap()));
+    }
+
+    #[test]
     fn duplicate_fonts_preserve_registered_bytes_and_handle_allocation() {
         let id = FontHandle::new(17);
         let mut app = Application::new();

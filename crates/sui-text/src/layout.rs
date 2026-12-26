@@ -582,9 +582,12 @@ fn prepare_paragraph(
 
             for layout_line in layout_lines {
                 let line_height = layout_line.line_height_opt.unwrap_or(metrics.line_height);
-                let glyph_height = layout_line.max_ascent + layout_line.max_descent;
-                let centering_offset = (line_height - glyph_height) * 0.5;
-                let baseline = line_top + centering_offset + layout_line.max_ascent;
+                let baseline = line_top
+                    + TextLine::baseline_offset(
+                        layout_line.max_ascent,
+                        layout_line.max_descent,
+                        line_height,
+                    );
 
                 let visible_glyphs = layout_line
                     .glyphs

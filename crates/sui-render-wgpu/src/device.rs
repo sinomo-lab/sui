@@ -94,6 +94,12 @@ impl SharedRenderer {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        // 8 rows of 256 corrected A8 values, shared across glyphs and frames.
+        let text_mask_table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("SUI grayscale text mask correction"),
+            contents: bytemuck::cast_slice(crate::text_policy::mask_table()),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let text_quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("SUI text atlas quad"),
             contents: bytemuck::cast_slice(&TextAtlasQuadVertex::unit_quad()),
@@ -216,6 +222,7 @@ impl SharedRenderer {
             image_linear_sampler,
             image_nearest_sampler,
             text_atlas_sampler,
+            text_mask_table,
             text_quad_buffer,
             clear_triangle_buffer,
             dual_source_blending_enabled,

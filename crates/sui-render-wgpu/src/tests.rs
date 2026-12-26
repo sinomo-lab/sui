@@ -15,4 +15,5 @@ mod scroll_layers;
 mod shadows;
 mod support;
 mod text;
+mod text_colors;
 mod uploads;

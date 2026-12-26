@@ -23,6 +23,7 @@ rustc-hash = { workspace = true }
 rustybuzz = { workspace = true }
 sui-core = { workspace = true }
 ttf-parser = { workspace = true }
+unicode-script = { workspace = true }
 wuff = { workspace = true }
 
 [dev-dependencies]

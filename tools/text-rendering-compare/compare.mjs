@@ -27,7 +27,10 @@ const subpixelOrder = orderName === 'off' ? 'none' : orderName;
 if (!['grayscale', 'lcd'].includes(renderMode) || !['rgb', 'bgr', 'none'].includes(subpixelOrder)) {
   throw new Error('Expected mode grayscale/lcd and subpixel order rgb/bgr/none/off');
 }
-const browserChannel = process.env.SUI_TEXT_COMPARE_BROWSER ?? 'chrome';
+const browserExecutable = process.env.SUI_BROWSER_EXECUTABLE;
+const browserChannel = browserExecutable
+  ? path.basename(browserExecutable)
+  : process.env.SUI_TEXT_COMPARE_BROWSER ?? 'chrome';
 // Chrome's own antialiasing: `match` follows the requested SUI mode, so a
 // grayscale run compares against grayscale. Otherwise Chrome follows the
 // system's LCD smoothing, so grayscale runs compared against ClearType.
@@ -205,7 +208,7 @@ async function writeBrowserReference() {
 </html>`;
 
   const browser = await chromium.launch({
-    channel: browserChannel,
+    ...(browserExecutable ? { executablePath: browserExecutable } : { channel: browserChannel }),
     args: browserTextMode === 'grayscale' ? ['--disable-lcd-text'] : []
   });
   browserVersion = browser.version();

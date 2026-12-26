@@ -32,7 +32,7 @@ pub(crate) struct PixelRect {
 }
 
 impl PixelRect {
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         Self {
             min_x: self.min_x.min(other.min_x),
             min_y: self.min_y.min(other.min_y),

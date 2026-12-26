@@ -41,43 +41,60 @@ pub type TextHinting = sui_scene::TextRenderHinting;
 /// The renderer's name for [`sui_scene::TextRenderStemDarkening`].
 pub type StemDarkening = sui_scene::TextRenderStemDarkening;
 
-// Share platform calibration between CPU policy evaluation and both shaders.
-macro_rules! text_coverage_parameters {
-    ($gamma:literal, $contrast:literal) => {
-        const PERCEPTUAL_GAMMA: f32 = $gamma;
-        const PERCEPTUAL_CONTRAST: f32 = $contrast;
-        macro_rules! text_coverage_shader_parameters {
-            () => {
-                concat!(
-                    "const TEXT_PERCEPTUAL_GAMMA: f32 = ",
-                    stringify!($gamma),
-                    ";\n",
-                    "const TEXT_PERCEPTUAL_CONTRAST: f32 = ",
-                    stringify!($contrast),
-                    ";\n",
-                )
-            };
-        }
-        pub(crate) use text_coverage_shader_parameters;
-    };
+// Chrome 153 on Linux sets gamma 1.2 and contrast 0.2. Skia stores the
+// exponent in unsigned 2.6 fixed point (truncate) and contrast in UNORM8.
+// Use this one A8 model on every target. See docs/text-system.md for the
+// reference revision and the distinction between the mask and RGB blending.
+const MASK_GAMMA: f32 = 76.0 / 64.0;
+const MASK_CONTRAST: f32 = 51.0 / 255.0;
+
+fn expand_level(level: u8) -> u8 {
+    (level << 5) | (level << 2) | (level >> 1)
 }
 
-#[cfg(target_os = "linux")]
-text_coverage_parameters!(1.4, 0.5);
-#[cfg(target_os = "android")]
-text_coverage_parameters!(1.4, 0.0);
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-text_coverage_parameters!(1.8, 0.5);
+/// Each foreground channel is first reduced to three bits, then expanded
+/// for the fixed-point luminance calculation. The top three bits of that
+/// result select one of eight rows. Quantizing after the dot product instead
+/// selects different masks for some saturated colors.
+pub(crate) fn mask_row(color: Color) -> u8 {
+    let [r, g, b] = encoded_rgb(color).map(|v| u32::from(expand_level(v >> 5)));
+    ((54 * r + 183 * g + 19 * b) >> 13) as u8
+}
+
+/// A coverage mask depends on the foreground alone. Skia builds its ramp
+/// against the complementary gray. The actual backdrop is used later by
+/// the source-over compositor. The two grays never coincide for 8 levels.
+pub(crate) fn mask_table() -> &'static [[u8; 256]; 8] {
+    static TABLE: std::sync::OnceLock<[[u8; 256]; 8]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|row| {
+            let text = f32::from(expand_level(row as u8)) / 255.;
+            let other = 1. - text;
+            let t = text.powf(MASK_GAMMA);
+            let b = other.powf(MASK_GAMMA);
+            std::array::from_fn(|i| {
+                let u = i as f32 / 255.;
+                let a = apply_coverage_boost(u, MASK_CONTRAST * b);
+                let gray = (t * a + b * (1. - a)).powf(1. / MASK_GAMMA);
+                (255. * (gray - other) / (text - other)).round() as u8
+            })
+        })
+    })
+}
+
+fn encoded_rgb(color: Color) -> [u8; 3] {
+    let c = color.to_linear_srgb();
+    [c.red, c.green, c.blue].map(|v| (linear_srgb_to_encoded_unit(v) * 255.).round() as u8)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextCoveragePolicy {
-    /// Adapt coverage to the foreground and background. The renderer also
-    /// increases edge contrast for small hinted grayscale masks when stem
-    /// darkening is off, fading out from 12 to 14 physical pixels per em.
+    /// Apply foreground-dependent grayscale mask correction and composite
+    /// each sRGB channel against the underlying color.
     #[default]
     Perceptual,
-    /// Resolved luminances for the perceptual curve. Prefer `Perceptual` to
-    /// let the renderer resolve these from the text and its solid backdrop.
+    /// Scalar coverage for explicit encoded gray endpoints. Use
+    /// [`Self::Perceptual`] for full-color compositing.
     PerceptualLuminance {
         text: f32,
         background: f32,
@@ -112,6 +129,9 @@ impl TextCoveragePolicy {
         }
     }
 
+    /// Resolve a scalar policy for use with [`Self::apply`]. This uses
+    /// complementary gray endpoints. Leave [`Self::Perceptual`] unresolved
+    /// when drawing text to let the renderer use the actual RGB background.
     pub fn resolved_for_text_color(self, color: Color) -> Self {
         self.resolved_for_text_background(color, None)
     }
@@ -136,8 +156,8 @@ impl TextCoveragePolicy {
         }
     }
 
-    /// Apply the size-independent coverage curve. The renderer adjusts
-    /// eligible small masks before this step.
+    /// Evaluate scalar coverage. The default uses black on white here.
+    /// Actual RGB compositing can require a different factor per channel.
     pub fn apply(self, coverage: f32) -> f32 {
         let coverage = coverage.clamp(0.0, 1.0);
         match self.normalized() {
@@ -160,24 +180,19 @@ pub(crate) fn is_sdr_color(color: Color) -> bool {
         .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 
-/// Contrast/gamma compensation modeled on Skia's mask-gamma construction,
-/// converted back to coverage for our linear-light framebuffer. The platform
-/// perceptual exponent is independent of the framebuffer transfer function.
-/// Endpoint preservation also keeps glyph padding transparent.
+/// Convert an encoded-space mask to coverage on a linear-light target
+/// for an explicit pair of neutral gray levels.
 pub(crate) fn perceptual_text_coverage(coverage: f32, text: f32, background: f32) -> f32 {
-    let c = coverage.clamp(0.0, 1.0);
-    if c == 0.0 || c == 1.0 {
-        return c;
-    }
-    let gamma = PERCEPTUAL_GAMMA;
-    let a = apply_coverage_boost(c, PERCEPTUAL_CONTRAST * background.powf(gamma));
+    let row = (text * 255.).round() as u8 >> 5;
+    let index = (coverage.clamp(0., 1.) * 255.).round() as usize;
+    let a = f32::from(mask_table()[usize::from(row)][index]) / 255.;
     let fg = encoded_srgb_to_linear_unit(text);
     let bg = encoded_srgb_to_linear_unit(background);
-    if (fg - bg).abs() < 1e-4 {
+    if a == 0. || a == 1. || (fg - bg).abs() < 1e-4 {
         return a;
     }
-    let perceptual = (text.powf(gamma) * a + background.powf(gamma) * (1.0 - a)).powf(1.0 / gamma);
-    ((encoded_srgb_to_linear_unit(perceptual) - bg) / (fg - bg)).clamp(0.0, 1.0)
+    let value = encoded_srgb_to_linear_unit(background + (text - background) * a);
+    ((value - bg) / (fg - bg)).clamp(0., 1.)
 }
 
 fn encoded_srgb_to_linear_unit(value: f32) -> f32 {
@@ -191,7 +206,7 @@ fn encoded_srgb_to_linear_unit(value: f32) -> f32 {
 /// Chrome/Skia's per-channel sRGB mask correction, followed by conversion of
 /// the resulting encoded-space composite into coverage for our linear target.
 /// Uses the Windows reference contrast of 1.0. This is LCD-only; the portable
-/// grayscale policy keeps its separately calibrated luminance curve.
+/// grayscale policy uses the A8 correction table.
 #[cfg(test)]
 pub(crate) fn lcd_text_coverage(coverage: f32, text: f32, background: f32) -> f32 {
     let c = coverage.clamp(0.0, 1.0);
@@ -218,10 +233,8 @@ pub(crate) fn lcd_text_coverage(coverage: f32, text: f32, background: f32) -> f3
     ((desired - bg) / (foreground_linear - bg)).clamp(0.0, 1.0)
 }
 
-pub(crate) fn pack_lcd_background(color: Color) -> f32 {
-    let c = color.to_linear_srgb();
-    let [r, g, b] =
-        [c.red, c.green, c.blue].map(|v| (linear_srgb_to_encoded_unit(v) * 255.0).round() as u32);
+pub(crate) fn pack_background(color: Color) -> f32 {
+    let [r, g, b] = encoded_rgb(color).map(u32::from);
     // Exactly representable as an f32 integer and interpolated flat.
     ((r << 16) | (g << 8) | b) as f32
 }
@@ -272,5 +285,49 @@ pub(crate) fn resolve_window_text_mode(
             (TextRenderMode::LcdSubpixel, order)
         }
         _ => (mode, order),
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn foreground_quantization_precedes_luminance() {
+        let row = |r: u8, g: u8, b: u8| {
+            mask_row(Color::rgba(
+                r as f32 / 255.,
+                g as f32 / 255.,
+                b as f32 / 255.,
+                1.,
+            ))
+        };
+        // These land on opposite sides of a row boundary if the channels
+        // are left at 8 bits until after computing luminance.
+        assert_eq!(row(0, 75, 144), 1);
+        assert_eq!(row(32, 64, 128), 2);
+        for v in 0..=255 {
+            assert_eq!(row(v, v, v), v >> 5);
+        }
+    }
+
+    #[test]
+    fn a8_ramps_match_the_linux_chrome_reference() {
+        // Skia's 3-bit mask table using 2.6 gamma and UNORM8 contrast.
+        // See docs/text-system.md for the source revision and construction.
+        let reference = [
+            [0, 16, 64, 125, 187, 235, 255],
+            [0, 17, 65, 129, 192, 240, 255],
+            [0, 17, 67, 131, 194, 241, 255],
+            [0, 17, 68, 133, 196, 241, 255],
+            [0, 18, 69, 134, 197, 241, 255],
+            [0, 18, 71, 136, 198, 242, 255],
+            [0, 20, 73, 138, 199, 242, 255],
+            [0, 25, 80, 143, 201, 242, 255],
+        ];
+        for (row, samples) in mask_table().iter().zip(reference) {
+            assert!(row.is_sorted());
+            assert_eq!([0, 16, 64, 128, 192, 240, 255].map(|i| row[i]), samples);
+        }
     }
 }

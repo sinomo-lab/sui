@@ -20,8 +20,8 @@ use crate::text::TextAtlasKind;
 use crate::text::TextAtlasUpload;
 use crate::text::TextAtlases;
 use crate::text::TextFrameStats;
-use crate::text::glyph_scale_bucket;
-use crate::text::glyph_scale_from_bucket;
+use crate::text::glyph_ppem_bucket;
+use crate::text::glyph_ppem_from_bucket;
 use crate::text_instances::{LabelCache, LabelInstances, Placement};
 use crate::text_policy::StemDarkening;
 use crate::text_policy::TextCoveragePolicy;
@@ -107,10 +107,6 @@ impl<'a> SwashFaceState<'a> {
             face_index: face.face_index(),
         })
     }
-
-    pub(crate) fn ppem_for_scale(self, glyph_scale: f32) -> f32 {
-        (glyph_scale * self.units_per_em).max(f32::EPSILON)
-    }
 }
 
 pub(crate) fn swash_font_id(face_key: GlyphFaceCacheKey) -> [u64; 2] {
@@ -157,22 +153,6 @@ pub(crate) struct ResolvedTextRenderPolicy {
     pub(crate) hinting: TextHinting,
     pub(crate) stem_darkening: StemDarkening,
     pub(crate) coverage_policy: TextCoveragePolicy,
-}
-
-impl ResolvedTextRenderPolicy {
-    /// Strength for the small grayscale mask curve, stored in the five high bits
-    /// of the coverage policy byte. Use the requested physical size, before
-    /// atlas bucketing. Fade between 12 and 14 ppem to avoid a step on zoom.
-    fn small_text_contrast(self, ppem: f32, target: GlyphHintingTarget) -> u8 {
-        if ppem >= 14.0
-            || target == GlyphHintingTarget::None
-            || self.coverage_policy != TextCoveragePolicy::Perceptual
-            || self.stem_darkening != StemDarkening::None
-        {
-            return 0;
-        }
-        (((14.0 - ppem) * 0.5).min(1.0) * 31.0).round() as u8
-    }
 }
 
 pub(crate) fn map_text_render_coverage_policy(
@@ -481,7 +461,7 @@ impl TextEngine {
         let mut active_face = None;
         let mut swash_face = None;
         let mut colors = GlyphColorMemo::default();
-        let mut active_hint_target = None;
+        let mut active_lcd_hint = None;
         let text_policy = self.resolved_text_render_policy(state.active_text_render_policy());
         let raster_transform = state.current_transform.then(state.text_raster_transform);
         let glyph_raster_scale = raster_scale_factor * text_transform_scale(raster_transform);
@@ -491,7 +471,19 @@ impl TextEngine {
         let lcd_requested = text_policy.render_mode == TextRenderMode::LcdSubpixel;
         let clip = state.current_clip_bounds();
         let cull_padding = text_cull_padding(glyph_raster_scale);
+        let zoom = if raster_transform.xy == 0. && raster_transform.yx == 0. {
+            raster_transform.yy.abs()
+        } else {
+            1.
+        };
+        let mut line_origin = origin;
+        let mut previous_line = None;
         for glyph in glyphs {
+            if zoom != 1. && previous_line != Some(glyph.glyph.line_index) {
+                previous_line = Some(glyph.glyph.line_index);
+                line_origin.y = origin.y + glyph.line.baseline_shift_for_zoom(zoom);
+            }
+            let origin = line_origin;
             // Skip glyphs wholly outside the clip before rasterizing them, so text
             // scrolled out of view neither costs atlas space nor emits instances.
             // A glyph without outline bounds (a bitmap emoji) is judged by its line.
@@ -515,7 +507,7 @@ impl TextEngine {
                     let key = GlyphFaceCacheKey::new(glyph_face);
                     active_face = Some((face_index, key));
                     swash_face = None;
-                    active_hint_target = None;
+                    active_lcd_hint = None;
                     key
                 }
             };
@@ -530,29 +522,6 @@ impl TextEngine {
             );
             let resolution_limited = actual_raster_scale < glyph_raster_scale;
             let requested_ppem = glyph_style.font_size * actual_raster_scale;
-            let (hinting_target, contrast) = match active_hint_target {
-                Some((size, settings)) if size == requested_ppem.to_bits() => settings,
-                _ => {
-                    let target = if !text_policy.hinting.should_hint(requested_ppem) {
-                        GlyphHintingTarget::None
-                    } else if cfg!(any(target_os = "linux", target_os = "android")) {
-                        GlyphHintingTarget::Slight
-                    } else if self
-                        .font_aware_hinter
-                        .uses_asymmetric_smoothing(glyph_face, requested_ppem)
-                    {
-                        GlyphHintingTarget::Asymmetric
-                    } else {
-                        GlyphHintingTarget::Symmetric
-                    };
-                    let settings = (
-                        target,
-                        text_policy.small_text_contrast(requested_ppem, target),
-                    );
-                    active_hint_target = Some((requested_ppem.to_bits(), settings));
-                    settings
-                }
-            };
             // Only LCD needs the wider footprint; grayscale looks up its own
             // background below, so skip this lookup in the default mode.
             let lcd_background = if lcd_requested {
@@ -585,6 +554,29 @@ impl TextEngine {
             } else {
                 text_policy.render_mode
             };
+            // Resolve after LCD eligibility. A grayscale fallback must use
+            // the same light grid fitting as an explicitly grayscale run.
+            let hinting_target = if !text_policy.hinting.should_hint(requested_ppem) {
+                GlyphHintingTarget::None
+            } else if render_mode == TextRenderMode::Grayscale {
+                GlyphHintingTarget::Slight
+            } else {
+                match active_lcd_hint {
+                    Some((size, target)) if size == requested_ppem.to_bits() => target,
+                    _ => {
+                        let target = if self
+                            .font_aware_hinter
+                            .uses_asymmetric_smoothing(glyph_face, requested_ppem)
+                        {
+                            GlyphHintingTarget::Asymmetric
+                        } else {
+                            GlyphHintingTarget::Symmetric
+                        };
+                        active_lcd_hint = Some((requested_ppem.to_bits(), target));
+                        target
+                    }
+                }
+            };
             let subpixel_order = match render_mode {
                 TextRenderMode::Grayscale => TextSubpixelOrder::None,
                 TextRenderMode::LcdSubpixel => text_policy.subpixel_order,
@@ -614,7 +606,7 @@ impl TextEngine {
                 &mut swash_face,
                 face_key,
                 glyph.glyph.glyph_id,
-                glyph.glyph.scale,
+                requested_ppem,
                 actual_raster_scale,
                 if resolution_limited {
                     GlyphSubpixelOffsetKey::default()
@@ -627,6 +619,7 @@ impl TextEngine {
                 hinting_target,
                 text_policy.stem_darkening,
                 glyph_style.weight.value(),
+                glyph_color,
             )?
             else {
                 // A full atlas can omit a glyph for this frame. Retry on the next one.
@@ -639,7 +632,6 @@ impl TextEngine {
                 glyph.glyph.scale,
                 glyph_color,
                 text_policy.coverage_policy,
-                contrast,
                 background,
                 &mut colors,
                 raster_transform,
@@ -680,7 +672,7 @@ impl TextEngine {
         swash_face: &mut Option<SwashFaceState<'face>>,
         face_key: GlyphFaceCacheKey,
         glyph_id: u16,
-        glyph_scale: f32,
+        requested_ppem: f32,
         raster_scale_factor: f32,
         subpixel_offset: GlyphSubpixelOffsetKey,
         text_render_mode: TextRenderMode,
@@ -689,14 +681,14 @@ impl TextEngine {
         hinting_target: GlyphHintingTarget,
         stem_darkening: StemDarkening,
         weight: u16,
+        color: Color,
     ) -> Result<Option<CachedGlyphAtlas>> {
         let raster_scale_factor = raster_scale_factor.max(f32::EPSILON);
-        let atlas_physical_scale = glyph_scale * raster_scale_factor;
-        let scale_bucket = glyph_scale_bucket(atlas_physical_scale);
+        let ppem_bucket = glyph_ppem_bucket(requested_ppem);
         let key = GlyphCacheKey::new(
             face_key,
             glyph_id,
-            scale_bucket,
+            ppem_bucket,
             subpixel_offset,
             text_render_mode,
             text_subpixel_order,
@@ -706,7 +698,11 @@ impl TextEngine {
             weight,
         );
         // Hit: stamp the glyph's page as used this frame (for LRU) and return the cached entry.
-        if let Some(&cached) = self.glyph_cache.get(&key) {
+        if let Some(&cached) = self.glyph_cache.get(&key)
+            && cached
+                .foreground
+                .is_none_or(|rgb| rgb == crate::text_color::foreground_rgb(color))
+        {
             if self.diagnostics_enabled {
                 self.glyph_cache_hits += 1;
             }
@@ -733,8 +729,8 @@ impl TextEngine {
             .as_ref()
             .expect("swash text face should be cached after initialization");
         let atlas_miss_started = self.diagnostics_enabled.then(Instant::now);
-        let bucketed_physical_scale = glyph_scale_from_bucket(scale_bucket);
-        let bucketed_logical_scale = bucketed_physical_scale / raster_scale_factor;
+        let ppem = glyph_ppem_from_bucket(ppem_bucket);
+        let bucketed_logical_scale = (ppem / swash_face.units_per_em) / raster_scale_factor;
         let built = build_cached_glyph_atlas(
             &mut self.atlas,
             &mut self.swash_scale_context,
@@ -742,7 +738,7 @@ impl TextEngine {
             &mut self.lcd_rasterizer,
             swash_face,
             glyph_id,
-            swash_face.ppem_for_scale(bucketed_physical_scale),
+            ppem,
             raster_scale_factor,
             bucketed_logical_scale,
             subpixel_offset,
@@ -751,6 +747,7 @@ impl TextEngine {
             hinting_target,
             stem_darkening,
             weight,
+            color,
             self.frame_counter,
         )?;
         if let Some(started) = atlas_miss_started {
@@ -830,6 +827,7 @@ pub(crate) fn build_cached_glyph_atlas(
     hinting_target: GlyphHintingTarget,
     stem_darkening: StemDarkening,
     weight: u16,
+    color: Color,
     frame: u64,
 ) -> Result<Option<(CachedGlyphAtlas, Option<usize>)>> {
     let sources = [
@@ -860,7 +858,25 @@ pub(crate) fn build_cached_glyph_atlas(
         TextRenderMode::LcdSubpixel => crate::text::lcd_bgra_format(),
     });
     renderer.offset(subpixel_offset.as_swash_offset());
-    let (image, font_directed) = if let Some(image) = renderer.render(&mut scaler, glyph_id) {
+    // Swash handles COLR v0 and embedded bitmaps. Its ordinary outline
+    // fallback may return an empty image for a layered COLR v1 glyph.
+    let layered = if scaler.has_color_outlines() {
+        crate::text_color::render(
+            face,
+            glyph_id,
+            font_size_physical,
+            subpixel_offset.as_swash_offset(),
+            weight,
+            color,
+        )
+    } else {
+        None
+    };
+    let mut foreground = None;
+    let (image, font_directed) = if let Some((image, used_color)) = layered {
+        foreground = used_color;
+        (image, false)
+    } else if let Some(image) = renderer.render(&mut scaler, glyph_id) {
         (image, false)
     } else if !lcd && !directed {
         return Ok(None);
@@ -964,6 +980,7 @@ pub(crate) fn build_cached_glyph_atlas(
         uv_max: [0, 0],
         color_mode: TextAtlasColorMode::from(text_render_mode),
         is_color: rasterized.is_color,
+        foreground,
         page_index: None,
     };
     if width == 0 || height == 0 {
@@ -1423,7 +1440,6 @@ pub(crate) fn append_cached_glyph_atlas(
         glyph.scale,
         color,
         TextCoveragePolicy::Linear,
-        0,
         None,
         &mut GlyphColorMemo::default(),
         transform,
@@ -1485,17 +1501,26 @@ impl GlyphColorMemo {
         {
             return memo.metadata;
         }
-        let metadata = if lcd
-            && policy == TextCoveragePolicy::Perceptual
-            && background.is_some_and(crate::text_policy::is_sdr_color)
-            && self.is_sdr(color)
+        let metadata = if policy != TextCoveragePolicy::Perceptual {
+            coverage_policy_shader_metadata(policy)
+        } else if !self.is_sdr(color)
+            || background.is_some_and(|bg| !crate::text_policy::is_sdr_color(bg))
         {
+            (0, 0.)
+        } else if let Some(bg) = background.filter(|bg| bg.alpha >= 1.) {
+            let kind = if lcd {
+                LCD_MASK
+            } else {
+                RGB_MASK | (crate::text_policy::mask_row(color) << 3)
+            };
+            (kind, crate::text_policy::pack_background(bg))
+        } else if background.is_none() {
             (
-                5,
-                crate::text_policy::pack_lcd_background(background.unwrap()),
+                RGB_MASK | (crate::text_policy::mask_row(color) << 3),
+                SAMPLE_BACKDROP,
             )
         } else {
-            coverage_policy_shader_metadata(policy.resolved_for_text_background(color, background))
+            (A8_MASK | (crate::text_policy::mask_row(color) << 3), 0.)
         };
         self.coverage = Some(CoverageMemo {
             color,
@@ -1514,7 +1539,6 @@ fn build_text_atlas_instance(
     glyph_scale: f32,
     color: Color,
     coverage_policy: TextCoveragePolicy,
-    contrast: u8,
     background: Option<Color>,
     colors: &mut GlyphColorMemo,
     raster_transform: Transform,
@@ -1549,18 +1573,16 @@ fn build_text_atlas_instance(
 
     let atlas_kind = atlas.atlas_kind();
     let atlas_contains_lcd_subpixels = matches!(atlas.color_mode, TextAtlasColorMode::LcdSubpixel);
-    let (coverage_policy_kind, coverage_policy_parameter) = colors.coverage(
-        color,
-        background,
-        atlas_contains_lcd_subpixels,
-        coverage_policy,
-    );
-    // Only perceptual grayscale text uses the extra contrast. Keep the
-    // unmodified mask shared with linear coverage and other color policies.
-    let mut policy = coverage_policy_kind;
-    if policy == PERCEPTUAL_MASK && atlas_kind == TextAtlasKind::Mask {
-        policy |= contrast << 3;
-    }
+    let (coverage_policy_kind, coverage_policy_parameter) = if atlas.is_color {
+        (0, 0.)
+    } else {
+        colors.coverage(
+            color,
+            background,
+            atlas_contains_lcd_subpixels,
+            coverage_policy,
+        )
+    };
 
     Some(TextAtlasInstance {
         top_left,
@@ -1572,7 +1594,7 @@ fn build_text_atlas_instance(
         coverage_flags: [
             (atlas_contains_lcd_subpixels && allows_lcd_text(raster_transform)) as u8,
             atlas_contains_lcd_subpixels as u8,
-            policy,
+            coverage_policy_kind,
             atlas_kind.shader_index(),
         ],
         coverage_parameter: coverage_policy_parameter,
@@ -1590,7 +1612,14 @@ pub(crate) fn unpack_unorm16(value: u16) -> f32 {
     value as f32 / u16::MAX as f32
 }
 
+// The policy occupies the low three bits. The next three select the
+// foreground-dependent mask table. Background RGB fits in the f32 parameter.
 const PERCEPTUAL_MASK: u8 = 4;
+const LCD_MASK: u8 = 5;
+const RGB_MASK: u8 = 6;
+const A8_MASK: u8 = 7;
+// All other policies, including packed RGB, use nonnegative parameters.
+pub(crate) const SAMPLE_BACKDROP: f32 = -1.;
 
 fn coverage_policy_shader_metadata(policy: TextCoveragePolicy) -> (u8, f32) {
     match policy.normalized() {
@@ -1662,11 +1691,21 @@ fn text_bounds_visible(
     };
     let raster_transform = state.current_transform.then(state.text_raster_transform);
     let padding = text_cull_padding(raster_scale_factor * text_transform_scale(raster_transform));
+    // Coarse culling precedes the per-line zoom correction. Metric
+    // rounding and floored half-leading together can displace a baseline
+    // by at most 1.5 units at either layout size.
+    let zoom = raster_transform.yy.abs();
+    let vertical =
+        if zoom > 0. && zoom != 1. && raster_transform.xy == 0. && raster_transform.yx == 0. {
+            padding + 1.5 * (1. + zoom.recip())
+        } else {
+            padding
+        };
     state
         .visible_rect(
             bounds
                 .translate(origin.to_vector())
-                .inflate(padding, padding),
+                .inflate(padding, vertical),
         )
         .is_some()
 }

@@ -3,6 +3,7 @@
 // buffers with a new offset instead of being recomposed and uploaded.
 struct FragmentTranslation {
     offset: vec4<f32>,
+    text_scale_delta: vec2<f32>,
 };
 
 @group(0) @binding(0)

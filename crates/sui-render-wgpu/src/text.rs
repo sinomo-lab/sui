@@ -93,7 +93,7 @@ impl From<TextRenderMode> for TextAtlasColorMode {
 pub(crate) struct GlyphCacheKey {
     pub(crate) face: GlyphFaceCacheKey,
     pub(crate) glyph_id: u16,
-    pub(crate) scale_bucket: u32,
+    pub(crate) ppem_bucket: u32,
     pub(crate) subpixel_offset: GlyphSubpixelOffsetKey,
     pub(crate) atlas_color_mode: TextAtlasColorMode,
     pub(crate) subpixel_order: TextSubpixelOrderCacheKey,
@@ -110,7 +110,7 @@ impl GlyphCacheKey {
     pub(crate) fn new(
         face: GlyphFaceCacheKey,
         glyph_id: u16,
-        scale_bucket: u32,
+        ppem_bucket: u32,
         subpixel_offset: GlyphSubpixelOffsetKey,
         text_render_mode: TextRenderMode,
         text_subpixel_order: TextSubpixelOrder,
@@ -122,7 +122,7 @@ impl GlyphCacheKey {
         Self {
             face,
             glyph_id,
-            scale_bucket,
+            ppem_bucket,
             subpixel_offset,
             atlas_color_mode: TextAtlasColorMode::from(text_render_mode),
             subpixel_order: TextSubpixelOrderCacheKey::from(text_subpixel_order),
@@ -232,16 +232,17 @@ impl From<StemDarkening> for StemDarkeningCacheKey {
     }
 }
 
-pub(crate) const GLYPH_SCALE_BUCKETS_PER_UNIT: f32 = 16_384.0;
+// Quantize physical ppem directly, in 26.6 pixel units. Rounding the
+// design-unit scale first can move a glyph across a hinting boundary, and
+// even an integral requested size then depends on the face's units per em.
+const GLYPH_BUCKETS_PER_PIXEL: f32 = 64.0;
 
-pub(crate) fn glyph_scale_bucket(scale: f32) -> u32 {
-    ((scale.max(f32::EPSILON) * GLYPH_SCALE_BUCKETS_PER_UNIT)
-        .round()
-        .max(1.0)) as u32
+pub(crate) fn glyph_ppem_bucket(ppem: f32) -> u32 {
+    ((ppem * GLYPH_BUCKETS_PER_PIXEL).round().max(1.0)) as u32
 }
 
-pub(crate) fn glyph_scale_from_bucket(bucket: u32) -> f32 {
-    (bucket.max(1) as f32) / GLYPH_SCALE_BUCKETS_PER_UNIT
+pub(crate) fn glyph_ppem_from_bucket(bucket: u32) -> f32 {
+    (bucket.max(1) as f32) / GLYPH_BUCKETS_PER_PIXEL
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -254,6 +255,8 @@ pub(crate) struct CachedGlyphAtlas {
     pub(crate) uv_max: [u16; 2],
     pub(crate) color_mode: TextAtlasColorMode,
     pub(crate) is_color: bool,
+    /// Set only for COLR paints that include the run's foreground color.
+    pub(crate) foreground: Option<[u8; 3]>,
     /// Which atlas page (texture-array layer) this glyph was rasterized into, or `None` for a
     /// glyph without ink, which occupies no atlas space and must not keep any page alive.
     pub(crate) page_index: Option<usize>,

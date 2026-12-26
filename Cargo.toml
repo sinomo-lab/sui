@@ -87,6 +87,7 @@ sui-tui = { package = "sinomo-ui-tui", version = "0.9.0", path = "crates/sui-tui
 sui-webview = { package = "sinomo-ui-webview", version = "0.9.0", path = "crates/sui-webview" }
 sui-widgets = { package = "sinomo-ui-widgets", version = "0.9.0", path = "crates/sui-widgets" }
 tiny-skia = "0.12.0"
+unicode-script = "0.5.9"
 unicode-segmentation = "1.14.0"
 wasm-bindgen = "0.2.131"
 wasm-bindgen-futures = "0.4.81"

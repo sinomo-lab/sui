@@ -317,6 +317,7 @@ pub(crate) fn renderer_frame_stats_count_passes_draws_and_uploaded_vertices() {
         text_instances: Vec::new(),
         passes: vec![
             PreparedPassBatch {
+                text_backdrop: None,
                 clip_paths: vec![PreparedClipPath {
                     vertices: PreparedVertices { start: 0, len: 6 },
                 }],
@@ -341,6 +342,7 @@ pub(crate) fn renderer_frame_stats_count_passes_draws_and_uploaded_vertices() {
                 ],
             },
             PreparedPassBatch {
+                text_backdrop: None,
                 clip_paths: Vec::new(),
                 draws: vec![PreparedDrawBatch {
                     logical_clip: None,

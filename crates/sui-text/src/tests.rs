@@ -1254,6 +1254,50 @@ fn persistent_layout_registry_retains_only_active_handles() {
 }
 
 #[test]
+fn baseline_places_odd_leading_below_text_and_preserves_tiny_metrics() {
+    let offset = crate::TextLine::baseline_offset;
+    // Rounded metrics are 11 above and 4 below. Split the extra five units
+    // as two above and three below, and floor negative leading as well.
+    assert_eq!(offset(10.7, 3.6, 20.), 13.);
+    assert_eq!(offset(10.7, 3.6, 12.), 9.);
+    assert_eq!(offset(10.7, 3.6, 20.75), 13.);
+    assert_eq!(offset(2.25, 0.5, 3.), 2.375);
+}
+
+#[test]
+fn zoom_adjusts_the_baseline_like_directly_sized_multiline_text() {
+    let system = TextSystem::new();
+    let handle = FontHandle::new(9054);
+    let mut registry = FontRegistry::new();
+    registry.insert(handle, load_test_font());
+    let layout = |zoom: f32| {
+        system
+            .shape_text(
+                "Upper\nlower",
+                Size::new(160. * zoom, 40. * zoom),
+                TextStyle {
+                    font: Some(handle),
+                    font_size: 12. * zoom,
+                    line_height: 20. * zoom,
+                    ..TextStyle::default()
+                },
+                &registry,
+            )
+            .unwrap()
+    };
+    let small = layout(1.);
+    assert_eq!(small.lines().len(), 2);
+    for zoom in [0.5, 1., 1.25, 2., 4.] {
+        let scaled = layout(zoom);
+        assert_eq!(scaled.lines().len(), small.lines().len());
+        for (a, b) in small.lines().iter().zip(scaled.lines()) {
+            let baseline = (a.baseline + a.baseline_shift_for_zoom(zoom)) * zoom;
+            assert!((baseline - b.baseline).abs() < 1e-4, "zoom {zoom}");
+        }
+    }
+}
+
+#[test]
 fn unbounded_box_dimensions_size_the_box_to_the_text() {
     let system = TextSystem::new();
     let fonts = FontRegistry::new();

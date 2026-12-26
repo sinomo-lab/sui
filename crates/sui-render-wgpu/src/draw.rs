@@ -110,6 +110,8 @@ pub(crate) struct PreparedFrameBatches {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedPassBatch {
+    /// Bounds in local NDC for text requiring the destination pixels.
+    pub(crate) text_backdrop: Option<[f32; 4]>,
     pub(crate) clip_paths: Vec<PreparedClipPath>,
     pub(crate) draws: Vec<PreparedDrawBatch>,
 }
@@ -170,6 +172,8 @@ impl PreparedDrawKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct CachedPassBatch {
+    /// Bounds in local NDC for text requiring the destination pixels.
+    pub(crate) text_backdrop: Option<[f32; 4]>,
     pub(crate) clip_paths: Vec<PreparedClipPath>,
     pub(crate) draws: Vec<CachedDrawBatch>,
 }
@@ -229,6 +233,7 @@ pub(crate) struct PreparedAnalyticPathResources {
 }
 
 pub(crate) struct EncodablePassBatch {
+    pub(crate) text_backdrop: Option<crate::damage::PixelRect>,
     pub(crate) pass: PreparedPassBatch,
     pub(crate) solid_buffer: Option<wgpu::Buffer>,
     pub(crate) scene_buffer: Option<wgpu::Buffer>,

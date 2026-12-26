@@ -11,9 +11,17 @@ Versioning, with the usual expectation that the API may change during the
   Toolbar and status bar dividers now use one physical pixel, as do
   `paint_hairline` and `paint_border`. They appear thinner on high-density
   screens. The web demo now uses the desktop default for edge smoothing.
-- Small, hinted grayscale text has stronger edge contrast with the default
-  perceptual coverage policy. The adjustment fades out between 12 and 14
-  physical pixels per em.
+- Grayscale text now uses the same light hinting and Chrome-derived mask
+  correction on every platform. Colored and translucent text blends per
+  sRGB channel. Complex backdrops can require an extra GPU pass. LCD
+  smoothing still follows display settings.
+- Text baselines now round ascent, descent and leading in logical units.
+  Existing lines can move vertically. Glyphs rasterize at 1/64 px size
+  increments independently of the font's design units.
+- Explicit font handles select the registered face even when a system font
+  has the same name. Registering fonts refreshes cached fallback choices.
+  Plain digits prefer text fonts during fallback, and the renderer can
+  now draw layered COLR v1 emoji.
 
 ## [0.9.0] - 2026-12-26
 

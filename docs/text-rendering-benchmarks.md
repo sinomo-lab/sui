@@ -138,6 +138,8 @@ npm run text:compare
 `SUI_TEXT_COMPARE_FONT` can select another local TTF for
 both renderers (for example `C:\Windows\Fonts\segoeui.ttf`).
 `SUI_TEXT_COMPARE_BROWSER` selects a Playwright channel; the default is `chrome`.
+Set `SUI_BROWSER_EXECUTABLE` to use a specific Chrome for Testing binary
+in place of the channel. The report includes the actual browser version.
 Use `SUI_TEXT_COMPARE_MODE=lcd` with an explicit RGB/BGR subpixel order to compare
 LCD rendering; setting the order alone does not select LCD mode.
 `SUI_TEXT_COMPARE_COVERAGE=legacy-perceptual` selects a foreground-only coverage
@@ -169,7 +171,13 @@ To compare across the whole matrix, run:
 npm run text:compare:matrix
 ```
 
-It runs every combination of light and dark surfaces, scales 1, 1.25, 1.5 and
+To check the shared grayscale defaults, set `SUI_TEXT_COMPARE_MATRIX_MODES`
+to `grayscale` and `SUI_TEXT_COMPARE_MATRIX_SCALES` to `1,1.25,1.5,2,2.625`.
+Read the weight ratio together with the aligned error. Matching the total
+amount of ink can hide differences in individual strokes. Check both
+backgrounds separately, since opposite weight errors can cancel out.
+
+By default, the matrix runs every combination of light and dark surfaces, scales 1, 1.25, 1.5 and
 2, and grayscale and LCD modes, then prints one table and writes
 `matrix.json`. `SUI_TEXT_COMPARE_MATRIX_SURFACES`, `_SCALES`, and `_MODES`
 take comma-separated lists to narrow it; `SUI_TEXT_COMPARE_OUTPUT` sets the
@@ -181,9 +189,9 @@ Judge glyph shape and coverage with `alignedRowInkStats` or
 with Chrome using one integer translation within ±2 **physical** pixels in X/Y.
 The search minimizes summed absolute RGB error, with ties preferring the
 smallest shift. It never resamples pixels, scales glyphs, adjusts colors, or
-moves individual glyphs independently. Alignment is applied to comparison
-images only; SUI uses fractional baseline layout and nearest-pixel raster
-placement when rendering.
+moves individual glyphs independently. This affects only comparison
+images. SUI places the baseline in logical units, then snaps the glyph
+origin vertically to physical pixels.
 
 Keep placement visible alongside the quality score:
 
@@ -247,6 +255,40 @@ LCD regressions cover physical RGB/BGR sample direction, grayscale fallback on
 devices without dual-source blending, opacity/effect/transform/output eligibility,
 retained capability and opacity transitions, font hint-range cache boundaries,
 and GPU channel blending against a separately rendered linear-mask reference.
+
+### Grayscale color comparison
+
+Run `npm run text:compare:colors` from the repository root after `npm ci`.
+For a pinned Chrome for Testing build, set `SUI_BROWSER_EXECUTABLE` to the
+executable path. The command uses the bundled Noto Sans Regular at 20 px and
+1×, turns off LCD rendering, and compares unshifted pixels. It writes the
+original captures, the SUI alpha mask and `colors.json` under
+`target/text-color-compare` or `SUI_TEXT_COMPARE_OUTPUT`.
+
+The [reference formulas](text-system.md#shared-grayscale-defaults) come
+from Chromium and its pinned Skia revision. The probe checks them in stages.
+
+1. Draw the same glyphs on black and white. Subtracting the two results
+   cancels the ink contribution and recovers the corrected mask. The
+   transfer sheet covers all 512 combinations of the three-bit color
+   channels and all 256 neutral grays. `selected` counts correct mask
+   selections. `recognized` counts distinct sets of eight coverage values
+   at the same pixel that occur in the calculated ramps.
+2. Apply the browser masks to 1,600 opaque and 1,600 varied-opacity pairs.
+   The samples include equal colors, primaries, complementary colors,
+   grays and seeded random pairs. `chromeBlendMaxError` checks the byte
+   arithmetic independently of SUI.
+3. `sameMask` compares the SUI GPU with a separate calculation using
+   SUI's uncorrected glyph alpha. `vsChrome` includes all differences in
+   glyph shape, position and color. The latter counts RGB channels wherever
+   either renderer differs from the background. Both skip a two-pixel
+   margin at the cell edges and report errors in 8-bit channel values.
+
+On the Linux Chrome 153.0.8010.12 reference, the probe identified 8 masks,
+selected all 768 correctly, recognized 147 of 147 signatures and reproduced
+the browser's blends exactly. Other Chrome backends can use different
+hinting, mask settings or byte rounding. A small average error does not
+guarantee identical individual pixels.
 
 ### 1. Renderer Quality Matrix
 

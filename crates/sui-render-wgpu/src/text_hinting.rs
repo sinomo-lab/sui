@@ -1,6 +1,8 @@
 //! Hint targets unavailable through Swash's Boolean hint switch. Keep Swash's
-//! color-glyph handling while supporting vertical-only slight hinting on
-//! Linux/Android and font-directed non-symmetric smoothing on other platforms.
+//! color-glyph handling, use light hinting for grayscale outlines, and
+//! honor font-directed non-symmetric smoothing for eligible LCD runs.
+mod edges;
+
 use std::num::NonZeroUsize;
 
 use lru::LruCache;
@@ -34,6 +36,7 @@ pub(crate) struct FontAwareHinter {
     instances: LruCache<HintKey, HintingInstance>,
     glyph_styles: LruCache<[u64; 2], Option<GlyphStyles>>,
     path: Pen,
+    edges: Vec<Command>,
     scratch: Scratch,
     lcd_mask: crate::text_raster::LcdMaskRasterizer,
 }
@@ -45,6 +48,7 @@ impl Default for FontAwareHinter {
             instances: LruCache::new(NonZeroUsize::new(16).unwrap()),
             glyph_styles: LruCache::new(NonZeroUsize::new(16).unwrap()),
             path: Pen::default(),
+            edges: Vec::new(),
             scratch: Scratch::new(),
             lcd_mask: Default::default(),
         }
@@ -187,7 +191,8 @@ impl FontAwareHinter {
             content: Content::Mask,
             ..Image::default()
         };
-        image.placement = Mask::with_scratch(self.path.0.as_slice(), &mut self.scratch)
+        let edges = edges::grayscale_edges(&self.path.0, &mut self.edges);
+        image.placement = Mask::with_scratch(edges, &mut self.scratch)
             .format(Format::Alpha)
             .origin(Origin::BottomLeft)
             .offset(offset)

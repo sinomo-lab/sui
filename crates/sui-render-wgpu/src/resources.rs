@@ -52,9 +52,8 @@ pub(crate) type PacketBounds = rustc_hash::FxHashMap<
     (Arc<crate::draw::DrawOpArena>, [f32; 4]),
 >;
 
-/// Bytes of one fragment translation uniform: an NDC offset and the same
-/// offset in framebuffer pixels.
-pub(crate) const FRAGMENT_TRANSLATION_SIZE: u64 = 16;
+/// NDC and framebuffer offsets, text projection correction and WGSL padding.
+pub(crate) const FRAGMENT_TRANSLATION_SIZE: u64 = 32;
 
 /// A window's fragment translations, one uniform slot per distinct offset in
 /// a frame. Each window keeps its own buffer, so preparing one window cannot
@@ -98,6 +97,7 @@ impl PreparedFragmentTranslations {
         translations: impl IntoIterator<Item = sui_core::Vector>,
         viewport: sui_core::Size,
         framebuffer_size: (u32, u32),
+        scale_factor: f32,
     ) -> Self {
         let stride = (shared.device.limits().min_uniform_buffer_offset_alignment as u64)
             .max(FRAGMENT_TRANSLATION_SIZE);
@@ -156,13 +156,31 @@ impl PreparedFragmentTranslations {
             buffer.contents.resize(needed, 0);
             end = needed;
         }
-        for (translation, offset) in &slots {
+        // Pixel-snapped glyphs are rasterized at the requested DPI. Avoid
+        // stretching them to fill a fractionally rounded framebuffer. Keep
+        // intentional scaling to a different target size intact.
+        let correction = |logical: f32, pixels: u32| {
+            let exact = logical * scale_factor;
+            let delta = exact - pixels as f32;
+            if pixels != 0 && delta.abs() <= 0.5 {
+                delta / pixels as f32
+            } else {
+                0.
+            }
+        };
+        let dx = correction(viewport.width, framebuffer_size.0);
+        let dy = correction(viewport.height, framebuffer_size.1);
+        for (translation, offset) in std::iter::once(&(sui_core::Vector::ZERO, 0)).chain(&slots) {
             // NDC offset for geometry, framebuffer pixels for clip rectangles.
             let ndc = [
                 translation.x * 2.0 / viewport.width.max(1.0),
                 -translation.y * 2.0 / viewport.height.max(1.0),
                 translation.x * framebuffer_size.0.max(1) as f32 / viewport.width.max(1.0),
                 translation.y * framebuffer_size.1.max(1) as f32 / viewport.height.max(1.0),
+                dx,
+                dy,
+                0.,
+                0.,
             ];
             let start = *offset as usize;
             let bytes = bytemuck::bytes_of(&ndc);
@@ -324,6 +342,26 @@ pub(crate) fn create_text_atlas_array_bind_group_layout(
             },
             text_atlas_texture_layout_entry(1),
             text_atlas_texture_layout_entry(2),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(8 * 256),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -811,27 +849,13 @@ impl WgpuRenderer {
         );
 
         let started = self.runtime_diagnostics_enabled.then(Instant::now);
-        let bind_group = shared.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SUI text atlas array bind group"),
-            layout: &shared.text_atlas_array_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&shared.text_atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&mask.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&color.view),
-                },
-            ],
-        });
+        // A transparent texel when no destination copy is available.
+        let bind_group =
+            TextBackdrop::new(shared, &mask, &color, wgpu::TextureFormat::Rgba8Unorm, 1, 1).group;
         stats.create_bind_group_time_us = started.map_or(0, |s| s.elapsed().as_micros() as u64);
 
         self.text_atlas_array = Some(CachedTextAtlasTexture {
+            backdrop: None,
             mask,
             color,
             bind_group,
@@ -1329,6 +1353,7 @@ pub(crate) struct CachedExternalTextureBindGroup {
 
 /// The GPU side of the glyph atlases: one texture array per atlas, sampled by one bind group.
 pub(crate) struct CachedTextAtlasTexture {
+    backdrop: Option<TextBackdrop>,
     pub(crate) mask: TextAtlasArray,
     pub(crate) color: TextAtlasArray,
     pub(crate) bind_group: wgpu::BindGroup,
@@ -1340,6 +1365,141 @@ impl CachedTextAtlasTexture {
             TextAtlasKind::Mask => &self.mask,
             TextAtlasKind::Color => &self.color,
         }
+    }
+}
+
+/// One reusable texture for text over nonuniform paint. A screen position
+/// (x, y) maps to (x % width, y % height). This keeps the allocation local
+/// to the affected text, even far down a large display, without an extra
+/// uniform update when a retained label moves.
+struct TextBackdrop {
+    texture: wgpu::Texture,
+    group: wgpu::BindGroup,
+}
+
+impl TextBackdrop {
+    fn new(
+        shared: &SharedRenderer,
+        mask: &TextAtlasArray,
+        color: &TextAtlasArray,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let texture = shared.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("SUI text backdrop"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            dimension: wgpu::TextureDimension::D2,
+            mip_level_count: 1,
+            sample_count: 1,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let group = shared.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SUI text atlas array bind group"),
+            layout: &shared.text_atlas_array_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&shared.text_atlas_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&mask.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&color.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: shared.text_mask_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        Self { texture, group }
+    }
+
+    fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        rect: crate::damage::PixelRect,
+    ) {
+        // Each axis crosses at most one wrap boundary. Each piece maps
+        // to contiguous texels in both images.
+        let spans = |start: u32, end: u32, size: u32| {
+            let to = start % size;
+            let first = (end - start).min(size - to);
+            [(start, to, first), (start + first, 0, end - start - first)]
+        };
+        for (x, dx, width) in spans(rect.min_x, rect.max_x, self.texture.width()) {
+            for (y, dy, height) in spans(rect.min_y, rect.max_y, self.texture.height()) {
+                if width != 0 && height != 0 {
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            ..source.as_image_copy()
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            origin: wgpu::Origin3d { x: dx, y: dy, z: 0 },
+                            ..self.texture.as_image_copy()
+                        },
+                        wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl CachedTextAtlasTexture {
+    pub(crate) fn copy_backdrop(
+        &mut self,
+        shared: &SharedRenderer,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        format: wgpu::TextureFormat,
+        rect: crate::damage::PixelRect,
+    ) -> &wgpu::BindGroup {
+        let width = rect.max_x - rect.min_x;
+        let height = rect.max_y - rect.min_y;
+        let old = self.backdrop.as_ref().map(|b| &b.texture);
+        if old.is_none_or(|t| t.format() != format || t.width() < width || t.height() < height) {
+            let extent = |required: u32, current: u32, limit: u32| {
+                required.next_power_of_two().max(current).min(limit)
+            };
+            self.backdrop = Some(TextBackdrop::new(
+                shared,
+                &self.mask,
+                &self.color,
+                format,
+                extent(width, old.map_or(0, wgpu::Texture::width), source.width()),
+                extent(
+                    height,
+                    old.map_or(0, wgpu::Texture::height),
+                    source.height(),
+                ),
+            ));
+        }
+        let backdrop = self.backdrop.as_ref().unwrap();
+        backdrop.copy(encoder, source, rect);
+        &backdrop.group
     }
 }
 

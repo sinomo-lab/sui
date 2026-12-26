@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use cosmic_text::{Attrs, Family, FeatureTag, FontSystem, Metrics, Stretch, Style, Weight, fontdb};
+use cosmic_text::{
+    Attrs, Fallback, Family, FeatureTag, FontSystem, Metrics, PlatformFallback, Stretch, Style,
+    Weight, fontdb,
+};
 use sui_core::{Error, FontHandle, Result};
 
 use crate::model::{FontFamilyStack, TextSpanId, TextStyle};
@@ -249,10 +252,21 @@ impl RegisteredFont {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FontRegistry {
-    pub(crate) fonts: HashMap<FontHandle, RegisteredFont>,
+    fonts: HashMap<FontHandle, RegisteredFont>,
+    // Clones share a revision until a font changes. Independent registries
+    // can have the same handles and size but different fallback faces.
+    revision: u64,
 }
+
+impl PartialEq for FontRegistry {
+    fn eq(&self, other: &Self) -> bool {
+        self.fonts == other.fonts
+    }
+}
+
+impl Eq for FontRegistry {}
 
 impl FontRegistry {
     pub fn new() -> Self {
@@ -260,7 +274,18 @@ impl FontRegistry {
     }
 
     pub fn insert(&mut self, handle: FontHandle, font: RegisteredFont) -> Option<RegisteredFont> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        if self.fonts.get(&handle).is_none_or(|old| {
+            FaceCacheKey::from_registered_font(old) != FaceCacheKey::from_registered_font(&font)
+        }) {
+            self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        }
         self.fonts.insert(handle, font)
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn get(&self, handle: FontHandle) -> Option<&RegisteredFont> {
@@ -415,6 +440,72 @@ pub(crate) struct ResolvedSpanInput {
 #[derive(Debug, Clone)]
 struct ExplicitFontSpec {
     family_name: String,
+    // Cosmic skips the requested family if none of its faces match the
+    // requested weight. A handle selects one particular face.
+    weights: std::ops::RangeInclusive<u16>,
+}
+
+impl ExplicitFontSpec {
+    fn register(
+        db: &mut fontdb::Database,
+        mut face: fontdb::FaceInfo,
+        font: &RegisteredFont,
+        handle: FontHandle,
+    ) -> (fontdb::ID, Self) {
+        // Give the selected collection member a private name. A separate
+        // metadata record shares its bytes and leaves the original family
+        // available for named queries and fallback from a subset.
+        let family_name = format!("\0sui-font-{}", handle.get());
+        face.families.clear();
+        face.families
+            .push((family_name.clone(), fontdb::Language::English_UnitedStates));
+        let weights = ttf_parser::Face::parse(font.bytes(), face.index)
+            .ok()
+            .and_then(|face| {
+                face.variation_axes()
+                    .into_iter()
+                    .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+            })
+            .map(|axis| axis.min_value.ceil() as u16..=axis.max_value.floor() as u16)
+            .filter(|range| !range.is_empty())
+            .unwrap_or(face.weight.0..=face.weight.0);
+        let id = db.push_face_info(face);
+        (
+            id,
+            Self {
+                family_name,
+                weights,
+            },
+        )
+    }
+}
+
+/// On targets without platform fallback lists, Cosmic's last-resort scan
+/// considers emoji fonts before text fonts, even for ordinary digits.
+/// Try UI text families first while retaining script-specific preferences.
+struct TextFallback;
+
+impl Fallback for TextFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        let families = PlatformFallback.common_fallback();
+        if families.is_empty() {
+            PLATFORM_SANS_FAMILIES
+        } else {
+            families
+        }
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        PlatformFallback.script_fallback(script, locale)
+    }
+}
+
+fn shaping_system(locale: String, db: fontdb::Database) -> FontSystem {
+    FontSystem::new_with_locale_and_db_and_fallback(locale, db, TextFallback)
 }
 
 /// A theme family stack and the face attributes it was resolved for.
@@ -472,7 +563,7 @@ impl FontContext {
             match std::thread::Builder::new()
                 .name("sui-fonts".into())
                 .spawn(move || {
-                    let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
+                    let mut fonts = shaping_system(locale, db);
                     for weight in [FontWeight::BOLD, FontWeight::SEMIBOLD, FontWeight::NORMAL] {
                         let style = TextStyle {
                             weight,
@@ -597,10 +688,19 @@ impl FontContext {
         text: String,
         style: &TextStyle,
     ) -> Result<ResolvedSpanInput> {
+        let mut shape_style = style.clone();
         let family_name = if let Some(handle) = style.font {
             let spec = self.explicit_fonts.get(&handle).ok_or_else(|| {
                 Error::new(format!("font handle {} is not registered", handle.get()))
             })?;
+            // Adjust only the shaper's copy. The document retains the
+            // requested weight for painting and layout metadata.
+            shape_style.weight = FontWeight::new(
+                style
+                    .weight
+                    .value()
+                    .clamp(*spec.weights.start(), *spec.weights.end()),
+            );
             Some(spec.family_name.clone())
         } else if let Some(families) = style.font_families {
             self.resolve_family_name(families, style)
@@ -611,7 +711,7 @@ impl FontContext {
         Ok(ResolvedSpanInput {
             id: span_id,
             text,
-            style: style.clone(),
+            style: shape_style,
             family_name,
         })
     }
@@ -775,31 +875,28 @@ impl TextSystemState {
 
         for (handle, font) in &font_registry.fonts {
             let ids = font_db.load_font_source(font.data.source());
-            let mut family_name = None;
+            let mut selected = None;
             for id in ids {
-                let face_info = font_db.face(id).ok_or_else(|| {
+                let info = font_db.face(id).ok_or_else(|| {
                     Error::new("failed to register custom font face in text database")
                 })?;
-                explicit_faces.insert(id, font.face(face_info.index));
-
-                if face_info.index == font.face_index() {
-                    family_name = Some(
-                        face_info
-                            .families
-                            .first()
-                            .map(|(name, _language)| name.clone())
-                            .unwrap_or_else(|| face_info.post_script_name.clone()),
-                    );
+                let index = info.index;
+                explicit_faces.insert(id, font.face(index));
+                if index == font.face_index() {
+                    let info = info.clone();
+                    let (id, spec) = ExplicitFontSpec::register(&mut font_db, info, font, *handle);
+                    selected = Some(spec);
+                    explicit_faces.insert(id, font.face(index));
                 }
             }
 
-            let family_name = family_name.ok_or_else(|| {
+            let spec = selected.ok_or_else(|| {
                 Error::new("failed to register custom font face in text database")
             })?;
-            explicit_fonts.insert(*handle, ExplicitFontSpec { family_name });
+            explicit_fonts.insert(*handle, spec);
         }
 
-        let font_system = FontSystem::new_with_locale_and_db(self.locale.clone(), font_db);
+        let font_system = shaping_system(self.locale.clone(), font_db);
         Ok(FontContext {
             font_system,
             #[cfg(not(target_arch = "wasm32"))]

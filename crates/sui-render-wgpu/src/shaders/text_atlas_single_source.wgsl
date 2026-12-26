@@ -7,6 +7,10 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
         return vec4<f32>(srgb_to_linear(sampled.rgb) * alpha, alpha);
     }
 
+    if in.metadata.z == 6.0 {
+        return grayscale_over_color(in, sampled.a);
+    }
+
     // LCD is disabled before atlas preparation without dual-source blending.
     // Fail closed to grayscale if a subpixel atlas instance still arrives;
     // one alpha cannot attenuate destination RGB independently.

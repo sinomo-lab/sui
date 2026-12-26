@@ -1126,6 +1126,10 @@ impl RetainedCompositorState {
         // back to layer-local geometry losslessly. Keep that scope intact.
         let mut local_clips_untransformed = Vec::new();
 
+        // Keep the union outside traversal state, so consecutive disjoint
+        // children (such as rows in a list) never copy the parent's paint
+        // metadata or invalidate one another's cached packets.
+        let mut sibling_paint: Option<Rect> = None;
         let commands = scene.commands();
         let mut cursor = 0;
         while cursor < commands.len() {
@@ -1165,6 +1169,21 @@ impl RetainedCompositorState {
                     child_state.clip_stack.push((clip, node_id));
                 }
                 let phase = composition_phase_for_mode(layer.descriptor.composition_mode);
+                let painted = state.current_transform.transform_rect_bbox(
+                    state
+                        .composed_layer_properties
+                        .map_rect(layer.descriptor.presented_paint_bounds()),
+                );
+                if phase != CompositionPhase::Normal {
+                    // These phases are drawn after normal paint, including
+                    // siblings we have not visited yet.
+                    child_state.text_background = Default::default();
+                } else if !painted.is_empty() && layer.descriptor.properties.opacity > 0. {
+                    if let Some(overlap) = sibling_paint.and_then(|r| r.intersection(painted)) {
+                        child_state.text_background.occlude(overlap);
+                    }
+                    sibling_paint = Some(sibling_paint.map_or(painted, |r| r.union(painted)));
+                }
                 let layer_snapshot = self.build_layer_snapshot(
                     layer,
                     parent_layer,
@@ -1182,6 +1201,9 @@ impl RetainedCompositorState {
                 snapshot.layers.insert(layer.layer_id(), layer_snapshot);
                 cursor += 1;
             } else {
+                if let Some(bounds) = sibling_paint.take() {
+                    state.text_background.occlude(bounds);
+                }
                 let start = cursor;
                 while cursor < commands.len() && !matches!(commands[cursor], SceneCommand::Layer(_))
                 {

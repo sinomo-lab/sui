@@ -111,6 +111,7 @@ pub(crate) fn cached_glyph_atlas_linearizes_srgb_inputs() {
         uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: false,
+        foreground: None,
         page_index: Some(0),
     };
     let glyph = ShapedGlyph {
@@ -162,6 +163,7 @@ pub(crate) fn cached_glyph_atlas_places_quad_from_subpixel_phase_integer() {
         uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: false,
+        foreground: None,
         page_index: Some(0),
     };
     let glyph = ShapedGlyph {
@@ -222,6 +224,7 @@ pub(crate) fn cached_color_glyph_atlas_uses_opacity_sentinel() {
         uv_max: [0.5, 0.75].map(pack_unorm16),
         color_mode: TextAtlasColorMode::Grayscale,
         is_color: true,
+        foreground: None,
         page_index: Some(0),
     };
     let glyph = ShapedGlyph {
@@ -293,6 +296,109 @@ pub(crate) fn swash_color_glyph_images_store_srgb_for_text_atlas() {
     );
 }
 
+// A synthetic collection of rectangles with two identically named faces.
+// The base glyphs have advances but no ordinary outlines. U+E123 layers a
+// translated green block over a red or blue background, and '1' clips a
+// gradient with a source-in composite. U+E124 uses the run foreground.
+#[test]
+fn explicit_collection_face_and_color_layers_survive_atlas_reuse() {
+    let font = sui_text::RegisteredFont::try_from_bytes(
+        include_bytes!("fixtures/sui-colr-v1.ttc").to_vec(),
+    )
+    .unwrap();
+    let size = Size::new(268., 60.);
+    let mut frame = SceneFrame::new(WindowId::new(9052), size);
+    frame.scene.push(SceneCommand::Clear(Color::WHITE));
+    let system = TextSystem::new();
+    for index in [0u32, 1] {
+        let handle = FontHandle::new(72 + u64::from(index));
+        Arc::make_mut(&mut frame.font_registry).insert(handle, font.clone().with_face_index(index));
+    }
+    for (col, index) in [0u32, 1, 1, 0, 0, 0].into_iter().enumerate() {
+        let run = TextRun {
+            rect: Rect::new(2. + 44. * col as f32, 0., 44., 60.),
+            text: match col {
+                2 => "1",
+                4 | 5 => "\u{e124}",
+                _ => "\u{e123}",
+            }
+            .into(),
+            style: TextStyle {
+                font: Some(FontHandle::new(72 + u64::from(index))),
+                weight: sui_text::FontWeight::BOLD,
+                font_size: 40.,
+                line_height: 60.,
+                color: if col == 5 {
+                    Color::rgba(1., 0., 1., 1.)
+                } else {
+                    Color::BLACK
+                },
+                ..TextStyle::default()
+            },
+        };
+        let layout = system.shape_text_run(&run, &frame.font_registry).unwrap();
+        assert_eq!(layout.run_face(0).data_ptr(), font.data_ptr());
+        assert_eq!(layout.run_face(0).face_index(), index);
+        frame.scene.push(SceneCommand::DrawText(run));
+    }
+    let mut renderer = WgpuRenderer::new();
+    for hint in [
+        TextHinting::default(),
+        TextHinting::default(),
+        TextHinting::None,
+    ] {
+        renderer.set_text_hinting(hint);
+        renderer.render(&frame).unwrap();
+        let image = renderer.capture_rgba(frame.window_id).unwrap();
+        let pixel = |x: usize| image.pixels().as_chunks::<4>().0[28 * image.width() as usize + x];
+        assert_eq!(pixel(12), [255, 0, 0, 255]);
+        assert_eq!(pixel(56), [0, 0, 255, 255]);
+        assert_eq!(pixel(144), [255, 0, 0, 255]);
+        assert_eq!(pixel(18), [0, 255, 0, 255]);
+        assert_eq!(pixel(62), [0, 255, 0, 255]);
+        assert_eq!(pixel(93), [255; 4]);
+        assert!(pixel(102)[0] > pixel(102)[2]);
+        assert!(pixel(118)[0] < pixel(118)[2]);
+        assert_eq!(pixel(181), [0, 0, 0, 255]);
+        assert_eq!(pixel(225), [255, 0, 255, 255]);
+        assert_eq!(pixel(237), [0, 255, 0, 255]);
+    }
+}
+
+#[test]
+fn registering_a_missing_family_refreshes_cached_text_and_measurement() {
+    let system = TextSystem::new();
+    let style = TextStyle {
+        font_families: Some(sui_text::FontFamilyStack::new("SUI Test Emoji", &[])),
+        font_size: 32.,
+        ..TextStyle::default()
+    };
+    let mut fonts = FontRegistry::new();
+    let text = "1";
+    let label = |fonts: &FontRegistry| system.layout_label_persistent(text, &style, fonts).unwrap();
+    let before = label(&fonts);
+    let previous_fonts = fonts.clone();
+    let font =
+        sui_text::RegisteredFont::from_bytes(include_bytes!("fixtures/sui-colr-v1.ttc").to_vec());
+    fonts.insert(FontHandle::new(67), font.clone());
+    let expected = TextSystem::new()
+        .measure_text_ref(text, &style, &fonts)
+        .unwrap();
+    assert_eq!(
+        system.measure_text_ref(text, &style, &fonts).unwrap(),
+        expected
+    );
+    let after = label(&fonts);
+    assert_eq!(after.layout().run_face(0).data_ptr(), font.data_ptr());
+    assert_ne!(before.layout().version(), after.layout().version());
+    assert_eq!(label(&fonts.clone()).handle(), after.handle());
+    let previous = system
+        .layout_plain_text(text, &style, Default::default(), None, &previous_fonts)
+        .unwrap();
+    assert_eq!(previous.measurement(), before.layout().measurement());
+    assert_ne!(previous.run_face(0).data_ptr(), font.data_ptr());
+}
+
 #[test]
 pub(crate) fn text_coverage_policy_matches_egui_reference_formulas() {
     assert!((TextCoveragePolicy::Linear.apply(0.5) - 0.5).abs() < 0.0001);
@@ -302,7 +408,7 @@ pub(crate) fn text_coverage_policy_matches_egui_reference_formulas() {
 }
 
 #[test]
-pub(crate) fn text_coverage_policy_defaults_to_perceptual_luminance_curve() {
+pub(crate) fn perceptual_scalar_coverage_uses_the_portable_mask_table() {
     assert_eq!(
         TextCoveragePolicy::default(),
         TextCoveragePolicy::Perceptual
@@ -310,6 +416,10 @@ pub(crate) fn text_coverage_policy_defaults_to_perceptual_luminance_curve() {
 
     let dark = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::BLACK);
     let light = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::WHITE);
+    // Raw byte 128 maps to 125 and 143 for black and white ink.
+    let linear = |byte: f32| ((byte / 255. + 0.055) / 1.055).powf(2.4);
+    assert!((dark.apply(0.5) - (1. - linear(130.))).abs() < 1e-5);
+    assert!((light.apply(0.5) - linear(143.)).abs() < 1e-5);
     assert!(
         dark.apply(0.5) > 0.5,
         "dark stems need contrast compensation"
@@ -544,7 +654,7 @@ fn perceptual_text_uses_inherited_backdrop_and_refreshes_when_it_changes() {
         Color::WHITE,
     ] {
         let mut text = Scene::new();
-        text.push(SceneCommand::DrawText(TextRun {
+        let run = TextRun {
             rect: Rect::new(16.0, 16.0, 250.0, 26.0),
             text: "Colored minimum 012345".into(),
             style: TextStyle {
@@ -553,12 +663,14 @@ fn perceptual_text_uses_inherited_backdrop_and_refreshes_when_it_changes() {
                 color: foreground,
                 ..TextStyle::default()
             },
-        }));
+        };
+        text.push(SceneCommand::DrawText(run.clone()));
         let mut panel = Scene::new();
-        panel.push(SceneCommand::FillRect {
+        let fill = SceneCommand::FillRect {
             rect: Rect::new(8.0, 8.0, 284.0, 60.0),
             brush: background.into(),
-        });
+        };
+        panel.push(fill.clone());
         panel.push(SceneCommand::Layer(SceneLayer::new(
             WidgetId::new(9022),
             Rect::new(16.0, 16.0, 250.0, 26.0),
@@ -573,12 +685,14 @@ fn perceptual_text_uses_inherited_backdrop_and_refreshes_when_it_changes() {
             Rect::new(8.0, 8.0, 284.0, 60.0),
             panel,
         )));
-        reference.set_text_coverage_policy(
-            TextCoveragePolicy::Perceptual
-                .resolved_for_text_background(foreground, Some(background)),
-        );
+        // Render the same scene flat, without any inherited paint metadata.
+        let mut flat = SceneFrame::new(window, frame.viewport);
+        flat.scene
+            .push(SceneCommand::Clear(Color::rgba(0.3, 0.1, 0.2, 1.0)));
+        flat.scene.push(fill);
+        flat.scene.push(SceneCommand::DrawText(run));
         actual.render(&frame).unwrap();
-        reference.render(&frame).unwrap();
+        reference.render(&flat).unwrap();
         crate::tests::support::assert_rgba_images_match(
             &actual.capture_last_frame_rgba(window).unwrap(),
             &reference.capture_last_frame_rgba(window).unwrap(),
@@ -606,7 +720,7 @@ fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
     let dark = Color::rgba(0.07, 0.09, 0.12, 1.0);
     for translation in [0.0, 200.0, 0.0] {
         let mut text = Scene::new();
-        text.push(SceneCommand::DrawText(TextRun {
+        let run = TextRun {
             rect: Rect::new(16.0, 16.0, 150.0, 26.0),
             text: "minimum".into(),
             style: TextStyle {
@@ -615,7 +729,8 @@ fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
                 color: foreground,
                 ..TextStyle::default()
             },
-        }));
+        };
+        text.push(SceneCommand::DrawText(run.clone()));
         let owner = WidgetId::new(9030);
         let descriptor = SceneLayerDescriptor::new(
             SceneLayerId::from_widget(owner),
@@ -625,27 +740,24 @@ fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
         .with_properties(LayerProperties::new(1.0, Vector::new(translation, 0.0)));
         let mut frame = SceneFrame::new(window, Size::new(400.0, 80.0));
         frame.scene.push(SceneCommand::Clear(Color::WHITE));
-        frame.scene.push(SceneCommand::FillRect {
+        let fill = SceneCommand::FillRect {
             rect: Rect::new(200.0, 0.0, 200.0, 80.0),
             brush: dark.into(),
-        });
+        };
+        frame.scene.push(fill.clone());
         frame
             .scene
             .push(SceneCommand::Layer(SceneLayer::from_descriptor(
                 descriptor, text,
             )));
-        reference.set_text_coverage_policy(
-            TextCoveragePolicy::Perceptual.resolved_for_text_background(
-                foreground,
-                Some(if translation == 0.0 {
-                    Color::WHITE
-                } else {
-                    dark
-                }),
-            ),
-        );
+        let mut flat = SceneFrame::new(window, frame.viewport);
+        flat.scene.push(SceneCommand::Clear(Color::WHITE));
+        flat.scene.push(fill);
+        let mut moved = run;
+        moved.rect = moved.rect.translate(Vector::new(translation, 0.));
+        flat.scene.push(SceneCommand::DrawText(moved));
         actual.render(&frame).unwrap();
-        reference.render(&frame).unwrap();
+        reference.render(&flat).unwrap();
         crate::tests::support::assert_rgba_images_match(
             &actual.capture_last_frame_rgba(window).unwrap(),
             &reference.capture_last_frame_rgba(window).unwrap(),
@@ -654,7 +766,7 @@ fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
 }
 
 #[test]
-fn small_text_contrast_tracks_physical_size_and_honors_policy_overrides() {
+fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
     let handle = FontHandle::new(9050);
     let mut frame = SceneFrame::new(WindowId::new(9050), Size::new(160., 64.));
     Arc::make_mut(&mut frame.font_registry).insert(
@@ -690,11 +802,16 @@ fn small_text_contrast_tracks_physical_size_and_honors_policy_overrides() {
             prepare_with_compositor(&frame, &mut engine, &mut RetainedCompositorState::default())
                 .unwrap();
         assert_eq!(draw.text_instances.len(), 1);
-        let byte = draw.text_instances[0].coverage_flags[2];
-        (byte & 7, byte >> 3, engine.glyph_cache.len())
+        let instance = &draw.text_instances[0];
+        (
+            instance.coverage_flags[2],
+            instance.coverage_parameter,
+            engine.glyph_cache.len(),
+        )
     };
     let auto = TextRenderPolicy::new();
-    assert_eq!(flags(12., 1., 1., auto), (4, 31, 1));
+    let (perceptual, endpoints, count) = flags(12., 1., 1., auto);
+    assert_eq!((perceptual, endpoints, count), (6, 0xff_ffff as f32, 1));
     assert_eq!(
         flags(
             12.,
@@ -702,45 +819,34 @@ fn small_text_contrast_tracks_physical_size_and_honors_policy_overrides() {
             1.,
             auto.with_coverage_policy(TextRenderCoveragePolicy::Linear)
         ),
-        (0, 0, 1)
+        (0, 0., 1)
     );
-    assert_eq!(flags(12., 1., 1., auto), (4, 31, 1));
-    assert_eq!(flags(13., 1., 1., auto).1, 16);
-    assert_eq!(flags(14., 1., 1., auto).1, 0);
-    assert_eq!(flags(8., 1.5, 1., auto).1, 31);
-    assert_eq!(flags(12., 1.25, 1., auto).1, 0);
-    assert_eq!(flags(12., 1., 2., auto).1, 0);
-    assert_eq!(
-        flags(12., 1., 1., auto.with_hinting(TextHinting::None)).1,
-        0
-    );
-    assert_eq!(
-        flags(
-            12.,
-            1.,
-            1.,
-            auto.with_hinting(TextHinting::Slight { max_ppem: 11. })
-        )
-        .1,
-        0
-    );
-    assert_eq!(
-        flags(
+    assert_eq!(flags(12., 1., 1., auto), (perceptual, endpoints, 1));
+    for (size, dpi, zoom, policy) in [
+        (10., 1., 1., auto),
+        (13., 1., 1., auto),
+        (14., 1., 1., auto),
+        (8., 1.5, 1., auto),
+        (12., 1.25, 1., auto),
+        (12., 1., 2., auto),
+        (12., 1., 1., auto.with_hinting(TextHinting::None)),
+        (
             12.,
             1.,
             1.,
             auto.with_stem_darkening(StemDarkening::Enabled {
                 max_ppem: 16.,
-                amount: 0.1
-            })
-        )
-        .1,
-        0
-    );
+                amount: 0.1,
+            }),
+        ),
+    ] {
+        let (kind, value, _) = flags(size, dpi, zoom, policy);
+        assert_eq!((kind, value), (perceptual, endpoints));
+    }
 }
 
 #[test]
-fn small_text_contrast_preserves_mask_edges_and_strengthens_midtones_on_gpu() {
+fn transparent_text_preserves_the_corrected_a8_mask() {
     let font = FontHandle::new(9051);
     let mut frame = SceneFrame::new(WindowId::new(9051), Size::new(80., 32.));
     Arc::make_mut(&mut frame.font_registry).insert(
@@ -777,19 +883,18 @@ fn small_text_contrast_preserves_mask_edges_and_strengthens_midtones_on_gpu() {
     };
     let mask = alpha(TextCoveragePolicy::Linear);
     let result = alpha(TextCoveragePolicy::Perceptual);
-    let base = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::WHITE);
-    let mut enhanced = false;
+    let white = &crate::text_policy::mask_table()[7];
+    let mut has_midtones = false;
     for (&raw, &actual) in mask.iter().zip(&result) {
         let c = f32::from(raw) / 255.;
-        let adjusted = c + c * (1. - c) * (0.75 * c - 0.25);
-        let expected = (base.apply(adjusted) * 255.).round() as u8;
+        let expected = white[usize::from(raw)];
         assert!(
             actual.abs_diff(expected) <= 2,
             "mask {raw}: {expected} vs {actual}"
         );
-        enhanced |= f32::from(actual) > base.apply(c) * 255. + 2.;
+        has_midtones |= (0.25..=0.75).contains(&c);
     }
-    assert!(enhanced);
+    assert!(has_midtones);
     assert_eq!(alpha(TextCoveragePolicy::Linear), mask);
 }
 
@@ -800,7 +905,6 @@ pub(crate) fn slight_hinting_enables_below_threshold() {
     assert!(!config.should_hint(24.0));
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn slight_hinting_threshold_uses_physical_size_before_atlas_bucketing() {
     let handle = FontHandle::new(9018);
@@ -830,7 +934,7 @@ fn slight_hinting_threshold_uses_physical_size_before_atlas_bucketing() {
     build_vertices(&frame, &mut engine).unwrap();
     let keys = engine.glyph_cache.keys().collect::<Vec<_>>();
     assert_eq!(keys.len(), 2);
-    assert_eq!(keys[0].scale_bucket, keys[1].scale_bucket);
+    assert_eq!(keys[0].ppem_bucket, keys[1].ppem_bucket);
     assert!(
         keys.iter()
             .any(|key| key.hinting_target == GlyphHintingTarget::Slight)

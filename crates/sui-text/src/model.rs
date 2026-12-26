@@ -78,6 +78,9 @@ impl FontFamilyStack {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextStyle {
+    /// Prefer this exact registered face, including its collection index.
+    /// Missing glyphs can still use other fonts. Use `font_families` for
+    /// family-based selection of regular, bold or italic faces.
     pub font: Option<FontHandle>,
     /// Theme or caller supplied family preferences used when `font` is not set.
     pub font_families: Option<FontFamilyStack>,
@@ -514,6 +517,32 @@ fn pieces_to_rects(line: &TextLine, pieces: &[(f32, f32)], rects: &mut Vec<Rect>
 }
 
 impl TextLine {
+    // Match Blink's ordinary horizontal line box. Round the two metrics
+    // independently and put the odd unit of leading below the baseline.
+    // Tiny fonts keep their fractional metrics so they don't collapse.
+    pub(crate) fn baseline_offset(ascent: f32, descent: f32, height: f32) -> f32 {
+        if ascent < 3.0 || ascent + descent < 2.0 {
+            return (height + ascent - descent) * 0.5;
+        }
+        let above = ascent.round();
+        above + ((height - above - descent.round()) * 0.5).floor()
+    }
+
+    /// Offset to apply to a line's glyphs when rasterizing at a different
+    /// layout zoom. This is in the original layout units. Display density
+    /// does not change the line's typographic metrics.
+    pub fn baseline_shift_for_zoom(&self, zoom: f32) -> f32 {
+        if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+            return 0.0;
+        }
+        Self::baseline_offset(
+            self.ascent * zoom,
+            self.descent * zoom,
+            self.rect.height() * zoom,
+        ) / zoom
+            - (self.baseline - self.rect.y())
+    }
+
     /// The horizontal extents on screen of the text in `range`, left to
     /// right, with touching pieces merged. Text in mixed directions can
     /// cover several separate pieces.

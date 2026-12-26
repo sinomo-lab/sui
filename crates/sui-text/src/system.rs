@@ -118,10 +118,26 @@ pub struct TextSystem {
 
 #[derive(Debug)]
 struct CachedFontContext {
+    revision: u64,
     registry_key: Vec<(sui_core::FontHandle, FaceCacheKey)>,
     // Constructing a cosmic-text FontSystem clones and indexes the complete
     // system font database. Keep that work outside individual layout misses.
     context: FontContext,
+}
+
+impl CachedFontContext {
+    fn matches(&mut self, fonts: &FontRegistry) -> bool {
+        if self.revision == fonts.revision() {
+            return true;
+        }
+        // Independently assembled registries can still share all the same
+        // font data. Pay for that check just once per change.
+        if !fonts.matches_cache_key(&self.registry_key) {
+            return false;
+        }
+        self.revision = fonts.revision();
+        true
+    }
 }
 
 impl Default for TextSystem {
@@ -375,7 +391,7 @@ impl TextSystem {
         fonts: &FontRegistry,
     ) -> Result<TextMeasurement> {
         if let Some(metrics) = self.lookup_plain(text, style, fonts, |cache, face| {
-            cache.get_plain_measurement(text, style, face)
+            cache.get_plain_measurement(text, style, face, fonts.revision())
         })? {
             return Ok(metrics);
         }
@@ -393,7 +409,7 @@ impl TextSystem {
         fonts: &FontRegistry,
     ) -> Result<TextLayout> {
         if let Some(layout) = self.lookup_plain(text, style, fonts, |cache, face| {
-            cache.get_plain(text, style, &paragraph, face, box_size)
+            cache.get_plain(text, style, &paragraph, face, box_size, fonts.revision())
         })? {
             return Ok(layout);
         }
@@ -414,7 +430,7 @@ impl TextSystem {
         fonts: &FontRegistry,
     ) -> Result<PersistentTextLayout> {
         let label = match self.lookup_plain(text, style, fonts, |cache, face| {
-            cache.get_label(text, style, face)
+            cache.get_label(text, style, face, fonts.revision())
         })? {
             Some(cached) => cached,
             None => {
@@ -593,7 +609,7 @@ impl TextSystem {
         if style.font.is_none()
             && let Ok(mut cached) = self.font_context.try_lock()
             && let Some(current) = cached.as_mut()
-            && fonts.matches_cache_key(&current.registry_key)
+            && current.matches(fonts)
         {
             current.context.prepare_emphasis(style);
         }
@@ -614,7 +630,12 @@ impl TextSystem {
             .unwrap_or(0);
 
         let lookup_started = text_timing_enabled().then(Instant::now);
-        if let Some(cached) = self.cached_layout(&normalized_document, &span_face_keys, box_size)? {
+        if let Some(cached) = self.cached_layout(
+            &normalized_document,
+            &span_face_keys,
+            box_size,
+            font_registry.revision(),
+        )? {
             let cache_lookup_time_us = lookup_started
                 .as_ref()
                 .map(|started| started.elapsed().as_micros() as u64)
@@ -653,7 +674,13 @@ impl TextSystem {
             .as_ref()
             .map(|started| started.elapsed().as_micros() as u64)
             .unwrap_or(0);
-        self.store_layout(&layout.document, &span_face_keys, box_size, &layout)?;
+        self.store_layout(
+            &layout.document,
+            &span_face_keys,
+            box_size,
+            &layout,
+            font_registry.revision(),
+        )?;
         let total_time_us = total_started
             .as_ref()
             .map(|started| started.elapsed().as_micros() as u64)
@@ -741,12 +768,13 @@ impl TextSystem {
         document: &TextDocument,
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
+        revision: u64,
     ) -> Result<Option<Arc<crate::model::TextLayoutData>>> {
         let mut cache = self
             .layout_cache
             .lock()
             .map_err(|_| Error::new("text layout cache lock was poisoned"))?;
-        Ok(cache.get(document, span_face_keys, box_size))
+        Ok(cache.get(document, span_face_keys, box_size, revision))
     }
 
     fn store_layout(
@@ -755,12 +783,13 @@ impl TextSystem {
         span_face_keys: &[FaceCacheKey],
         box_size: Option<Size>,
         layout: &TextLayout,
+        revision: u64,
     ) -> Result<()> {
         let mut cache = self
             .layout_cache
             .lock()
             .map_err(|_| Error::new("text layout cache lock was poisoned"))?;
-        cache.insert(document, span_face_keys, box_size, layout);
+        cache.insert(document, span_face_keys, box_size, layout, revision);
         Ok(())
     }
 
@@ -783,12 +812,12 @@ impl TextSystem {
             .font_context
             .lock()
             .map_err(|_| Error::new("text font context cache lock was poisoned"))?;
-        // Every text request checks this, so compare without building a key.
         let rebuild = cached
-            .as_ref()
-            .is_none_or(|cached| !font_registry.matches_cache_key(&cached.registry_key));
+            .as_mut()
+            .is_none_or(|cached| !cached.matches(font_registry));
         if rebuild {
             *cached = Some(CachedFontContext {
+                revision: font_registry.revision(),
                 registry_key: font_registry.cache_key(),
                 context: self
                     .text_system_state()?
@@ -1087,6 +1116,51 @@ mod cache_tests {
         );
         let _ = render(sui_core::Color::BLACK);
         assert!(system.layout_cache_snapshot().misses > snapshot.misses);
+    }
+
+    #[test]
+    fn pinned_fallback_shapes_are_rechecked_when_a_registry_clone_changes() {
+        use crate::RegisteredFont;
+        use sui_core::FontHandle;
+
+        let system = TextSystem {
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(1, usize::MAX)),
+            ..TextSystem::with_bundled_fonts()
+        };
+        system.begin_frame(WindowId::new(1));
+        let primary = FontHandle::new(1);
+        let mut fonts = FontRegistry::new();
+        fonts.insert(
+            primary,
+            RegisteredFont::from_bytes(
+                include_bytes!("../assets/NotoSans-Ag-subset.woff").to_vec(),
+            ),
+        );
+        let shape_label = |fonts: &FontRegistry| {
+            system
+                .shape_text(
+                    "A123g",
+                    Size::new(200., 40.),
+                    TextStyle {
+                        font: Some(primary),
+                        ..TextStyle::default()
+                    },
+                    fonts,
+                )
+                .unwrap()
+        };
+        let original = shape_label(&fonts);
+        shape(&system, &fonts, "evict");
+        assert!(original.shares_storage_with(&shape_label(&fonts.clone())));
+        let mut changed = fonts.clone();
+        changed.insert(
+            FontHandle::new(2),
+            RegisteredFont::from_bytes(crate::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec()),
+        );
+        let refreshed = shape_label(&changed);
+        assert!(!original.shares_storage_with(&refreshed));
+        assert!(refreshed.shares_storage_with(&shape_label(&changed)));
+        assert_eq!(original.text(), refreshed.text());
     }
 
     #[test]

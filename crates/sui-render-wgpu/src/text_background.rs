@@ -1,5 +1,6 @@
-//! Conservative solid backdrops for perceptual text coverage. This is paint
-//! metadata, not a framebuffer readback or a second scene renderer.
+//! Conservative paint metadata for perceptual text coverage. A known opaque
+//! color avoids a GPU copy. A known transparent background keeps the glyph's
+//! alpha. None means the shader needs the actual backdrop under the glyph.
 #[cfg(test)]
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -17,6 +18,61 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && outer.y() <= inner.y()
         && outer.max_x() >= inner.max_x()
         && outer.max_y() >= inner.max_y()
+}
+
+/// A strip known to be filled by a rectangular panel path. Between the
+/// left and right sides every vertical ray crosses just the two long
+/// edges. A cubic lies within the convex hull of its control points, so
+/// include those too. A different path or a narrow shape falls back to a
+/// destination sample.
+fn panel_interior(path: &sui_core::Path) -> Option<Rect> {
+    use sui_core::PathElement::{Close, CubicTo, LineTo, MoveTo};
+    let (left, right, top, bottom) = match path.elements() {
+        [MoveTo(a), LineTo(b), LineTo(c), LineTo(d), Close] => {
+            (a.x.max(d.x), b.x.min(c.x), a.y.max(b.y), c.y.min(d.y))
+        }
+        [
+            MoveTo(a),
+            LineTo(b),
+            CubicTo {
+                ctrl1: r1,
+                ctrl2: r2,
+                to: r3,
+            },
+            LineTo(r4),
+            CubicTo {
+                ctrl1: r5,
+                ctrl2: r6,
+                to: c,
+            },
+            LineTo(d),
+            CubicTo {
+                ctrl1: l1,
+                ctrl2: l2,
+                to: l3,
+            },
+            LineTo(l4),
+            CubicTo {
+                ctrl1: l5,
+                ctrl2: l6,
+                to: end,
+            },
+            Close,
+        ] => (
+            [a, d, l1, l2, l3, l4, l5, l6, end]
+                .into_iter()
+                .map(|p| p.x)
+                .fold(f32::NEG_INFINITY, f32::max),
+            [b, c, r1, r2, r3, r4, r5, r6]
+                .into_iter()
+                .map(|p| p.x)
+                .fold(f32::INFINITY, f32::min),
+            a.y.max(b.y),
+            c.y.min(d.y),
+        ),
+        _ => return None,
+    };
+    (left < right && top < bottom).then(|| Rect::new(left, top, right - left, bottom - top))
 }
 
 impl TextBackground {
@@ -114,6 +170,12 @@ impl TextBackground {
         }
     }
 
+    /// Prior layers can cover the parent's solid paint. The actual color
+    /// depends on layer contents and opacity, and may change on its own.
+    pub(crate) fn occlude(&mut self, bounds: Rect) {
+        self.record(bounds, None);
+    }
+
     fn record(&mut self, rect: Rect, color: Option<Color>) {
         if rect.is_empty() {
             return;
@@ -123,6 +185,9 @@ impl TextBackground {
                 return Some(fg);
             }
             let bg = self.color_under(rect)?.to_linear_srgb();
+            if bg.alpha < 1.0 {
+                return None;
+            }
             let fg = fg.to_linear_srgb();
             let a = fg.alpha.clamp(0.0, 1.0);
             Some(Color::linear_rgba(
@@ -153,17 +218,17 @@ impl TextBackground {
             Brush::Solid(c) => Some(*c),
             _ => None,
         };
-        let (rect, color, inset) = match command {
+        let (rect, color, interior) = match command {
             SceneCommand::Clear(color) => {
                 if let Some(clip) = clip {
                     self.record(clip, rectangular_clip.then_some(*color));
                     return;
                 }
-                self.clear = (color.alpha >= 1.0).then_some(*color);
+                self.clear = Some(*color);
                 self.regions = Arc::default();
                 return;
             }
-            SceneCommand::FillRect { rect, brush } => (*rect, solid(brush), 0.0),
+            SceneCommand::FillRect { rect, brush } => (*rect, solid(brush), Some(*rect)),
             SceneCommand::FillRoundedRect {
                 rect,
                 radii,
@@ -171,16 +236,13 @@ impl TextBackground {
                 border,
                 ..
             } => {
-                let inset = radii
-                    .iter()
-                    .copied()
-                    .fold(0.0_f32, f32::max)
-                    .max(border.map_or(0.0, |b| b.width));
-                (*rect, solid(brush), inset)
+                let edge = border.map_or(0., |b| b.width.max(0.));
+                let radius = radii.iter().copied().fold(edge, f32::max);
+                (*rect, solid(brush), Some(rect.inflate(-radius, -edge)))
             }
             SceneCommand::DrawImage { rect, .. }
             | SceneCommand::DrawShaderRect { rect, .. }
-            | SceneCommand::DrawCustomShader { rect, .. } => (*rect, None, 0.0),
+            | SceneCommand::DrawCustomShader { rect, .. } => (*rect, None, None),
             SceneCommand::DrawImageQuad { points, .. } => {
                 let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
                 let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
@@ -189,10 +251,28 @@ impl TextBackground {
                 (
                     Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
                     None,
-                    0.0,
+                    None,
                 )
             }
-            SceneCommand::FillPath { path, .. } => (path.bounds(), None, 0.0),
+            SceneCommand::FillPath { path, brush } => {
+                (path.bounds(), solid(brush), panel_interior(path))
+            }
+            SceneCommand::StrokeRect { rect, stroke, .. } => {
+                let half = stroke.width * 0.5;
+                (
+                    rect.inflate(half, half),
+                    None,
+                    Some(rect.inflate(-half, -half)),
+                )
+            }
+            SceneCommand::StrokePath { path, stroke, .. } => {
+                let half = stroke.width * 0.5;
+                (
+                    path.bounds().inflate(half, half),
+                    None,
+                    panel_interior(path).map(|r| r.inflate(-half, -half)),
+                )
+            }
             _ => return,
         };
         if color.is_some_and(|color| color.alpha <= 0.0) {
@@ -208,28 +288,64 @@ impl TextBackground {
         let axis_aligned = rectangular_clip
             && transform.xy.abs() <= f32::EPSILON
             && transform.yx.abs() <= f32::EPSILON;
-        self.record(
-            bounds,
-            if inset == 0.0 && axis_aligned {
-                color
-            } else {
-                None
-            },
-        );
-        if inset > 0.0
-            && axis_aligned
-            && rect.width() > inset * 2.0
-            && rect.height() > inset * 2.0
-            && let Some(interior) = clipped(rect.inflate(-inset, -inset))
-        {
-            self.record(interior, color);
+        let Some(inner) = interior
+            .filter(|r| axis_aligned && !r.is_empty())
+            .and_then(clipped)
+        else {
+            self.record(bounds, None);
+            return;
+        };
+        let color = if matches!(
+            command,
+            SceneCommand::StrokeRect { .. } | SceneCommand::StrokePath { .. }
+        ) {
+            self.color_under(inner)
+        } else {
+            color
+        };
+        if bounds != inner {
+            self.record(bounds, None);
         }
+        self.record(inner, color);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panels_reuse_only_the_solid_strip_inside_the_border() {
+        use sui_core::Path;
+        use sui_scene::StrokeStyle;
+        let bounds = Rect::new(10., 20., 120., 28.);
+        for path in [Path::rect(bounds), Path::rounded_rect(bounds, 14.)] {
+            let mut background = TextBackground::default();
+            let mut observe =
+                |command| background.observe(&command, Transform::IDENTITY, None, true);
+            observe(SceneCommand::Clear(Color::WHITE));
+            observe(SceneCommand::FillPath {
+                path: path.clone(),
+                brush: Color::BLACK.into(),
+            });
+            observe(SceneCommand::StrokePath {
+                path,
+                brush: Color::WHITE.into(),
+                stroke: StrokeStyle::new(2.),
+            });
+            assert_eq!(
+                background.color_under(Rect::new(30., 24., 80., 20.)),
+                Some(Color::BLACK)
+            );
+            assert_eq!(background.color_under(Rect::new(60., 19., 6., 4.)), None);
+            assert_eq!(background.color_under(Rect::new(11., 18., 2., 8.)), None);
+            assert_eq!(
+                background.color_under(Rect::new(2., 10., 6., 6.)),
+                Some(Color::WHITE)
+            );
+        }
+        assert!(panel_interior(&Path::circle(sui_core::Point::ZERO, 40.)).is_none());
+    }
 
     #[test]
     fn restricting_to_a_covered_area_keeps_the_same_colors() {

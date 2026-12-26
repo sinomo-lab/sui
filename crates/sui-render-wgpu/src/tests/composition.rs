@@ -276,6 +276,7 @@ pub(crate) fn prepare_cached_passes_snap_translated_adjacent_clip_edges_without_
     let passes = prepare_cached_passes(
         &[
             CachedPassBatch {
+                text_backdrop: None,
                 clip_paths: Vec::new(),
                 draws: vec![CachedDrawBatch {
                     kind: PreparedDrawKind::Solid,
@@ -284,6 +285,7 @@ pub(crate) fn prepare_cached_passes_snap_translated_adjacent_clip_edges_without_
                 }],
             },
             CachedPassBatch {
+                text_backdrop: None,
                 clip_paths: Vec::new(),
                 draws: vec![CachedDrawBatch {
                     kind: PreparedDrawKind::Solid,
@@ -312,6 +314,7 @@ pub(crate) fn prepare_cached_passes_snap_translated_adjacent_clip_edges_without_
 pub(crate) fn prepare_cached_passes_uses_external_clip_for_unclipped_draws() {
     let passes = prepare_cached_passes(
         &[CachedPassBatch {
+            text_backdrop: None,
             clip_paths: Vec::new(),
             draws: vec![CachedDrawBatch {
                 kind: PreparedDrawKind::Image {
@@ -352,6 +355,7 @@ pub(crate) fn prepare_cached_passes_uses_external_clip_for_unclipped_draws() {
 pub(crate) fn prepare_cached_passes_drops_draws_fully_outside_external_clip() {
     let passes = prepare_cached_passes(
         &[CachedPassBatch {
+            text_backdrop: None,
             clip_paths: Vec::new(),
             draws: vec![CachedDrawBatch {
                 kind: PreparedDrawKind::Image {
