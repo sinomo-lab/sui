@@ -35,6 +35,23 @@ pub(crate) fn analytic_path_buffer_size<T>(capacity: usize) -> u64 {
     capacity.max(1) as u64 * std::mem::size_of::<T>() as u64
 }
 
+/// Pipeline compilation may still be running when a native host exits after
+/// its first frame. A detached worker could then unload the graphics driver
+/// while process shutdown is running the driver's exit callbacks.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct PipelineWorkers(Vec<std::thread::JoinHandle<()>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for PipelineWorkers {
+    fn drop(&mut self) {
+        for worker in self.0.drain(..) {
+            // A failed warm-up must not cause a second panic on teardown.
+            let _ = worker.join();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SharedRenderer {
     /// Whether this is the device renderers without a window share; see
@@ -231,8 +248,13 @@ impl SharedRenderer {
     /// first frame. The worker owns clones of this device and its layouts.
     /// Each key has its own cell, so a gradient never waits for the picker.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn prepare_pipelines(&mut self, format: wgpu::TextureFormat) {
+    pub(crate) fn prepare_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        workers: &mut PipelineWorkers,
+    ) {
         self.prepare_pipeline_group(
+            workers,
             format,
             // The first partial redraw can arrive long after startup.
             // Compile its clear pass off the submitting thread as well.
@@ -247,18 +269,27 @@ impl SharedRenderer {
     /// Compile the common Android first-frame pipelines concurrently with
     /// layout. Each worker owns only GPU resources, never the native surface.
     #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
-    pub(crate) fn prepare_initial_pipelines(&mut self, format: wgpu::TextureFormat) {
+    pub(crate) fn prepare_initial_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        workers: &mut PipelineWorkers,
+    ) {
         for kind in [
             PipelineKind::RoundedRect,
             PipelineKind::TextAtlas,
             PipelineKind::AnalyticPath,
         ] {
-            self.prepare_pipeline_group(format, &[kind]);
+            self.prepare_pipeline_group(workers, format, &[kind]);
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn prepare_pipeline_group(&mut self, format: wgpu::TextureFormat, kinds: &[PipelineKind]) {
+    fn prepare_pipeline_group(
+        &mut self,
+        workers: &mut PipelineWorkers,
+        format: wgpu::TextureFormat,
+        kinds: &[PipelineKind],
+    ) {
         let mut jobs = Vec::new();
         for &kind in kinds {
             let key = self.pipeline_key(format, kind);
@@ -275,13 +306,17 @@ impl SharedRenderer {
         worker.preparing.clear();
         worker.collect_pipeline_timings = false;
         // If spawning fails, first use initializes the same cells inline.
-        let _ = std::thread::Builder::new()
+        if let Ok(thread) = std::thread::Builder::new()
             .name("sui-pipelines".into())
             .spawn(move || {
                 for (key, ready) in jobs {
                     ready.get_or_init(|| worker.pipeline_sync(key).clone());
                 }
-            });
+            })
+        {
+            workers.0.retain(|worker| !worker.is_finished());
+            workers.0.push(thread);
+        }
     }
 
     pub(crate) fn pipeline_for(

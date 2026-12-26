@@ -61,22 +61,49 @@ fn pipeline_preparation_deduplicates_and_respects_target_format() {
     let hdr = wgpu::TextureFormat::Rgba16Float;
     let sdr = wgpu::TextureFormat::Rgba8UnormSrgb;
     let key = (hdr, PipelineKind::WidgetShader, SdrFit::None, false);
-    shared.prepare_pipelines(hdr);
+    shared.prepare_pipelines(hdr, &mut renderer.pipeline_workers);
     let job = shared.preparing[&key].clone();
     let clear = shared.preparing[&(hdr, PipelineKind::ClearRect, SdrFit::None, false)].clone();
-    shared.prepare_pipelines(hdr);
+    shared.prepare_pipelines(hdr, &mut renderer.pipeline_workers);
     assert_eq!(shared.preparing.len(), 3);
     let clear_pipeline = shared.clear_rect_pipeline(hdr);
     assert_eq!(clear.get(), Some(clear_pipeline));
     assert!(std::sync::Arc::ptr_eq(&job, &shared.preparing[&key]));
     let pipeline = shared.widget_shader_pipeline(hdr).clone();
     assert_eq!(job.get(), Some(&pipeline));
-    shared.prepare_pipelines(hdr);
+    shared.prepare_pipelines(hdr, &mut renderer.pipeline_workers);
     assert_eq!(shared.preparing.len(), 1);
-    shared.prepare_pipelines(sdr);
+    shared.prepare_pipelines(sdr, &mut renderer.pipeline_workers);
     assert_eq!(shared.preparing.len(), 4);
     assert_ne!(shared.widget_shader_pipeline(sdr), &pipeline);
     assert_eq!(shared.widget_shader_pipeline(hdr), &pipeline);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn dropping_a_renderer_finishes_background_pipeline_work() {
+    let mut renderer = WgpuRenderer::new();
+    renderer.ensure_shared(None).unwrap();
+    let shared = renderer.shared.as_mut().unwrap();
+    shared.offscreen = false;
+    shared.pipelines.clear();
+    shared.prepare_pipelines(
+        wgpu::TextureFormat::Rgba16Float,
+        &mut renderer.pipeline_workers,
+    );
+    let jobs = shared.preparing.clone();
+    assert_eq!(jobs.len(), 3);
+
+    // A host may exit as soon as its first frame is presented, before any
+    // of these pipelines are requested by another draw.
+    drop(renderer);
+    for job in jobs.values() {
+        assert!(
+            job.get().is_some(),
+            "pipeline is still compiling after shutdown"
+        );
+        assert_eq!(std::sync::Arc::strong_count(job), 1);
+    }
 }
 
 #[test]
@@ -90,10 +117,10 @@ fn first_frame_pipelines_are_reused_only_for_the_prepared_variant() {
     shared.offscreen = false;
     shared.pipelines.clear();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    shared.prepare_initial_pipelines(format);
+    shared.prepare_initial_pipelines(format, &mut renderer.pipeline_workers);
     let jobs = shared.preparing.clone();
     assert_eq!(jobs.len(), 3);
-    shared.prepare_initial_pipelines(format);
+    shared.prepare_initial_pipelines(format, &mut renderer.pipeline_workers);
     shared.sdr_fit = SdrFit::RollOff;
     let other = shared.rounded_rect_pipeline(format).clone();
     assert_eq!(shared.preparing.len(), 3);
@@ -109,7 +136,7 @@ fn first_frame_pipelines_are_reused_only_for_the_prepared_variant() {
         assert_eq!(job.get(), Some(pipeline));
         assert_ne!(pipeline, &other);
     }
-    shared.prepare_initial_pipelines(format);
+    shared.prepare_initial_pipelines(format, &mut renderer.pipeline_workers);
     assert!(shared.preparing.is_empty());
 }
 

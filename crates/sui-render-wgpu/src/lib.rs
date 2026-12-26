@@ -90,6 +90,10 @@ use sui_core::WindowId;
 use sui_scene::SceneFrame;
 
 pub struct WgpuRenderer {
+    // Join workers before dropping the instance and its driver resources.
+    // Worker threads clone SharedRenderer, never this owner.
+    #[cfg(not(target_arch = "wasm32"))]
+    pipeline_workers: gpu::PipelineWorkers,
     instance: wgpu::Instance,
     feathering_enabled: bool,
     feather_width: f32,

@@ -220,11 +220,14 @@ impl WgpuRenderer {
         self.shared
             .as_mut()
             .expect("surface device")
-            .prepare_pipelines(if output_transform_requires_intermediate(strategy) {
-                wgpu::TextureFormat::Rgba16Float
-            } else {
-                format
-            });
+            .prepare_pipelines(
+                if output_transform_requires_intermediate(strategy) {
+                    wgpu::TextureFormat::Rgba16Float
+                } else {
+                    format
+                },
+                &mut self.pipeline_workers,
+            );
 
         if suboptimal {
             self.configure_surface(frame.window_id, size)?;
@@ -403,6 +406,7 @@ impl WgpuRenderer {
             } else {
                 config.format
             },
+            &mut self.pipeline_workers,
         );
 
         Ok(SurfaceState {

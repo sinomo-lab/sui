@@ -611,6 +611,8 @@ impl WgpuRenderer {
 impl Default for WgpuRenderer {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            pipeline_workers: Default::default(),
             instance: default_wgpu_instance(),
             feathering_enabled: FeatheringOptions::default().enabled,
             feather_width: FeatheringOptions::default().width,
