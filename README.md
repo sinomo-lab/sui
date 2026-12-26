@@ -55,10 +55,13 @@ fn main() -> Result<()> {
 }
 ```
 
-Run the checked quickstart or open the complete widget book:
+From a checkout of the SUI repository, run the quickstart, try the
+[CRT monitor](https://github.com/sinomo-lab/sui/blob/main/docs/examples.md#crt-monitor)
+or open the complete widget book.
 
 ```bash
 cargo run -p sinomo-ui --example quickstart
+cargo run -p sinomo-ui --example crt --release
 cargo run -p sinomo-ui-demo
 ```
 
@@ -114,7 +117,8 @@ platform host.
 | `desktop` | Desktop event loop and window integration; also enables `wgpu` |
 | `web` | Browser/WebAssembly integration; also enables `wgpu` |
 | `mobile` | Mobile integration, currently Android; also enables `wgpu` |
-| `wgpu` | Renderer facade, [custom shaders and subtree effects](docs/api/shaders.md), and external textures |
+| `wgpu` | Renderer facade, [custom shaders and subtree effects](https://github.com/sinomo-lab/sui/blob/main/docs/api/shaders.md), and external textures |
+| `serde` | Serialize and deserialize persisted layout snapshots |
 
 High-level test APIs live in `sinomo-ui-testing`.
 

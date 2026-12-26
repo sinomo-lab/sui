@@ -15,7 +15,7 @@ that matches the host.
 | `wgpu` | Yes | `WgpuRenderer`, renderer capabilities, and external texture interop |
 | `web` | No | Browser/WebAssembly platform integration and `wgpu` |
 | `mobile` | No | Mobile platform integration and `wgpu`; current app entry point is Android |
-| `testing` | No | Currently an empty compatibility feature; high-level test APIs live in `sinomo-ui-testing` |
+| `serde` | No | Serialize and deserialize persisted layout snapshots |
 
 `desktop`, `web`, and `mobile` all pull in `sinomo-ui-platform`; each also enables
 `wgpu`. The core facade, widgets, layout, scene, text, and retained runtime are
@@ -60,12 +60,10 @@ Disable defaults to construct widgets and a runtime without selecting the
 facade's platform or renderer:
 
 ```toml
-[dependencies]
-sui = {
-    package = "sinomo-ui",
-    version = "0.9",
-    default-features = false,
-}
+[dependencies.sui]
+package = "sinomo-ui"
+version = "0.9"
+default-features = false
 ```
 
 `App::build()` remains available. `App::run()` is not part of this feature
@@ -82,13 +80,11 @@ error.
 Select the web platform without pulling the desktop feature:
 
 ```toml
-[dependencies]
-sui = {
-    package = "sinomo-ui",
-    version = "0.9",
-    default-features = false,
-    features = ["web"],
-}
+[dependencies.sui]
+package = "sinomo-ui"
+version = "0.9"
+default-features = false
+features = ["web"]
 ```
 
 Build for `wasm32-unknown-unknown`. `App::run()` and
@@ -136,13 +132,11 @@ it is not a DOM binding.
 Android is experimental and uses the mobile feature:
 
 ```toml
-[dependencies]
-sui = {
-    package = "sinomo-ui",
-    version = "0.9",
-    default-features = false,
-    features = ["mobile"],
-}
+[dependencies.sui]
+package = "sinomo-ui"
+version = "0.9"
+default-features = false
+features = ["mobile"]
 ```
 
 On `target_os = "android"`, the facade exports `AndroidApp` and provides

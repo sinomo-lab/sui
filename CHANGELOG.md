@@ -4,24 +4,32 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## [0.9.0] - 2026-12-25
+## [0.9.0] - 2026-12-26
+
+SUI 0.9.0 adds custom WGSL drawing, shader effects on live widgets and
+shape-aware picking for canvas editors. Try the [CRT monitor](https://sinomo-lab.github.io/sui/?demo=crt)
+to edit text through a curved screen.
 
 Scrolling, editing long documents and rebuilding a widget tree each frame
-take less CPU work. SUI now reuses clean widget output and skips offscreen
-painting by default. Custom widgets that rely on every paint callback or
+take less CPU work. Custom widgets that rely on every paint callback or
 on absolute window coordinates may need changes.
 
 ### Upgrading from 0.8.2
 
 - Update the SUI crates together to `0.9.0`. The minimum Rust version is
   now 1.92, up from 1.90.
+- SUI now reuses clean widget output and skips offscreen painting by
+  default. Review [custom widget invalidation and painting](https://github.com/sinomo-lab/sui/blob/v0.9.0/docs/api/custom-widgets.md#reusing-output-and-skipping-offscreen-paint)
+  if your widget reads untracked state, depends on global position or
+  needs to paint outside the viewport.
 - Read `WidgetPod::bounds()` at run time. It now includes the current scroll
   displacement and is no longer a `const fn`.
 - If you pass textures or other GPU objects between your code and SUI,
   update your direct `wgpu` dependency to 31. Linux webview integrations
   that use GTK types directly should use `gtk` 0.19 with Wry 0.58.
-- If you match `SceneCommand` exhaustively, handle `DrawCustomShader`.
-  Its optional input holds the child scene in the same logical coordinates.
+- Handle `DrawCustomShader` in exhaustive matches on `SceneCommand` or
+  `sui_bindings_core::PaintCommand`. The scene command's optional input
+  holds the child scene in the same logical coordinates.
 - Explicit layer translation and scale now move input, accessibility and
   IME geometry along with the pixels. Remove any manual compensation.
   Nested drawing transforms now apply the child's transform first and
@@ -43,7 +51,7 @@ painting and `shader_effect` or `shaderEffect` for a live child.
   lower widgets before event dispatch.
 - Match a visual warp with `ShaderEffect::coordinate_map` or
   `WidgetPod::arrange_mapped`. The CRT demo uses both directions of the
-  curvature map for its live editor. See [shader input](docs/api/shaders.md#match-input-to-a-warp).
+  curvature map for its live editor. See [shader input](https://github.com/sinomo-lab/sui/blob/v0.9.0/docs/api/shaders.md#match-input-to-a-warp).
 - Query the current presentation with `Runtime::hit_test`,
   `window_to_widget` and `widget_to_window`. Python and JavaScript widgets
   can also apply an affine transform, mask input or supply a coordinate map.
@@ -53,10 +61,10 @@ painting and `shader_effect` or `shaderEffect` for a live child.
 - The vector editor keeps its rotation grip aligned with its target at
   every zoom. The node editor respects custom widget hit regions and
   positions ports, edges and selection grips using the displayed node.
-  Use [`node_hit_region`](docs/api/node-graphs.md#picking-custom-shapes)
+  Use [`node_hit_region`](https://github.com/sinomo-lab/sui/blob/v0.9.0/docs/api/node-graphs.md#picking-custom-shapes)
   to give a whole node kind a custom input shape.
 - Rust editors can use [`CanvasPath`, `CanvasPlacement` and
-  `CanvasSpatialIndex`](docs/api/widgets-and-layout.md#picking-objects-on-a-canvas)
+  `CanvasSpatialIndex`](https://github.com/sinomo-lab/sui/blob/v0.9.0/docs/api/widgets-and-layout.md#picking-objects-on-a-canvas)
   to draw and pick objects in a shared canvas. The graph reuses edge
   outlines and finds node and edge candidates in one grid traversal.
 - Graph step offsets and corner radii scale with zoom in both direct and
@@ -108,6 +116,35 @@ offscreen widgets. Scroll views share a content origin when possible.
   `Runtime::render_shared` and use `Runtime::refresh_semantics_only` when
   the accessibility tree is the only pending update. Older snapshots
   remain valid across frames.
+
+### Runtime measurements
+
+The same single-label edit took less time both when keeping the grid
+and when rebuilding all its widgets. Scrolling and appending text also
+benefited from reusing layout and painting work.
+
+| Workload | 0.8.2 median | 0.9.0 median |
+| --- | ---: | ---: |
+| Edit one label in a retained grid of 384 control groups | 0.69 ms | 0.43 ms |
+| Apply the same edit and rebuild the entire grid | 2.03 ms | 1.17 ms |
+| Scroll a flat stack of 1,024 labels | 0.85 ms | 0.27 ms |
+| Append to a document starting with 1,024 paragraphs | 7.17 ms | 0.31 ms |
+
+These are local [`sui-bench` runtime measurements](https://github.com/sinomo-lab/sui/blob/v0.9.0/crates/sui-bench/README.md#fixtures-and-mutations)
+on Linux x86-64 with an Intel Core i9-12900H. Each median covers 1,920
+updates across 12 paired runs. Timing starts with the mutation and
+includes accessibility output. GPU rendering and presentation are
+excluded.
+
+### Fixes
+
+- On X11, enabling an input method when a window gains focus no longer
+  suppresses ordinary typing. Composition starts with the first preedit.
+- In the browser, clicking a text field that supports Copy places the
+  caret. Dedicated copy controls still activate on click.
+- The native renderer waits for background pipeline compilation to finish
+  before releasing the graphics device. This prevents a shutdown race
+  when an application exits immediately after its first frame.
 
 ## [0.8.2] - 2026-12-22
 

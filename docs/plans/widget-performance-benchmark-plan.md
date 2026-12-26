@@ -55,9 +55,9 @@ without creating temporary GPU instances. Scene and output-conversion passes
 share a submission; fresh atlas pages rely on WGPU initialization, while recycled
 pages retain explicit clears. Atlas setup has separate preparation spans.
 
-Output reuse is opt-in through `Widget::supports_output_reuse`. Known built-in
-containers and controls participate when they do not use untracked readers;
-opaque custom subtrees retain full callback behavior and prevent ancestor reuse.
+The fourth pass made output reuse opt-in. Since 0.9 it is enabled by
+default for clean widgets. See the [custom widget guide](../api/custom-widgets.md#reusing-output-and-skipping-offscreen-paint)
+for the current invalidation and offscreen painting rules.
 Window-owned paint and semantics LRUs have conservative eight/four MiB byte
 budgets and reject fragments larger than 32 KiB. Reuse preserves graph geometry,
 context, observations, IME data and text-handle versions. Frame-scoped cache leases

@@ -26,6 +26,27 @@ cooperation with the scene and text systems.
 The runtime owns phase ordering and caching. Widget methods must stay
 synchronous and should not call platform or `wgpu` APIs directly.
 
+### Reusing output and skipping offscreen paint
+
+Since 0.9, SUI can reuse a clean widget's paint and accessibility output,
+move it without another `arrange` call and skip drawing it outside the
+viewport. Ordinary widgets can keep these defaults. Read the current
+bounds from the callback context or `WidgetPod::bounds()` when you need
+them. Observe changing data or [request invalidation](state-events-and-async.md#request-the-narrowest-correct-invalidation)
+when it changes.
+
+| When the widget needs special handling | What to implement |
+| --- | --- |
+| Its layout or drawing depends on its absolute window position | Return `true` from `Widget::depends_on_global_position`. A move will run arrangement again and invalidate paint and semantics. |
+| Only its accessibility output depends on position | Return `SemanticsReuse::Exact` from `Widget::semantics_reuse` so a move recomputes that output. |
+| A shadow or other known effect extends past its bounds | Override `Widget::can_skip_paint`. Return `true` only when the entire drawing, including the effect, misses the viewport. |
+| It has unbounded drawing or needs a paint callback even outside the viewport | Return `true` from `Widget::paint_when_offscreen`. Descendants still make their own decisions. |
+| A getter reads data that SUI cannot observe | Call `sui::mark_output_untracked()` in the getter during paint or semantics. To disable reuse for the widget as a whole, return `false` from `Widget::supports_output_reuse`. |
+
+Disabling reuse does not schedule a frame or require offscreen painting.
+For a scene export that needs offscreen commands, use
+`ctx.with_full_paint(|ctx| child.paint(ctx))`. Rendering clips still apply.
+
 ## Tutorial: an Accessible Toggle Pill
 
 This complete leaf widget handles mouse/touch activation, pointer capture,

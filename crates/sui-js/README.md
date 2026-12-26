@@ -582,8 +582,8 @@ delete the secret.
 
 ## More documentation
 
-- [Examples catalog](../../docs/examples.md)
-- [Rust API guide](../../docs/api/README.md)
-- [Testing guide](../../docs/testing.md)
-- [Cross-language binding roadmap](../../docs/plans/cross-language-bindings-plan.md)
-- [Documentation index](../../docs/README.md)
+- [Examples catalog](https://github.com/sinomo-lab/sui/blob/main/docs/examples.md)
+- [Rust API guide](https://github.com/sinomo-lab/sui/blob/main/docs/api/README.md)
+- [Testing guide](https://github.com/sinomo-lab/sui/blob/main/docs/testing.md)
+- [Cross-language binding roadmap](https://github.com/sinomo-lab/sui/blob/main/docs/plans/cross-language-bindings-plan.md)
+- [Documentation index](https://github.com/sinomo-lab/sui/blob/main/docs/README.md)
