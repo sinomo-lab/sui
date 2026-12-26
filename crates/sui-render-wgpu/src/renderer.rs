@@ -1,3 +1,4 @@
+use crate::TextCompositing;
 use crate::WgpuRenderer;
 use crate::device::default_wgpu_instance;
 use crate::diagnostics::RendererFrameStats;
@@ -88,6 +89,19 @@ impl WgpuRenderer {
         self
     }
 
+    pub fn with_text_compositing(mut self, compositing: TextCompositing) -> Self {
+        self.set_text_compositing(compositing);
+        self
+    }
+
+    /// Match grayscale browser text on opaque SDR backgrounds.
+    pub fn with_browser_text(mut self) -> Self {
+        self.set_text_render_mode(TextRenderMode::Grayscale);
+        self.set_runtime_system_text_smoothing_enabled(false);
+        self.with_text_coverage_policy(TextCoveragePolicy::Perceptual)
+            .with_text_compositing(TextCompositing::Srgb)
+    }
+
     pub fn with_text_render_mode(mut self, mode: TextRenderMode) -> Self {
         self.set_text_render_mode(mode);
         self
@@ -159,6 +173,10 @@ impl WgpuRenderer {
         self.text_coverage_policy
     }
 
+    pub fn text_compositing(&self) -> TextCompositing {
+        self.text_compositing
+    }
+
     pub fn text_render_mode(&self) -> TextRenderMode {
         self.text_render_mode
     }
@@ -195,7 +213,15 @@ impl WgpuRenderer {
         if let Some(text_engine) = self.text_engine.as_mut() {
             text_engine.set_text_coverage_policy(policy);
         }
-        self.invalidate_text_render_state();
+    }
+
+    /// Changes only the way glyphs are painted. Coverage and compositing
+    /// enter the retained packet key and share the raw glyph atlas.
+    pub fn set_text_compositing(&mut self, compositing: TextCompositing) {
+        self.text_compositing = compositing;
+        if let Some(engine) = self.text_engine.as_mut() {
+            engine.compositing = compositing;
+        }
     }
 
     pub fn set_text_render_mode(&mut self, mode: TextRenderMode) {
@@ -384,6 +410,10 @@ impl WgpuRenderer {
         self.runtime_text_coverage_policy_override = policy.map(TextCoveragePolicy::normalized);
     }
 
+    pub fn set_runtime_text_compositing_override(&mut self, compositing: Option<TextCompositing>) {
+        self.runtime_text_compositing_override = compositing;
+    }
+
     pub fn set_runtime_diagnostics_enabled(&mut self, enabled: bool) {
         self.runtime_diagnostics_enabled = enabled;
         if let Some(shared) = &mut self.shared {
@@ -424,6 +454,11 @@ impl WgpuRenderer {
         self.runtime_text_coverage_policy_override
             .unwrap_or(self.text_coverage_policy)
             .normalized()
+    }
+
+    pub(crate) fn active_text_compositing(&self) -> TextCompositing {
+        self.runtime_text_compositing_override
+            .unwrap_or(self.text_compositing)
     }
 
     pub(crate) fn invalidate_text_render_state(&mut self) {
@@ -621,6 +656,7 @@ impl Default for WgpuRenderer {
             text_hinting: TextHinting::default(),
             stem_darkening: StemDarkening::default(),
             text_coverage_policy: TextCoveragePolicy::default(),
+            text_compositing: TextCompositing::default(),
             vsync_enabled: true,
             runtime_feathering_override: None,
             runtime_text_subpixel_order_override: None,
@@ -628,6 +664,7 @@ impl Default for WgpuRenderer {
             runtime_text_hinting_override: None,
             runtime_stem_darkening_override: None,
             runtime_text_coverage_policy_override: None,
+            runtime_text_compositing_override: None,
             runtime_diagnostics_enabled: true,
             pending_device_prepare_time_us: 0,
             pending_device_wait_time_us: 0,
@@ -665,6 +702,7 @@ impl fmt::Debug for WgpuRenderer {
             .field("feathering_enabled", &self.feathering_enabled)
             .field("feather_width", &self.feather_width)
             .field("text_coverage_policy", &self.text_coverage_policy)
+            .field("text_compositing", &self.text_compositing)
             .field("frames_rendered", &self.frames_rendered)
             .field("capabilities", &self.capabilities)
             .field("last_frame_count", &self.last_frames.len())

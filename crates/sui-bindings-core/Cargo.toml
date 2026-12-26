@@ -14,7 +14,7 @@ rust-version.workspace = true
 
 [features]
 default = []
-desktop = ["sui/desktop", "dep:pollster"]
+desktop = ["sui/desktop", "dep:pollster", "dep:sui-platform"]
 web = ["sui/web"]
 
 [lib]
@@ -25,3 +25,4 @@ doctest = false
 png = { workspace = true }
 pollster = { workspace = true, optional = true }
 sui = { workspace = true }
+sui-platform = { workspace = true, optional = true }

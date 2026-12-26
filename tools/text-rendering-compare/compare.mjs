@@ -20,7 +20,10 @@ let width;
 let height;
 const dark = process.env.SUI_TEXT_COMPARE_SURFACE === 'dark';
 let background;
-const coveragePolicy = process.env.SUI_TEXT_COMPARE_COVERAGE ?? 'perceptual';
+const coverage = process.env.SUI_TEXT_COMPARE_COVERAGE ?? 'linear';
+const browserPreset = ['browser', 'browser-like'].includes(coverage.toLowerCase());
+const coveragePolicy = browserPreset ? 'perceptual' : coverage;
+const compositing = process.env.SUI_TEXT_COMPARE_COMPOSITING ?? (browserPreset ? 'srgb' : 'linear');
 const renderMode = (process.env.SUI_TEXT_COMPARE_MODE ?? 'grayscale').toLowerCase();
 const orderName = (process.env.SUI_TEXT_COMPARE_SUBPIXEL_ORDER ?? (renderMode === 'lcd' ? 'rgb' : 'none')).toLowerCase();
 const subpixelOrder = orderName === 'off' ? 'none' : orderName;
@@ -141,6 +144,7 @@ function comparisonSummary(sui, browser, diffPixels, rowStats) {
     browserVersion,
     fontSha256: createHash('sha256').update(readFileSync(fontPath)).digest('hex'),
     coveragePolicy,
+    compositing,
     cssWidth: width,
     cssHeight: height,
     width: sui.width,

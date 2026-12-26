@@ -421,7 +421,10 @@ impl SceneRasterState {
 
     pub(crate) fn push_text_render_policy(&mut self, policy: TextRenderPolicy) {
         self.text_render_policy_stack.push(self.text_render_policy);
-        self.text_render_policy = Some(policy.normalized());
+        self.text_render_policy = Some(crate::text_policy::scoped_text_policy(
+            self.text_render_policy,
+            policy,
+        ));
     }
 
     pub(crate) fn pop_text_render_policy(&mut self) {

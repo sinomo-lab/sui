@@ -129,11 +129,18 @@ Run the comparison from the repository root:
 ```powershell
 $env:SUI_TEXT_COMPARE_SURFACE = 'dark' # light or dark
 $env:SUI_TEXT_COMPARE_DPI_SCALE = '1.5' # also compare 1, 1.25, and 2
-$env:SUI_TEXT_COMPARE_COVERAGE = 'perceptual'
+$env:SUI_TEXT_COMPARE_COVERAGE = 'browser'
 $env:SUI_TEXT_COMPARE_MODE = 'grayscale' # or lcd; LCD defaults to RGB order
 $env:SUI_TEXT_COMPARE_OUTPUT = 'target/text-rendering-compare/dark-1.5x'
 npm run text:compare
 ```
+
+The default captures SUI's raw coverage and linear-light blending.
+`SUI_TEXT_COMPARE_COVERAGE=perceptual` changes only the mask.
+`SUI_TEXT_COMPARE_COMPOSITING=srgb` changes only the blend space.
+`SUI_TEXT_COMPARE_COVERAGE=browser` selects both browser settings and
+disables automatic LCD smoothing. An explicit compositing setting takes
+precedence over the preset. The summary reports both choices.
 
 `SUI_TEXT_COMPARE_FONT` can select another local TTF for
 both renderers (for example `C:\Windows\Fonts\segoeui.ttf`).
@@ -265,7 +272,7 @@ executable path. The command uses the bundled Noto Sans Regular at 20 px and
 original captures, the SUI alpha mask and `colors.json` under
 `target/text-color-compare` or `SUI_TEXT_COMPARE_OUTPUT`.
 
-The [reference formulas](text-system.md#shared-grayscale-defaults) come
+The [reference formulas](text-system.md#browser-compatibility) come
 from Chromium and its pinned Skia revision. The probe checks them in stages.
 
 1. Draw the same glyphs on black and white. Subtracting the two results
@@ -278,8 +285,12 @@ from Chromium and its pinned Skia revision. The probe checks them in stages.
    The samples include equal colors, primaries, complementary colors,
    grays and seeded random pairs. `chromeBlendMaxError` checks the byte
    arithmetic independently of SUI.
-3. `sameMask` compares the SUI GPU with a separate calculation using
-   SUI's uncorrected glyph alpha. `vsChrome` includes all differences in
+3. `compositing` checks all four combinations of coverage and blend space
+   against independent calculations using the raw glyph alpha. It includes
+   fully covered pixels and edges. The images are `linear.png` (the default),
+   `perceptual-linear.png`, `linear-srgb.png` and `sui.png` (the browser preset).
+4. `sameMask` checks the browser preset on partially covered pixels with
+   nonzero ink opacity. `vsChrome` includes all differences in
    glyph shape, position and color. The latter counts RGB channels wherever
    either renderer differs from the background. Both skip a two-pixel
    margin at the cell edges and report errors in 8-bit channel values.
@@ -311,7 +322,7 @@ Outputs:
 
 - console metrics for 1x, 1.5x, and 2x
 - light and dark surfaces
-- linear, perceptual, and LCD RGB policies
+- linear, perceptual with sRGB blending, and LCD RGB policies
 - optional PNGs in `target/text-coverage-matrix/`
 
 Primary metrics:
@@ -336,7 +347,7 @@ Example commands:
 
 ```bash
 SUI_TEXT_COMPARE_DPI_SCALE=1.0 \
-SUI_TEXT_COMPARE_COVERAGE=perceptual \
+SUI_TEXT_COMPARE_COVERAGE=browser \
 cargo run -p sinomo-ui-demo --bin sui-text-render-snapshot
 
 SUI_TEXT_COMPARE_DPI_SCALE=1.5 \
@@ -350,21 +361,15 @@ SUI_TEXT_COMPARE_SUBPIXEL_ORDER=rgb \
 cargo run -p sinomo-ui-demo --bin sui-text-render-snapshot
 ```
 
-Use this matrix:
+Run the following cases at 1×, 1.5× and 2×. For LCD, also set
+`SUI_TEXT_COMPARE_MODE=lcd` and `SUI_TEXT_COMPARE_SUBPIXEL_ORDER=rgb`.
 
-Set `SUI_TEXT_COMPARE_MODE=lcd` for the RGB rows and `grayscale` for the others.
-
-| DPR | Coverage | Subpixel order | Purpose |
-| --- | --- | --- | --- |
-| 1.0 | linear | none | literal coverage control |
-| 1.0 | perceptual | none | default grayscale policy |
-| 1.0 | perceptual | rgb | explicit LCD policy |
-| 1.5 | linear | none | fractional HiDPI control |
-| 1.5 | perceptual | none | fractional HiDPI default |
-| 1.5 | perceptual | rgb | fractional HiDPI LCD check |
-| 2.0 | linear | none | integer HiDPI control |
-| 2.0 | perceptual | none | integer HiDPI default |
-| 2.0 | perceptual | rgb | integer HiDPI LCD check |
+| Coverage | Compositing | Purpose |
+| --- | --- | --- |
+| linear | linear | Default and canvas reference |
+| perceptual | linear | Corrected mask in linear light |
+| linear | srgb | Encoded blending with raw coverage |
+| perceptual | srgb | Browser reference for grayscale and LCD |
 
 Expected signals:
 

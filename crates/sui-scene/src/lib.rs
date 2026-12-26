@@ -348,10 +348,25 @@ impl TextRenderStemDarkening {
     }
 }
 
+/// Color space in which text is composited after computing glyph coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextCompositing {
+    /// Premultiplied source-over in the scene's linear working space.
+    #[default]
+    Linear,
+    /// Match encoded sRGB text blending on opaque SDR backgrounds.
+    /// Transparent or extended-range colors keep linear source-over.
+    Srgb,
+}
+
+/// Remap the glyph mask before applying text opacity. This choice is
+/// independent of [`TextCompositing`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextRenderCoveragePolicy {
-    #[default]
+    /// Apply the foreground-dependent browser mask correction.
     Perceptual,
+    /// Use the rasterizer's coverage directly.
+    #[default]
     Linear,
     Gamma(f32),
     CoverageBoost(f32),
@@ -381,6 +396,7 @@ pub struct TextRenderPolicy {
     pub hinting: Option<TextRenderHinting>,
     pub stem_darkening: Option<TextRenderStemDarkening>,
     pub coverage_policy: Option<TextRenderCoveragePolicy>,
+    pub compositing: Option<TextCompositing>,
 }
 
 impl TextRenderPolicy {
@@ -391,7 +407,22 @@ impl TextRenderPolicy {
             hinting: None,
             stem_darkening: None,
             coverage_policy: None,
+            compositing: None,
         }
+    }
+
+    /// Grayscale browser text for an SDR surface. Override either the
+    /// coverage or the compositing independently with the builders below.
+    pub const fn browser() -> Self {
+        Self::new()
+            .with_render_mode(TextRenderMode::Grayscale)
+            .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)
+            .with_compositing(TextCompositing::Srgb)
+    }
+
+    pub const fn with_compositing(mut self, compositing: TextCompositing) -> Self {
+        self.compositing = Some(compositing);
+        self
     }
 
     pub const fn with_render_mode(mut self, mode: TextRenderMode) -> Self {
@@ -428,6 +459,7 @@ impl TextRenderPolicy {
             coverage_policy: self
                 .coverage_policy
                 .map(TextRenderCoveragePolicy::normalized),
+            compositing: self.compositing,
         }
     }
 }

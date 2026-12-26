@@ -11,10 +11,13 @@ Versioning, with the usual expectation that the API may change during the
   Toolbar and status bar dividers now use one physical pixel, as do
   `paint_hairline` and `paint_border`. They appear thinner on high-density
   screens. The web demo now uses the desktop default for edge smoothing.
-- Grayscale text now uses the same light hinting and Chrome-derived mask
-  correction on every platform. Colored and translucent text blends per
-  sRGB channel. Complex backdrops can require an extra GPU pass. LCD
-  smoothing still follows display settings.
+- Text uses raw coverage and linear-light blending by default, including
+  on HDR and wide-gamut canvases. `Perceptual` now selects only the mask.
+  Use `WindowRenderOptions::with_browser_text()` or
+  `TextRenderPolicy::browser()` for browser-style grayscale SDR text.
+  Nested scopes inherit unspecified settings. Rust struct literals need
+  the new `text_compositing` window field or `compositing` scope field.
+  JavaScript and Python render options expose both choices.
 - Text baselines now round ascent, descent and leading in logical units.
   Existing lines can move vertically. Glyphs rasterize at 1/64 px size
   increments independently of the font's design units.

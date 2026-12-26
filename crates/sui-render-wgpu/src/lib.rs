@@ -67,6 +67,7 @@ pub use output::RequestedOutputColorPrimaries;
 pub use output::RequestedToneMappingMode;
 pub use output::fit_to_sdr;
 pub use renderer::MemoryTrimLevel;
+pub use sui_scene::TextCompositing;
 pub use text::GlyphCacheSnapshot;
 pub use text::RendererTextCacheSnapshot;
 pub use text_policy::FeatheringOptions;
@@ -104,6 +105,7 @@ pub struct WgpuRenderer {
     text_hinting: TextHinting,
     stem_darkening: StemDarkening,
     text_coverage_policy: TextCoveragePolicy,
+    text_compositing: TextCompositing,
     vsync_enabled: bool,
     runtime_feathering_override: Option<FeatheringOptions>,
     runtime_text_subpixel_order_override: Option<TextSubpixelOrder>,
@@ -111,6 +113,7 @@ pub struct WgpuRenderer {
     runtime_text_hinting_override: Option<TextHinting>,
     runtime_stem_darkening_override: Option<StemDarkening>,
     runtime_text_coverage_policy_override: Option<TextCoveragePolicy>,
+    runtime_text_compositing_override: Option<TextCompositing>,
     runtime_diagnostics_enabled: bool,
     pending_device_prepare_time_us: u64,
     pending_device_wait_time_us: u64,

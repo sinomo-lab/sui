@@ -4682,6 +4682,7 @@ dependencies = [
  "png",
  "pollster",
  "sinomo-ui",
+ "sinomo-ui-platform",
 ]
 
 [[package]]

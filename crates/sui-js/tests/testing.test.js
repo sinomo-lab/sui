@@ -233,3 +233,24 @@ test("a failed hit predicate or inverse map reports the error without activating
   assert.equal(errors[0].message, "broken mask");
   assert.match(errors[1].message, /finite/);
 });
+
+test("screenshots follow the window's text blend space", (t) => {
+  const ink = new sui.Widget({
+    name: "Paint",
+    measure: (c) => c.clamp(new sui.Size(144, 40)),
+    paint(p) {
+      p.fillBounds(new sui.Color(0, 0, 0, 1));
+      p.drawText(p.bounds, "Swatch", new sui.Color(1, 1, 1, 0.5), 25, 40);
+    },
+  });
+  const running = start(ink, 144, 40);
+  const window = running.windowHandle(0);
+  const capture = (textCompositing) => {
+    running.setRenderOptions(window, { feathering: false, textCompositing });
+    return screenshot(t, running);
+  };
+  const linear = capture("linear");
+  if (linear === null) return;
+  assert.notDeepEqual(capture("srgb"), linear);
+  assert.deepEqual(capture("linear"), linear);
+});

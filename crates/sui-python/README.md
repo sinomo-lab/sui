@@ -343,6 +343,23 @@ renderer-neutral diagnostic snapshot: the accessibility nodes, focus and
 pending phases, frame/widget timings, plus structured reactive, command,
 invalidation, rebuild, and privacy-safe event-route histories.
 
+## Text coverage and compositing
+
+Text defaults to raw glyph coverage and linear-light blending, like other
+canvas shapes. Use `text_coverage="perceptual"` for browser-style edge
+weights. Choose `text_compositing="srgb"` independently to match the browser
+blend on opaque SDR backgrounds. Keep both at `"linear"` for color work.
+Set `use_system_text_smoothing=False` to disable automatic LCD smoothing.
+
+```python
+options = sui.RenderOptions(
+    text_coverage="perceptual",
+    text_compositing="srgb",
+    use_system_text_smoothing=False,
+)
+app = sui.App(render_options=options)
+```
+
 ## Animation and semantic testing
 
 Animations use ordinary Python objects. `AnimationValue` supports scalar,

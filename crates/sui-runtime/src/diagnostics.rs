@@ -669,6 +669,9 @@ pub type WindowStemDarkening = sui_scene::TextRenderStemDarkening;
 /// [`sui_scene::TextRenderCoveragePolicy`].
 pub type WindowTextCoveragePolicy = sui_scene::TextRenderCoveragePolicy;
 
+/// The compositing space for text in this window.
+pub type WindowTextCompositing = sui_scene::TextCompositing;
+
 /// A window's text subpixel order, the scene's [`sui_scene::TextSubpixelOrder`].
 pub type WindowTextSubpixelOrder = sui_scene::TextSubpixelOrder;
 
@@ -715,6 +718,7 @@ pub struct WindowRenderOptions {
     pub text_hinting: WindowTextHinting,
     pub stem_darkening: WindowStemDarkening,
     pub text_coverage_policy: WindowTextCoveragePolicy,
+    pub text_compositing: WindowTextCompositing,
     pub text_subpixel_order: WindowTextSubpixelOrder,
     /// Follow the system's text smoothing: when it requests RGB/BGR, render LCD
     /// text in its subpixel order. An explicit RGB or BGR
@@ -738,7 +742,8 @@ impl WindowRenderOptions {
                 max_ppem: DEFAULT_WINDOW_TEXT_HINTING_MAX_PPEM,
             },
             stem_darkening: WindowStemDarkening::None,
-            text_coverage_policy: WindowTextCoveragePolicy::Perceptual,
+            text_coverage_policy: WindowTextCoveragePolicy::Linear,
+            text_compositing: WindowTextCompositing::Linear,
             text_subpixel_order: WindowTextSubpixelOrder::None,
             use_system_text_smoothing: true,
             output_color_primaries: WindowOutputColorPrimaries::Automatic,
@@ -768,6 +773,19 @@ impl WindowRenderOptions {
     pub const fn with_text_coverage_policy(mut self, policy: WindowTextCoveragePolicy) -> Self {
         self.text_coverage_policy = policy;
         self
+    }
+
+    pub const fn with_text_compositing(mut self, compositing: WindowTextCompositing) -> Self {
+        self.text_compositing = compositing;
+        self
+    }
+
+    /// Use the grayscale browser mask and encoded sRGB compositing. Ignore
+    /// the display's LCD preference for this window.
+    pub const fn with_browser_text(self) -> Self {
+        self.with_text_coverage_policy(WindowTextCoveragePolicy::Perceptual)
+            .with_text_compositing(WindowTextCompositing::Srgb)
+            .with_system_text_smoothing_enabled(false)
     }
 
     pub const fn with_text_subpixel_order(mut self, order: WindowTextSubpixelOrder) -> Self {
@@ -821,6 +839,7 @@ impl WindowRenderOptions {
             text_hinting: self.text_hinting.normalized(),
             stem_darkening: self.stem_darkening.normalized(),
             text_coverage_policy: self.text_coverage_policy.normalized(),
+            text_compositing: self.text_compositing,
             text_subpixel_order: self.text_subpixel_order,
             use_system_text_smoothing: self.use_system_text_smoothing,
             output_color_primaries: self.output_color_primaries,
@@ -1955,8 +1974,19 @@ mod tests {
         );
         assert_eq!(
             options.text_coverage_policy,
+            WindowTextCoveragePolicy::Linear
+        );
+        assert_eq!(
+            options.text_compositing,
+            super::WindowTextCompositing::Linear
+        );
+        let browser = options.with_browser_text().clamped();
+        assert_eq!(
+            browser.text_coverage_policy,
             WindowTextCoveragePolicy::Perceptual
         );
+        assert_eq!(browser.text_compositing, super::WindowTextCompositing::Srgb);
+        assert!(!browser.use_system_text_smoothing);
         assert_eq!(options.text_subpixel_order, WindowTextSubpixelOrder::None);
     }
 }

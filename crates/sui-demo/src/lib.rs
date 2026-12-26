@@ -3497,8 +3497,9 @@ mod tests {
         );
         assert_eq!(
             options.text_coverage_policy.normalized(),
-            sui::WindowTextCoveragePolicy::Perceptual
+            sui::WindowTextCoveragePolicy::Linear
         );
+        assert_eq!(options.text_compositing, sui::TextCompositing::Linear);
     }
 
     #[test]

@@ -69,12 +69,14 @@ impl Ramp {
             }),
             start: [x, y],
             projection: [dx / l2, dy / l2],
-            stops: [packed(a.color)?, packed(a.shader_params4)?],
+            stops: [packed(a.color)? as f32, packed(a.shader_params4)? as f32],
         })
     }
 
     fn encode(&self, g: &mut TextAtlasInstance, last_ink: &mut Option<([f32; 3], f32)>) {
-        if g.coverage_parameter != SAMPLE_BACKDROP
+        // A gradient needs the parameter slot. Leave parameterized
+        // coverage curves on the general destination-sampling path.
+        if !matches!(g.coverage_flags[2] & 7, 0 | 3 | 7)
             || g.x_axis[1] != 0.
             || g.y_axis[0] != 0.
             || g.x_axis[0] == 0.
@@ -103,7 +105,7 @@ impl Ramp {
         g.coverage_parameter = match *last_ink {
             Some((previous, packed)) if previous == rgb => packed,
             _ => {
-                let packed = pack_background(Color::linear_rgba(red, green, blue, 1.));
+                let packed = pack_background(Color::linear_rgba(red, green, blue, 1.)) as f32;
                 *last_ink = Some((rgb, packed));
                 packed
             }
@@ -118,6 +120,7 @@ impl Ramp {
         g.coverage_flags[0] = sx[0];
         g.coverage_flags[1] = sx[1];
         g.layer |= u32::from((dy * 32767.).round() as i16 as u16) << 16;
+        g.coverage_flags[2] &= !SAMPLE_BACKDROP;
         g.coverage_flags[3] = GRADIENT_MASK;
     }
 }
@@ -126,6 +129,8 @@ impl Ramp {
 const GRADIENT_MASK: u8 = 2;
 
 pub(crate) fn resolve_simple_gradients(draw_ops: &mut DrawOpArena, fb: (u32, u32)) {
+    // Compute a ramp only when a glyph actually needs an sRGB backdrop.
+    let mut candidate = None;
     let mut ramp: Option<Ramp> = None;
     let mut last_ink = None;
     // Only consecutive text draws can share the known ramp. Any other
@@ -134,10 +139,18 @@ pub(crate) fn resolve_simple_gradients(draw_ops: &mut DrawOpArena, fb: (u32, u32
         let span = op.vertices.range();
         let range = span.start as usize..span.end as usize;
         if op.kind == DrawOpKind::TextAtlas {
-            if let Some(r) = &ramp {
-                for g in &mut draw_ops.text_instances[range] {
-                    r.encode(g, &mut last_ink);
+            if candidate.is_none() && ramp.is_none() {
+                continue;
+            }
+            for g in &mut draw_ops.text_instances[range] {
+                if !g.needs_backdrop() {
+                    continue;
                 }
+                if let Some(vertices) = candidate.take() {
+                    ramp = Ramp::new(vertices, fb);
+                }
+                let Some(ramp) = &ramp else { break };
+                ramp.encode(g, &mut last_ink);
             }
         } else if op.kind == DrawOpKind::GradientRect
             && op.clip_rect.is_none()
@@ -145,8 +158,10 @@ pub(crate) fn resolve_simple_gradients(draw_ops: &mut DrawOpArena, fb: (u32, u32
                 .clip_paths
                 .is_empty()
         {
-            ramp = Ramp::new(&draw_ops.scene_vertices[range], fb);
+            candidate = Some(&draw_ops.scene_vertices[range]);
+            ramp = None;
         } else {
+            candidate = None;
             ramp = None;
         }
     }

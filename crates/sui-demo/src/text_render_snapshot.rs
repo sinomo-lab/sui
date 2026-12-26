@@ -6,7 +6,7 @@ use sui::{
     Application, Color, Constraints, Event, FontHandle, MeasureCtx, PaintCtx, Point, Rect,
     SemanticsCtx, SemanticsNode, SemanticsRole, Size, TextRenderCoveragePolicy, TextRenderPolicy,
     TextStyle, Widget, WindowBuilder, WindowEvent, WindowRenderOptions, WindowStemDarkening,
-    WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder,
+    WindowTextCompositing, WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder,
     set_window_render_options,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -261,10 +261,12 @@ fn render_options() -> WindowRenderOptions {
     }
 
     if let Ok(value) = env::var("SUI_TEXT_COMPARE_COVERAGE") {
-        let policy = if value.eq_ignore_ascii_case("perceptual")
-            || value.eq_ignore_ascii_case("browser")
+        let policy = if value.eq_ignore_ascii_case("browser")
             || value.eq_ignore_ascii_case("browser-like")
         {
+            options = options.with_browser_text();
+            None
+        } else if value.eq_ignore_ascii_case("perceptual") {
             Some(WindowTextCoveragePolicy::Perceptual)
         } else if value.eq_ignore_ascii_case("linear") {
             Some(WindowTextCoveragePolicy::Linear)
@@ -284,6 +286,14 @@ fn render_options() -> WindowRenderOptions {
         if let Some(policy) = policy {
             options = options.with_text_coverage_policy(policy);
         }
+    }
+
+    if let Ok(value) = env::var("SUI_TEXT_COMPARE_COMPOSITING") {
+        options = options.with_text_compositing(match value.to_ascii_lowercase().as_str() {
+            "linear" => WindowTextCompositing::Linear,
+            "srgb" => WindowTextCompositing::Srgb,
+            _ => panic!("expected SUI_TEXT_COMPARE_COMPOSITING linear/srgb"),
+        });
     }
 
     if let Ok(value) = env::var("SUI_TEXT_COMPARE_SUBPIXEL_ORDER") {

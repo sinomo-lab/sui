@@ -109,6 +109,9 @@ fn apply_render_options(
     renderer.set_runtime_text_coverage_policy_override(
         render_options.map(|options| map_window_text_coverage_policy(options.text_coverage_policy)),
     );
+    renderer.set_runtime_text_compositing_override(
+        render_options.map(|options| options.text_compositing),
+    );
     renderer.set_runtime_text_subpixel_order_override(
         render_options.map(|options| options.text_subpixel_order),
     );

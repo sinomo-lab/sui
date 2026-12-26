@@ -3058,6 +3058,12 @@ pub struct JsRenderOptions {
     pub feather_width: Option<f64>,
     #[napi(js_name = "opticalTextAlignment")]
     pub optical_text_alignment: Option<bool>,
+    #[napi(js_name = "textCoverage")]
+    pub text_coverage: Option<String>,
+    #[napi(js_name = "textCompositing")]
+    pub text_compositing: Option<String>,
+    #[napi(js_name = "useSystemTextSmoothing")]
+    pub use_system_text_smoothing: Option<bool>,
     #[napi(js_name = "outputColorPrimaries")]
     pub output_color_primaries: Option<String>,
     #[napi(js_name = "dynamicRange")]
@@ -3087,6 +3093,13 @@ impl TryFrom<JsRenderOptions> for BindingRenderOptions {
             value.sdr_content_brightness_nits.unwrap_or(203.0) as f32,
             value.use_system_sdr_brightness.unwrap_or(true),
         )
+        .and_then(|options| {
+            options.with_text_rendering(
+                value.text_coverage.as_deref().unwrap_or("linear"),
+                value.text_compositing.as_deref().unwrap_or("linear"),
+                value.use_system_text_smoothing.unwrap_or(true),
+            )
+        })
         .map_err(napi_invalid_arg)
     }
 }

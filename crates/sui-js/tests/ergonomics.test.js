@@ -96,3 +96,15 @@ test("app.once rejects when aborted", async () => {
   controller.abort();
   await assert.rejects(pending, { name: "AbortError" });
 });
+
+test("text coverage and compositing can be configured independently", () => {
+  const app = new sui.App();
+  for (const textCoverage of ["linear", "perceptual"]) {
+    for (const textCompositing of ["linear", "srgb"]) {
+      const options = { textCoverage, textCompositing, useSystemTextSmoothing: false };
+      assert.equal(app.configureRendering(options), app);
+    }
+  }
+  assert.throws(() => app.configureRendering({ textCoverage: "invalid" }), /text_coverage/);
+  assert.throws(() => app.configureRendering({ textCompositing: "invalid" }), /text_compositing/);
+});

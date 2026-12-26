@@ -231,6 +231,35 @@ impl BindingRenderOptions {
         Ok(Self { inner: options })
     }
 
+    /// Configure the glyph mask and compositing space independently.
+    pub fn with_text_rendering(
+        mut self,
+        coverage: &str,
+        compositing: &str,
+        use_system_text_smoothing: bool,
+    ) -> Result<Self, String> {
+        self.inner.text_coverage_policy = match normalized_option_name(coverage).as_str() {
+            "linear" => sui::WindowTextCoveragePolicy::Linear,
+            "perceptual" => sui::WindowTextCoveragePolicy::Perceptual,
+            _ => {
+                return Err(format!(
+                    "text_coverage must be 'linear' or 'perceptual', got '{coverage}'"
+                ));
+            }
+        };
+        self.inner.text_compositing = match normalized_option_name(compositing).as_str() {
+            "linear" => sui::TextCompositing::Linear,
+            "srgb" => sui::TextCompositing::Srgb,
+            _ => {
+                return Err(format!(
+                    "text_compositing must be 'linear' or 'srgb', got '{compositing}'"
+                ));
+            }
+        };
+        self.inner.use_system_text_smoothing = use_system_text_smoothing;
+        Ok(self)
+    }
+
     pub const fn into_sui(self) -> WindowRenderOptions {
         self.inner
     }

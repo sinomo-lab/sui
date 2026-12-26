@@ -139,22 +139,21 @@ impl BindingRuntime {
     #[cfg(feature = "desktop")]
     pub fn capture_png(&mut self, window_id: BindingWindowId) -> Result<Vec<u8>, String> {
         self.drain_ui_tasks()?;
-        let output = self
-            .runtime
-            .render(window_id.into_sui())
-            .map_err(|error| error.to_string())?;
+        let renderer = self
+            .screenshot_renderer
+            .get_or_insert_with(sui::WgpuRenderer::new);
+        // Apply the same per-window paint and output settings as a live
+        // frame, including changes made after the first screenshot.
+        let output =
+            sui_platform::present_window_frame(&mut self.runtime, renderer, window_id.into_sui())
+                .map_err(|error| error.to_string())?
+                .output;
         if output.frame.surface_size.width < 1.0 || output.frame.surface_size.height < 1.0 {
             return Err(
                 "the window has no size to capture; give it one, such as with an initial size"
                     .to_owned(),
             );
         }
-        let renderer = self
-            .screenshot_renderer
-            .get_or_insert_with(sui::WgpuRenderer::new);
-        renderer
-            .render(&output.frame)
-            .map_err(|error| error.to_string())?;
         let image = renderer
             .capture_rgba(window_id.into_sui())
             .map_err(|error| error.to_string())?;

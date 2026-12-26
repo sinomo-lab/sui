@@ -1190,6 +1190,9 @@ class RenderOptions:
         color_management: str = ...,
         sdr_content_brightness_nits: float = ...,
         use_system_sdr_brightness: bool = ...,
+        text_coverage: str = ...,
+        text_compositing: str = ...,
+        use_system_text_smoothing: bool = ...,
     ) -> Self: ...
     @staticmethod
     def hdr() -> RenderOptions: ...

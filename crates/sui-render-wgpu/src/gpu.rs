@@ -946,14 +946,21 @@ pub(crate) struct TextAtlasInstance {
     // See text_atlas.wgsl for the per-instance encoding.
     pub(crate) coverage_flags: [u8; 4],
     pub(crate) coverage_parameter: f32,
-    /// Low 16 bits select the page in atlas `coverage_flags[3]` (0 or 2
-    /// for grayscale, 1 for RGBA). A gradient in mode 2 uses the high bits.
+    /// The low byte selects the atlas page. Encoded compositing stores
+    /// RGB8 paper or the gradient slope in the remaining bits.
     pub(crate) layer: u32,
     /// The draw's rectangular clip; see `NO_CLIP`.
     pub(crate) clip: [f32; 4],
 }
 
+// The remaining three bytes of the page word can carry an sRGB background.
+const _: () = assert!(crate::text::TEXT_ATLAS_MAX_PAGES <= 256);
+
 impl TextAtlasInstance {
+    pub(crate) fn needs_backdrop(&self) -> bool {
+        self.coverage_flags[2] & crate::text_engine::SAMPLE_BACKDROP != 0
+    }
+
     /// This glyph's page across both atlases (see `TextAtlasKind::page_slot`).
     pub(crate) fn atlas_page_slot(&self) -> usize {
         use crate::text::TextAtlasKind;
@@ -962,7 +969,7 @@ impl TextAtlasInstance {
         } else {
             TextAtlasKind::Mask
         };
-        kind.page_slot((self.layer & 0xffff) as usize)
+        kind.page_slot((self.layer & 0xff) as usize)
     }
 
     const ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![

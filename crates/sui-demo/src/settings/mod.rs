@@ -119,6 +119,10 @@ fn text_section(options: &RenderOptions) -> PanelSection {
 pub(crate) fn text_controls(options: &RenderOptions, place: Place) -> Stack {
     rows()
         .with_child(system_text_smoothing_switch(options, place))
+        .with_child(row(
+            TEXT_COMPOSITING_NAME,
+            text_compositing_select(options, place),
+        ))
         .with_child(with_details(
             row(
                 TEXT_COVERAGE_POLICY_NAME,

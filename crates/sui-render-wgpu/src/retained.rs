@@ -1631,7 +1631,10 @@ impl RetainedCompositorState {
                 state
                     .text_render_policy_stack
                     .push(state.text_render_policy);
-                state.text_render_policy = Some(policy.normalized());
+                state.text_render_policy = Some(crate::text_policy::scoped_text_policy(
+                    state.text_render_policy,
+                    *policy,
+                ));
             }
             SceneCommand::PopTextRenderPolicy => {
                 state.text_render_policy = state.text_render_policy_stack.pop().unwrap_or(None);
@@ -2977,6 +2980,7 @@ pub(crate) fn hash_text_render_policy(
         None => 0u8.hash(hasher),
     }
 
+    policy.compositing.hash(hasher);
     match policy.coverage_policy {
         Some(sui_scene::TextRenderCoveragePolicy::Perceptual) => {
             1u8.hash(hasher);

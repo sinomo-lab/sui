@@ -2915,7 +2915,8 @@ impl PyRenderOptions {
         *, feathering=true, feather_width=1.0, optical_text_alignment=true,
         output_color_primaries="auto", dynamic_range="auto", tone_mapping="auto",
         color_management="auto", sdr_content_brightness_nits=203.0,
-        use_system_sdr_brightness=true
+        use_system_sdr_brightness=true,
+        text_coverage="linear", text_compositing="linear", use_system_text_smoothing=true
     ))]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -2928,6 +2929,9 @@ impl PyRenderOptions {
         color_management: &str,
         sdr_content_brightness_nits: f32,
         use_system_sdr_brightness: bool,
+        text_coverage: &str,
+        text_compositing: &str,
+        use_system_text_smoothing: bool,
     ) -> PyResult<Self> {
         BindingRenderOptions::new(
             feathering,
@@ -2940,6 +2944,9 @@ impl PyRenderOptions {
             sdr_content_brightness_nits,
             use_system_sdr_brightness,
         )
+        .and_then(|options| {
+            options.with_text_rendering(text_coverage, text_compositing, use_system_text_smoothing)
+        })
         .map(|inner| Self { inner })
         .map_err(PyValueError::new_err)
     }
@@ -2956,6 +2963,9 @@ impl PyRenderOptions {
             "prefer-hdr",
             203.0,
             true,
+            "linear",
+            "linear",
+            true,
         )
     }
 
@@ -2970,6 +2980,9 @@ impl PyRenderOptions {
             "auto",
             "prefer-wide-gamut",
             203.0,
+            true,
+            "linear",
+            "linear",
             true,
         )
     }

@@ -409,49 +409,19 @@ pub(crate) fn text_coverage_policy_matches_egui_reference_formulas() {
 
 #[test]
 pub(crate) fn perceptual_scalar_coverage_uses_the_portable_mask_table() {
-    assert_eq!(
-        TextCoveragePolicy::default(),
-        TextCoveragePolicy::Perceptual
-    );
-
-    let dark = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::BLACK);
-    let light = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::WHITE);
-    // Raw byte 128 maps to 125 and 143 for black and white ink.
-    let linear = |byte: f32| ((byte / 255. + 0.055) / 1.055).powf(2.4);
-    assert!((dark.apply(0.5) - (1. - linear(130.))).abs() < 1e-5);
-    assert!((light.apply(0.5) - linear(143.)).abs() < 1e-5);
-    assert!(
-        dark.apply(0.5) > 0.5,
-        "dark stems need contrast compensation"
-    );
-    assert!(
-        light.apply(0.5) < 0.5,
-        "light edges must not be brightened twice"
-    );
-    // The same accent needs different compensation on opposite surfaces.
-    let accent = Color::rgba(0.1, 0.5, 0.8, 1.0);
-    let on_white =
-        TextCoveragePolicy::Perceptual.resolved_for_text_background(accent, Some(Color::WHITE));
-    let on_black =
-        TextCoveragePolicy::Perceptual.resolved_for_text_background(accent, Some(Color::BLACK));
-    assert!(on_white.apply(0.5) > on_black.apply(0.5));
-    for text in [
-        Color::BLACK,
-        Color::WHITE,
-        accent,
-        Color::rgba(0.5, 0.5, 0.5, 1.0),
+    assert_eq!(TextCoveragePolicy::default(), TextCoveragePolicy::Linear);
+    assert_eq!(TextCoveragePolicy::default().apply(0.5), 0.5);
+    let policy = TextCoveragePolicy::Perceptual;
+    assert_eq!(policy.apply(0.5), 125. / 255.);
+    for (text, row) in [
+        (Color::BLACK, 0),
+        (Color::WHITE, 7),
+        (Color::rgba(0., 75. / 255., 144. / 255., 1.), 1),
+        (Color::rgba(32. / 255., 64. / 255., 128. / 255., 1.), 2),
     ] {
-        for bg in [Color::BLACK, Color::WHITE, text] {
-            let policy =
-                TextCoveragePolicy::Perceptual.resolved_for_text_background(text, Some(bg));
-            let mut previous = 0.0;
-            for i in 0..=255 {
-                let alpha = policy.apply(i as f32 / 255.0);
-                assert!(alpha.is_finite() && alpha >= previous && alpha <= 1.0);
-                previous = alpha;
-            }
-            assert_eq!(policy.apply(0.0), 0.0);
-            assert_eq!(policy.apply(1.0), 1.0);
+        let resolved = policy.resolved_for_text_color(text);
+        for (i, &value) in crate::text_policy::mask_table()[row].iter().enumerate() {
+            assert_eq!(resolved.apply(i as f32 / 255.), f32::from(value) / 255.);
         }
     }
     assert_eq!(
@@ -644,8 +614,8 @@ fn perceptual_glyph_endpoints_match_cpu_coverage() {
 fn perceptual_text_uses_inherited_backdrop_and_refreshes_when_it_changes() {
     use sui_core::WidgetId;
     use sui_scene::SceneLayer;
-    let mut actual = WgpuRenderer::new();
-    let mut reference = WgpuRenderer::new();
+    let mut actual = WgpuRenderer::new().with_browser_text();
+    let mut reference = WgpuRenderer::new().with_browser_text();
     let foreground = Color::rgba(0.08, 0.49, 0.72, 1.0);
     let window = WindowId::new(9020);
     for background in [
@@ -713,8 +683,8 @@ pub(crate) fn text_subpixel_order_defaults_to_none() {
 fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
     use sui_core::WidgetId;
     use sui_scene::{LayerProperties, SceneLayer, SceneLayerDescriptor, SceneLayerId};
-    let mut actual = WgpuRenderer::new();
-    let mut reference = WgpuRenderer::new();
+    let mut actual = WgpuRenderer::new().with_browser_text();
+    let mut reference = WgpuRenderer::new().with_browser_text();
     let window = WindowId::new(9030);
     let foreground = Color::rgba(0.08, 0.49, 0.72, 1.0);
     let dark = Color::rgba(0.07, 0.09, 0.12, 1.0);
@@ -810,18 +780,21 @@ fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
         )
     };
     let auto = TextRenderPolicy::new();
-    let (perceptual, endpoints, count) = flags(12., 1., 1., auto);
-    assert_eq!((perceptual, endpoints, count), (6, 0xff_ffff as f32, 1));
+    assert_eq!(flags(12., 1., 1., auto), (0, 0., 1));
+    let mask = auto.with_coverage_policy(TextRenderCoveragePolicy::Perceptual);
+    assert_eq!(flags(12., 1., 1., mask), (7, 0., 1));
+    let browser = TextRenderPolicy::browser();
+    assert_eq!(flags(12., 1., 1., browser), (7 | 64, 0., 1));
     assert_eq!(
         flags(
             12.,
             1.,
             1.,
-            auto.with_coverage_policy(TextRenderCoveragePolicy::Linear)
+            browser.with_coverage_policy(TextRenderCoveragePolicy::Linear)
         ),
-        (0, 0., 1)
+        (64, 0., 1)
     );
-    assert_eq!(flags(12., 1., 1., auto), (perceptual, endpoints, 1));
+    assert_eq!(flags(12., 1., 1., auto), (0, 0., 1));
     for (size, dpi, zoom, policy) in [
         (10., 1., 1., auto),
         (13., 1., 1., auto),
@@ -841,7 +814,8 @@ fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
         ),
     ] {
         let (kind, value, _) = flags(size, dpi, zoom, policy);
-        assert_eq!((kind, value), (perceptual, endpoints));
+        assert_eq!((kind, value), (0, 0.));
+        assert_eq!(flags(size, dpi, zoom, browser).0, 7 | 64);
     }
 }
 
@@ -2634,6 +2608,10 @@ pub(crate) fn text_coverage_quality_matrix_capture() {
         }
 
         fn configure(self, renderer: &mut WgpuRenderer) {
+            renderer.set_text_compositing(match self {
+                Self::Linear => crate::TextCompositing::Linear,
+                _ => crate::TextCompositing::Srgb,
+            });
             match self {
                 Self::Linear => {
                     renderer.set_text_render_mode(TextRenderMode::Grayscale);
@@ -3189,7 +3167,7 @@ fn moving_label_instances_match_fresh_glyphs_and_refresh_after_eviction() {
 }
 
 #[test]
-fn moving_colored_text_reuses_only_a_matching_uniform_backdrop() {
+fn moving_grayscale_text_depends_on_the_paper_only_for_srgb_blending() {
     use crate::draw::{DrawOpArena, SceneRasterState};
     let mut fonts = FontRegistry::new();
     let font = FontHandle::new(1);
@@ -3205,56 +3183,60 @@ fn moving_colored_text_reuses_only_a_matching_uniform_backdrop() {
             &fonts,
         )
         .unwrap();
-    let mut engine = TextEngine::new().unwrap();
-    engine.set_text_render_mode(TextRenderMode::Grayscale);
-    let mut state = SceneRasterState::new(&mut DrawOpArena::default());
-    let viewport = Size::new(320.0, 180.0);
-    for (y, width, color, reuse) in [
-        (5.0, 320.0, Color::BLACK, false),
-        (9.5, 320.0, Color::BLACK, true),
-        (14.0, 320.0, Color::WHITE, false),
-        (17.0, 52.0, Color::WHITE, false),
-        (80.0, 320.0, Color::WHITE, false),
-        (90.0, 320.0, Color::WHITE, true),
-    ] {
-        state.text_background = Default::default();
-        state.text_background.observe(
-            &SceneCommand::FillRect {
-                rect: Rect::new(0.0, 0.0, width, 60.0),
-                brush: Color::WHITE.into(),
-            },
-            Transform::IDENTITY,
-            None,
-            true,
-        );
-        let origin = Point::new(4.0, y);
-        let before = engine.glyph_cache_stats();
-        let mut instances = Vec::new();
-        engine
-            .append_text_layout(
-                &mut instances,
-                &state,
-                origin,
-                &layout,
-                Some(color),
-                viewport,
-                2.625,
-            )
-            .unwrap();
-        assert_eq!(before == engine.glyph_cache_stats(), reuse, "at y={y}");
-        let mut reference = Vec::new();
-        engine
-            .append_text_layout_window(
-                &mut reference,
-                &state,
-                origin,
-                &layout,
-                0..layout.lines().len(),
-                Some(color),
-                viewport,
-                2.625,
-            )
-            .unwrap();
-        assert_eq!(instances, reference, "at y={y}");
+    for compositing in [crate::TextCompositing::Linear, crate::TextCompositing::Srgb] {
+        let mut engine = TextEngine::new().unwrap();
+        engine.compositing = compositing;
+        let linear = compositing == crate::TextCompositing::Linear;
+        engine.set_text_render_mode(TextRenderMode::Grayscale);
+        let mut state = SceneRasterState::new(&mut DrawOpArena::default());
+        let viewport = Size::new(320.0, 180.0);
+        for (y, width, color, reuse) in [
+            (5.0, 320.0, Color::BLACK, false),
+            (9.5, 320.0, Color::BLACK, true),
+            (14.0, 320.0, Color::WHITE, false),
+            (17.0, 52.0, Color::WHITE, linear),
+            (80.0, 320.0, Color::WHITE, linear),
+            (90.0, 320.0, Color::WHITE, true),
+        ] {
+            state.text_background = Default::default();
+            state.text_background.observe(
+                &SceneCommand::FillRect {
+                    rect: Rect::new(0.0, 0.0, width, 60.0),
+                    brush: Color::WHITE.into(),
+                },
+                Transform::IDENTITY,
+                None,
+                true,
+            );
+            let origin = Point::new(4.0, y);
+            let before = engine.glyph_cache_stats();
+            let mut instances = Vec::new();
+            engine
+                .append_text_layout(
+                    &mut instances,
+                    &state,
+                    origin,
+                    &layout,
+                    Some(color),
+                    viewport,
+                    2.625,
+                )
+                .unwrap();
+            assert_eq!(before == engine.glyph_cache_stats(), reuse, "at y={y}");
+            let mut reference = Vec::new();
+            engine
+                .append_text_layout_window(
+                    &mut reference,
+                    &state,
+                    origin,
+                    &layout,
+                    0..layout.lines().len(),
+                    Some(color),
+                    viewport,
+                    2.625,
+                )
+                .unwrap();
+            assert_eq!(instances, reference, "at y={y}");
+        }
     }
 }

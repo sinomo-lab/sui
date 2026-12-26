@@ -1791,7 +1791,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_demo_defaults_use_perceptual_text_coverage() {
+    fn dev_demo_defaults_use_linear_text() {
         let options = default_render_options();
 
         assert!(matches!(
@@ -1805,8 +1805,9 @@ mod tests {
         );
         assert_eq!(
             options.text_coverage_policy.normalized(),
-            WindowTextCoveragePolicy::Perceptual
+            WindowTextCoveragePolicy::Linear
         );
+        assert_eq!(options.text_compositing, sui::TextCompositing::Linear);
     }
 
     #[test]
@@ -1822,8 +1823,9 @@ mod tests {
         );
         assert_eq!(
             options.text_coverage_policy.normalized(),
-            WindowTextCoveragePolicy::Perceptual
+            WindowTextCoveragePolicy::Linear
         );
+        assert_eq!(options.text_compositing, sui::TextCompositing::Linear);
     }
 
     fn primary_pointer_event(
@@ -5734,6 +5736,7 @@ final_max_luminance={final_max_luminance}
             SDR_CONTENT_BRIGHTNESS_NAME,
             USE_SYSTEM_SDR_BRIGHTNESS_LABEL,
             HDR_THEME_MODE_NAME,
+            TEXT_COMPOSITING_NAME,
             TEXT_COVERAGE_POLICY_NAME,
             TEXT_HINTING_LABEL,
             TEXT_HINTING_MAX_PPEM_NAME,
@@ -5755,7 +5758,14 @@ final_max_luminance={final_max_luminance}
                 "{label:?} waits for the setting it depends on"
             );
         }
-        // Perceptual, then Linear, then Gamma.
+        choose_in_settings(&window, TEXT_COMPOSITING_NAME, 1)?;
+        let changed = sui::window_render_options(window.id()).unwrap();
+        assert_eq!(changed.text_compositing, sui::TextCompositing::Srgb);
+        assert_eq!(
+            changed.text_coverage_policy,
+            WindowTextCoveragePolicy::Linear
+        );
+        // Linear, then Perceptual, then Gamma.
         choose_in_settings(&window, TEXT_COVERAGE_POLICY_NAME, 2)?;
         assert!(named(&in_settings(TEXT_COVERAGE_GAMMA_NAME))?);
         assert!(matches!(

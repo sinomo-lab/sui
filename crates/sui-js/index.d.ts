@@ -825,6 +825,11 @@ export interface RenderOptions {
   feathering?: boolean;
   featherWidth?: number;
   opticalTextAlignment?: boolean;
+  /** Remap the glyph mask independently of blending. Defaults to linear. */
+  textCoverage?: "linear" | "perceptual";
+  /** Blend in linear light by default. Use srgb for browser-style SDR text. */
+  textCompositing?: "linear" | "srgb";
+  useSystemTextSmoothing?: boolean;
   outputColorPrimaries?: "auto" | "srgb" | "display-p3";
   dynamicRange?: "auto" | "sdr" | "hdr";
   toneMapping?: "auto" | "clamp" | "reinhard";

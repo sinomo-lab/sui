@@ -271,6 +271,9 @@ js_object! {
         feathering: Option<bool> = "feathering",
         feather_width: Option<f64> = "featherWidth",
         optical_text_alignment: Option<bool> = "opticalTextAlignment",
+        text_coverage: Option<String> = "textCoverage",
+        text_compositing: Option<String> = "textCompositing",
+        use_system_text_smoothing: Option<bool> = "useSystemTextSmoothing",
         output_color_primaries: Option<String> = "outputColorPrimaries",
         dynamic_range: Option<String> = "dynamicRange",
         tone_mapping: Option<String> = "toneMapping",
@@ -295,6 +298,13 @@ impl TryFrom<JsRenderOptions> for BindingRenderOptions {
             value.sdr_content_brightness_nits.unwrap_or(203.0) as f32,
             value.use_system_sdr_brightness.unwrap_or(true),
         )
+        .and_then(|options| {
+            options.with_text_rendering(
+                value.text_coverage.as_deref().unwrap_or("linear"),
+                value.text_compositing.as_deref().unwrap_or("linear"),
+                value.use_system_text_smoothing.unwrap_or(true),
+            )
+        })
         .map_err(invalid_arg)
     }
 }

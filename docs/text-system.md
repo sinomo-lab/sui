@@ -391,17 +391,9 @@ singular value to provide sufficient resolution along either axis. Raster size
 is capped at half the atlas page height (1024 ppem with the current atlas) to
 bound allocation during extreme zoom; that case falls back to grayscale.
 
-`TextRenderPolicy` can override render mode, subpixel order, hinting, stem
-darkening, and coverage for a scoped part of a scene. A custom widget brackets
-content with `PaintCtx::push_text_render_policy` and
-`PaintCtx::pop_text_render_policy`.
-
-Window defaults are deliberately conservative:
-
-- slight hinting up to `96.0` ppem;
-- no stem darkening;
-- perceptual grayscale coverage;
-- no explicit LCD subpixel order: windows follow the system's text smoothing.
+Windows default to slight hinting through 96 physical pixels per em, no
+stem darkening, raw coverage and linear-light compositing. System text
+smoothing is enabled with no explicit subpixel order.
 
 Following the system (`WindowRenderOptions::use_system_text_smoothing`, on by
 default) uses Windows ClearType's RGB/BGR orientation and Linux's configured
@@ -417,6 +409,59 @@ show both: text on a solid panel in LCD, text over an image in grayscale.
 Hosts report the preference in `DisplayCapabilities::text_subpixel_order`, so
 it is read again whenever a window's display capabilities are refreshed.
 
+### Coverage and compositing
+
+By default SUI multiplies the raw glyph mask by ink opacity, then blends
+the premultiplied ink in the same linear working space as canvas shapes.
+A half-opaque white glyph interior and a half-opaque white shape over
+black both produce 0.5 linear intensity (about 188 in an 8-bit sRGB PNG).
+Text in HDR and Display P3 scenes retains the same precision and gamut
+as the surrounding paint before the output transform.
+
+Coverage and compositing are independent. Changing either is a paint
+operation. The same raw glyph atlas and text layout can be reused.
+
+| Coverage | Compositing | Effect |
+| --- | --- | --- |
+| `Linear` | `Linear` | Default. Raw glyph coverage and linear-light blending. |
+| `Perceptual` | `Linear` | Browser-style edge weights with linear-light blending. |
+| `Linear` | `Srgb` | Raw glyph coverage with encoded sRGB blending. |
+| `Perceptual` | `Srgb` | Browser-style grayscale text on opaque SDR backgrounds. |
+
+For an application embedded in an HTML page, opt into both settings with
+the window preset. It also turns off the system LCD preference for that
+window. For just the mask correction, leave compositing at its default.
+
+```rust
+use sui::{Application, WindowRenderOptions, WindowTextCoveragePolicy};
+
+let options = WindowRenderOptions::new(false, 0.0);
+let embedded = Application::new().with_window_render_options(options.with_browser_text());
+let corrected = options.with_text_coverage_policy(WindowTextCoveragePolicy::Perceptual);
+```
+
+In a custom widget's paint method use a scope to apply browser matching
+only to a caption. Unspecified settings inherit from the enclosing scope,
+then the window. A pop restores all the previous settings.
+
+```rust
+use sui::{TextCompositing, TextRenderPolicy};
+
+ctx.push_text_render_policy(TextRenderPolicy::browser());
+ctx.draw_text(rect, "Browser caption", style);
+ctx.pop_text_render_policy();
+
+let mask_only = TextRenderPolicy::browser().with_compositing(TextCompositing::Linear);
+```
+
+Direct WGPU renderers expose `with_browser_text()`, `set_text_coverage_policy`
+and `set_text_compositing`. When migrating code that previously used
+`Perceptual` for both steps, select the preset or set `Srgb` explicitly.
+Callers using struct literals should include `text_compositing` on
+`WindowRenderOptions` and `compositing` on `TextRenderPolicy`. The constructors
+supply the new defaults. To keep grayscale rendering even on an LCD display,
+set `with_system_text_smoothing_enabled(false)` on the window.
+
 ### Shared grayscale defaults
 
 Grayscale rendering uses the same light hinting on every platform, including
@@ -426,9 +471,11 @@ fonts requiring native instructions keep their interpreter. Font script and
 style analysis is shared across sizes in a 16-font LRU. Hint instances use a
 separate 16-entry LRU.
 
-SUI uses [Chrome 153.0.8010.12 on Linux](https://github.com/chromium/chromium/blob/153.0.8010.12/DEPS#L340)
-as the reference for **grayscale SDR** text on every platform. This picks
-one policy even when the local browser uses different platform defaults.
+### Browser compatibility
+
+The optional browser preset uses [Chrome 153.0.8010.12 on Linux](https://github.com/chromium/chromium/blob/153.0.8010.12/DEPS#L340)
+as the reference for **grayscale SDR** text on every platform. Local
+browser defaults can vary.
 The links below refer to the Skia revision pinned by that Chromium build.
 
 - The [Chromium build](https://github.com/chromium/chromium/blob/153.0.8010.12/skia/BUILD.gn#L112-L118)
@@ -454,22 +501,25 @@ The links below refer to the Skia revision pinned by that Chromium build.
   resulting RGB back to linear light and supplies a premultiplied source
   that produces that color with SUI's regular blend state.
 
-`TextCoveragePolicy::Perceptual` selects this behavior. `apply` and
-`PerceptualLuminance` evaluate a scalar for neutral gray endpoints and cannot
-represent a general RGB composite. `Linear`, `Gamma`, `CoverageBoost` and
-`TwoCoverageMinusCoverageSq` remain explicit overrides.
+`TextCoveragePolicy::Perceptual` selects the foreground mask. Its
+`resolved_for_text_color(color).apply(coverage)` evaluates the same mask
+on the CPU. `PerceptualLuminance` retains explicit scalar compensation
+between two gray endpoints. `Gamma`, `CoverageBoost` and
+`TwoCoverageMinusCoverageSq` also remap only the mask.
 
+Only encoded compositing needs the SDR destination for grayscale text.
 Opaque solid interiors use paint metadata, including rectangular clips and
-inherited panels. For a glyph fully inside an unclipped opaque two-stop
-gradient in the same batch, the shader can reconstruct the linear ramp
-from its endpoints and direction. For an image, an ambiguous overlap or
-other unresolved paint, the renderer takes a GPU copy of the affected
-area before drawing the text. Adjacent text draws can share that copy. The extra render pass
-can cost time on tile-based GPUs. Transparent targets and external targets
-that cannot supply destination pixels keep the corrected mask for later
-composition. Extended-range colors use linear blending. The
+inherited panels. The shader can reconstruct a two-stop opaque gradient
+under an eligible glyph. Images, ambiguous overlaps and other unresolved
+paint can require a GPU copy of the affected region in an extra pass.
+Adjacent text draws can share one copy. Linear blending needs no copy.
+
+If the destination is transparent or outside SDR, SUI keeps the selected
+coverage and blends in linear light. The same fallback applies to unknown
+backgrounds on targets without copy support. Extended-range ink skips
+the browser correction. Color glyphs keep their own paint. The
 [comparison workflow](text-rendering-benchmarks.md#grayscale-color-comparison)
-separates mask choice, blending and differences in the rasterized outlines.
+measures the four combinations separately.
 
 Swash handles embedded color bitmaps and COLR v0 outlines. For COLR v1,
 Skrifa resolves the paint graph and tiny-skia draws the layers into the
@@ -485,11 +535,11 @@ The table cache holds up to 32 fonts. For both LCD and grayscale, the
 hinting setting and ppem limit are applied before raster-size bucketing,
 and the resolved hinting target is part of the glyph cache identity.
 
-Eligible LCD text uses independent R/G/B corrections modeled on
+Eligible LCD text blends its sampled R/G/B coverages in linear light by
+default. `Perceptual` optionally applies channel corrections modeled on
 [Skia's sRGB mask curve](https://github.com/google/skia/blob/main/src/core/SkMaskGamma.cpp)
-with contrast 1.0, converted for SUI's linear blend target and the actual solid
-backdrop. Background RGB is packed into instance data; color/coverage changes
-share the same raster atlas. The LCD masks sample
+with contrast 1.0. `Srgb` independently adjusts the blend against the known
+opaque backdrop. The LCD masks sample
 physical R/G/B positions in the correct direction (outline offsets have the
 opposite sign to sample positions). BGR swaps the physical channel order.
 Dual-source blending attenuates each destination channel independently. The

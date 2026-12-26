@@ -89,7 +89,7 @@ fn page_shows_each_section_and_what_draws_each_specimen() -> Result<()> {
         "{sizes}"
     );
     assert!(description(&window, SPECIMEN_A_NAME).ends_with("drawn with Linear coverage."));
-    assert!(description(&window, SPECIMEN_B_NAME).ends_with("drawn with Perceptual coverage."));
+    assert!(description(&window, SPECIMEN_B_NAME).ends_with("drawn with Browser grayscale."));
     Ok(())
 }
 
@@ -138,7 +138,7 @@ fn choosing_a_policy_redraws_its_specimen_and_explains_it() -> Result<()> {
     assert!(texts.iter().any(|text| text == POLICIES[4].summary));
     assert!(texts.iter().any(|text| text == POLICIES[4].code));
     // Side B is left alone.
-    assert!(description(&window, SPECIMEN_B_NAME).ends_with("drawn with Perceptual coverage."));
+    assert!(description(&window, SPECIMEN_B_NAME).ends_with("drawn with Browser grayscale."));
 
     let after = specimen.capture_screenshot()?;
     assert_ne!(before, after, "the specimen is drawn with the new policy");
@@ -164,7 +164,7 @@ fn magnify_shows_both_specimens_pixel_for_pixel() -> Result<()> {
     let status = description(&window, MAGNIFIER_NAME);
     assert!(status.starts_with("Captured 2 samples."), "{status}");
     assert!(status.contains("A: Linear coverage ("), "{status}");
-    assert!(status.contains("B: Perceptual coverage ("), "{status}");
+    assert!(status.contains("B: Browser grayscale ("), "{status}");
     Ok(())
 }
 

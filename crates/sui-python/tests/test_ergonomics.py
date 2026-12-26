@@ -1,3 +1,5 @@
+import pytest
+
 import sinomo_ui as sui
 
 
@@ -33,3 +35,20 @@ def test_state_subscription_is_a_context_manager():
     state.set(3)
     assert seen == [2]
     assert "active=False" in repr(subscription)
+
+
+def test_text_coverage_and_compositing_are_independent():
+    app = sui.App()
+    for mask in ("linear", "perceptual"):
+        for blend in ("linear", "srgb"):
+            app.configure_rendering(
+                sui.RenderOptions(
+                    text_coverage=mask,
+                    text_compositing=blend,
+                    use_system_text_smoothing=False,
+                )
+            )
+    with pytest.raises(ValueError, match="text_coverage"):
+        sui.RenderOptions(text_coverage="invalid")
+    with pytest.raises(ValueError, match="text_compositing"):
+        sui.RenderOptions(text_compositing="invalid")

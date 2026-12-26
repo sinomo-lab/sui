@@ -11,6 +11,8 @@ struct VsOut {
     @location(6) @interpolate(flat) atlas_kind: u32,
     @location(7) @interpolate(flat) clip: vec4<f32>,
     @location(8) @interpolate(flat) curve: vec4<f32>,
+    // xyz is the linear backdrop. w is its RGB8 value, or a sentinel below.
+    @location(9) @interpolate(flat) backdrop: vec4<f32>,
 };
 
 @group(1) @binding(0)
@@ -44,6 +46,14 @@ fn unpack_rgb8(packed: f32) -> vec3<f32> {
     return vec3<f32>(vec3<u32>((p >> 16u) & 255u, (p >> 8u) & 255u, p & 255u));
 }
 
+const LINEAR_BLEND = -2.0;
+const SAMPLE_BACKDROP = -1.0;
+
+fn premul_bytes(rgb: vec3<f32>, opacity: f32) -> vec4<f32> {
+    let alpha = round(opacity * 255.0);
+    return vec4<f32>(round(rgb * (alpha / 255.0)), alpha);
+}
+
 @vertex
 fn vs_main(
     @location(0) local_pos: vec2<f32>,
@@ -74,7 +84,10 @@ fn vs_main(
         f32(policy),
         coverage_parameter,
     );
-    out.layer = layer;
+    // The page fits in one byte. On the sRGB path the upper bits
+    // carry the background independently of the mask parameter.
+    out.layer = layer & 255u;
+    out.backdrop.w = LINEAR_BLEND;
     out.uv_min = uv_min;
     out.uv_max = uv_max;
     out.atlas_kind = coverage_flags.w;
@@ -83,35 +96,28 @@ fn vs_main(
         let background = (coverage_parameter % 4096.0) / 4095.0;
         let endpoints = vec2<f32>(foreground, background);
         out.curve = vec4<f32>(endpoints, srgb_to_linear(vec3<f32>(endpoints, 0.0)).xy);
-    } else if policy >= 6u {
-        out.curve.w = f32(coverage_flags.z >> 3u);
-        if policy == 6u {
-            // The LCD flags are unused for grayscale. Carry the decoded
-            // background in their slots and the parameter slot.
-            var fg: vec3<f32>;
-            if out.atlas_kind == 2u {
-                // text_gradient.rs packs the ramp increments as two SNORM16s.
-                let packed = (layer & 0xffff0000u) | coverage_flags.x | (coverage_flags.y << 8u);
-                let local = local_pos + delta / vec2<f32>(x_axis.x, y_axis.y);
-                out.glyph_coords.z = color.z + dot(local, unpack2x16snorm(packed));
-                out.layer = layer & 0xffffu;
-                let first = srgb_to_linear(unpack_rgb8(color.x) / 255.0);
-                out.metadata = vec4<f32>(first.xy, 6.0, first.z);
-                out.curve = vec4<f32>(srgb_to_linear(unpack_rgb8(color.y) / 255.0), out.curve.w);
-                fg = unpack_rgb8(coverage_parameter);
-            } else {
-                fg = round(linear_to_srgb(color.rgb) * 255.0);
-                if coverage_parameter < 0.0 {
-                    out.curve = vec4<f32>(color.rgb, out.curve.w);
-                } else {
-                    let bg = unpack_rgb8(coverage_parameter);
-                    let linear = srgb_to_linear(bg / 255.0);
-                    out.metadata = vec4<f32>(linear.xy, 6.0, linear.z);
-                    out.curve = vec4<f32>(bg, out.curve.w);
-                }
+    } else if policy == 7u {
+        out.curve.w = f32((coverage_flags.z >> 3u) & 7u);
+    }
+    if (coverage_flags.z & 64u) != 0u {
+        if out.atlas_kind == 2u {
+            // text_gradient.rs packs the ramp increments as two SNORM16s.
+            let packed = (layer & 0xffff0000u) | coverage_flags.x | (coverage_flags.y << 8u);
+            let local = local_pos + delta / vec2<f32>(x_axis.x, y_axis.y);
+            out.glyph_coords.z = color.z + dot(local, unpack2x16snorm(packed));
+            out.metadata = vec4<f32>(0.0, 0.0, f32(policy), 0.0);
+            out.backdrop = vec4<f32>(srgb_to_linear(unpack_rgb8(color.x) / 255.0), 0.0);
+            out.curve = vec4<f32>(srgb_to_linear(unpack_rgb8(color.y) / 255.0), out.curve.w);
+            out.color = premul_bytes(unpack_rgb8(coverage_parameter), color.a);
+        } else if (coverage_flags.z & 128u) != 0u {
+            // Keep the original ink until we know if this pixel is SDR.
+            out.backdrop.w = SAMPLE_BACKDROP;
+        } else {
+            let packed = f32(layer >> 8u);
+            out.backdrop = vec4<f32>(srgb_to_linear(unpack_rgb8(packed) / 255.0), packed);
+            if coverage_flags.y == 0u {
+                out.color = premul_bytes(round(linear_to_srgb(color.rgb) * 255.0), color.a);
             }
-            let alpha = round(color.a * 255.0);
-            out.color = vec4<f32>(round(fg * (alpha / 255.0)), alpha);
         }
     }
     return out;
@@ -164,25 +170,29 @@ fn apply_text_coverage(coverage: f32, policy: f32, parameter: f32, curve: vec4<f
 // including the byte rounding of premultiplied source-over. SUI blends in
 // linear light, so a scalar adjustment to alpha alone cannot reproduce RGB.
 fn grayscale_over_color(input: VsOut, coverage: f32) -> vec4<f32> {
-    let mask = mask_byte(coverage, u32(input.curve.w));
-    let src = floor(input.color * ((mask + 1.0) / 256.0));
-    if src.a == 0.0 { return vec4<f32>(0.0); }
-    var bg = input.metadata.xyw;
-    var paper = input.curve.xyz;
+    if coverage <= 0.0 { return vec4<f32>(0.0); }
+    var ink = input.color;
+    var bg = input.backdrop.xyz;
+    var paper: vec3<f32>;
     if input.atlas_kind == 2u {
-        bg = mix(bg, paper, clamp(input.glyph_coords.z, 0.0, 1.0));
+        bg = mix(bg, input.curve.xyz, clamp(input.glyph_coords.z, 0.0, 1.0));
         paper = round(linear_to_srgb(bg) * 255.0);
-    } else if input.metadata.w < 0.0 {
-        // A 1x1 transparent binding is used when there is no destination
-        // to copy. Preserve coverage on transparent and extended targets.
+    } else if input.backdrop.w == SAMPLE_BACKDROP {
+        // A transparent binding also covers targets without copy support.
         let coord = vec2<u32>(input.position.xy) % textureDimensions(text_backdrop);
         let pixel = textureLoad(text_backdrop, vec2<i32>(coord), 0);
         if pixel.a < 1.0 || any(pixel.rgb < vec3<f32>(0.0)) || any(pixel.rgb > vec3<f32>(1.0)) {
-            return vec4<f32>(input.curve.xyz, 1.0) * (src.a / 255.0);
+            return vec4<f32>(ink.rgb, 1.0) * (ink.a * coverage);
         }
+        ink = premul_bytes(round(linear_to_srgb(ink.rgb) * 255.0), ink.a);
         bg = pixel.rgb;
         paper = round(linear_to_srgb(bg) * 255.0);
+    } else {
+        paper = unpack_rgb8(input.backdrop.w);
     }
+    let mask = round(coverage * 255.0);
+    let src = floor(ink * ((mask + 1.0) / 256.0));
+    if src.a == 0.0 { return vec4<f32>(0.0); }
     let encoded = src.rgb + floor(paper * ((256.0 - src.a) / 256.0));
     let blended = srgb_to_linear(encoded / 255.0);
     // Find a common opacity a that keeps the premultiplied source

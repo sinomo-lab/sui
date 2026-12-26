@@ -496,6 +496,7 @@ fn lcd_shader_matches_channel_reference_on_colored_surfaces() {
         let fg = fg.map(|v| f32::from(v) / 255.0);
         let bg = bg.map(|v| f32::from(v) / 255.0);
         renderer.set_text_coverage_policy(TextCoveragePolicy::Perceptual);
+        renderer.set_text_compositing(crate::TextCompositing::Srgb);
         renderer
             .render(&frame(
                 true,

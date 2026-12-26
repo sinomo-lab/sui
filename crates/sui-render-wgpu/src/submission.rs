@@ -98,6 +98,7 @@ impl WgpuRenderer {
         let text_hinting = self.active_text_hinting();
         let stem_darkening = self.active_stem_darkening();
         let text_coverage_policy = self.active_text_coverage_policy();
+        let text_compositing = self.active_text_compositing();
         let lcd_blending_supported = !isolated
             && self
                 .shared
@@ -128,6 +129,7 @@ impl WgpuRenderer {
             text_engine.set_text_hinting(text_hinting);
             text_engine.set_stem_darkening(stem_darkening);
             text_engine.set_text_coverage_policy(text_coverage_policy);
+            text_engine.compositing = text_compositing;
             text_engine.lcd_blending_supported = lcd_blending_supported;
             text_engine.set_diagnostics_enabled(diagnostics_enabled);
             if isolated {
@@ -1153,7 +1155,7 @@ pub(crate) fn cache_draw_ops_internal(
             let range = op.vertices.range();
             draw_ops.text_instances[range.start as usize..range.end as usize]
                 .iter()
-                .any(|g| g.coverage_parameter == crate::text_engine::SAMPLE_BACKDROP)
+                .any(TextAtlasInstance::needs_backdrop)
         };
         let share_pass = passes.last().is_some_and(|pass: &CachedPassBatch| {
             let op_clip = &draw_ops.clip_states[op.clip_state_index];

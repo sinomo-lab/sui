@@ -1,5 +1,5 @@
 //! End-to-end checks of grayscale text color, independent of outline shape.
-use crate::{TextCoveragePolicy, WgpuRenderer, capture::RgbaImage};
+use crate::{TextCompositing, TextCoveragePolicy, WgpuRenderer, capture::RgbaImage};
 use std::sync::Arc;
 use sui_core::{Color, FontHandle, Point, Rect, Size, Transform, Vector, WindowId};
 use sui_scene::{Scene, SceneCommand, SceneFrame};
@@ -56,11 +56,6 @@ fn grid(gpu: &mut WgpuRenderer, samples: &[[u8; 7]], columns: usize, mask: bool)
             },
         }));
     }
-    gpu.set_text_coverage_policy(if mask {
-        TextCoveragePolicy::Linear
-    } else {
-        TextCoveragePolicy::Perceptual
-    });
     gpu.render(&frame).unwrap();
     gpu.capture_last_frame_rgba(frame.window_id).unwrap()
 }
@@ -75,11 +70,19 @@ fn capture_grayscale_color_grid() {
     let bytes = std::fs::read(dir.join("colors.bin")).unwrap();
     let (samples, remainder) = bytes.as_chunks::<7>();
     assert!(remainder.is_empty() && samples.len() == 3200);
+    let capture = |gpu: &mut WgpuRenderer, name: &str, mask| {
+        let image = grid(gpu, samples, 40, mask);
+        std::fs::write(dir.join(format!("{name}.rgba")), image.pixels()).unwrap();
+    };
     let mut gpu = WgpuRenderer::new();
-    for (file, mask) in [("sui.rgba", false), ("mask.rgba", true)] {
-        let image = grid(&mut gpu, samples, 40, mask);
-        std::fs::write(dir.join(file), image.pixels()).unwrap();
-    }
+    capture(&mut gpu, "mask", true);
+    capture(&mut gpu, "linear", false);
+    gpu.set_text_coverage_policy(TextCoveragePolicy::Perceptual);
+    capture(&mut gpu, "perceptual-linear", false);
+    gpu.set_text_compositing(TextCompositing::Srgb);
+    capture(&mut gpu, "sui", false);
+    gpu.set_text_coverage_policy(TextCoveragePolicy::Linear);
+    capture(&mut gpu, "linear-srgb", false);
 }
 
 // Integer reference for Skia's premultiplied A8 blitter. Compare against
@@ -121,6 +124,8 @@ fn grayscale_text_matches_encoded_source_over_for_colored_ink_and_paper() {
     };
     let mut gpu = WgpuRenderer::new();
     let mask = grid(&mut gpu, &samples(255), 12, true);
+    gpu.set_text_coverage_policy(TextCoveragePolicy::Perceptual);
+    gpu.set_text_compositing(TextCompositing::Srgb);
     let check = |gpu: &mut WgpuRenderer| {
         for a in [0, 63, 128, 255] {
             let actual = grid(gpu, &samples(a), 12, false);
@@ -197,7 +202,7 @@ fn perceptual_text_follows_a_nonuniform_backdrop_across_translations_and_clips()
     reference.set_text_coverage_policy(TextCoveragePolicy::Linear);
     reference.render(&paper).unwrap();
     let backdrop = reference.capture_last_frame_rgba(window).unwrap();
-    let mut gpu = WgpuRenderer::new();
+    let mut gpu = WgpuRenderer::new().with_browser_text();
     for (dx, clipped, retained) in [
         (0., false, false),
         (0., false, true),
@@ -252,6 +257,8 @@ fn perceptual_text_follows_a_nonuniform_backdrop_across_translations_and_clips()
             // Making it cross the glyph forces the snapshot path.
             let needs_copy = |frame: &SceneFrame| {
                 let mut engine = crate::text_engine::TextEngine::new().unwrap();
+                engine.compositing = TextCompositing::Srgb;
+                engine.set_text_coverage_policy(TextCoveragePolicy::Perceptual);
                 let ops = crate::tests::support::prepare_with_compositor(
                     frame,
                     &mut engine,
@@ -324,8 +331,8 @@ fn sibling_paint_changes_the_destination_under_a_retained_label() {
         Rect::new(16., 12., 130., 30.),
         text,
     ));
-    let mut gpu = WgpuRenderer::new();
-    let mut direct = WgpuRenderer::new();
+    let mut gpu = WgpuRenderer::new().with_browser_text();
+    let mut direct = WgpuRenderer::new().with_browser_text();
     for color in [Color::BLACK, Color::rgba(0.6, 0.1, 0.8, 1.), Color::WHITE] {
         let mut flat = frame(window, size, font);
         flat.scene.push(SceneCommand::Clear(Color::WHITE));
@@ -442,15 +449,315 @@ fn gradient_rows_keep_the_same_backdrop_batches_across_pixel_positions() {
                 },
             }));
         }
-        let ops = prepare_with_compositor(&f, &mut engine, &mut RetainedCompositorState::default())
-            .unwrap();
-        let batches = crate::submission::prepare_frame_batches(ops, size, (760, 720));
-        assert!(batches.text_instances.len() > 32);
-        let copies = batches
-            .passes
-            .iter()
-            .filter(|p| p.text_backdrop.is_some())
-            .count();
-        assert_eq!(copies, usize::from(mixed));
+        for compositing in [TextCompositing::Linear, TextCompositing::Srgb] {
+            for coverage in [TextCoveragePolicy::Linear, TextCoveragePolicy::Perceptual] {
+                engine.compositing = compositing;
+                engine.set_text_coverage_policy(coverage);
+                let ops = prepare_with_compositor(
+                    &f,
+                    &mut engine,
+                    &mut RetainedCompositorState::default(),
+                )
+                .unwrap();
+                let batches = crate::submission::prepare_frame_batches(ops, size, (760, 720));
+                assert!(batches.text_instances.len() > 32);
+                let copies = batches
+                    .passes
+                    .iter()
+                    .filter(|p| p.text_backdrop.is_some())
+                    .count();
+                assert_eq!(
+                    copies,
+                    usize::from(mixed && compositing == TextCompositing::Srgb)
+                );
+            }
+        }
+    }
+}
+
+// Draw into the normal FP16 working surface. Check linear values before
+// tone mapping, including negative channels from wide-gamut primaries.
+fn swatch(ink: Color, paper: Color) -> SceneFrame {
+    let font = FontHandle::new(9060);
+    let mut f = frame(WindowId::new(9060), Size::new(80., 48.), font);
+    f.scene.push(SceneCommand::Clear(paper));
+    f.scene.push(SceneCommand::DrawText(TextRun {
+        rect: Rect::new(6., 2., 72., 44.),
+        text: "M@".into(),
+        style: TextStyle {
+            font: Some(font),
+            font_size: 32.,
+            line_height: 44.,
+            color: ink,
+            ..TextStyle::default()
+        },
+    }));
+    f
+}
+
+fn linear_pixels(gpu: &mut WgpuRenderer, frame: &SceneFrame) -> Vec<[f32; 4]> {
+    gpu.render(frame).unwrap();
+    gpu.capture_hdr_intermediate_rgba_f32(frame.window_id)
+        .unwrap()
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .to_vec()
+}
+
+#[test]
+fn default_text_uses_linear_source_over_for_sdr_p3_hdr_and_transparency() {
+    let mut gpu = WgpuRenderer::new();
+    assert_eq!(gpu.text_compositing(), TextCompositing::Linear);
+    assert_eq!(gpu.text_coverage_policy(), TextCoveragePolicy::Linear);
+    let mask = linear_pixels(&mut gpu, &swatch(Color::WHITE, Color::TRANSPARENT));
+    assert!(mask.iter().any(|p| p[3] == 1.));
+    assert!(mask.iter().any(|p| (0.2..0.8).contains(&p[3])));
+    let p3 = Color::display_p3(1., 0., 0., 0.62);
+    let hdr = Color::linear_rgba(3.5, 1.25, 0.125, 0.6);
+    let ink = Color::rgba(0.9, 0.3, 0.05, 0.5);
+    for (fg, bg) in [
+        (Color::rgba(1., 1., 1., 0.5), Color::BLACK),
+        (ink, Color::rgba(0.07, 0.58, 0.83, 1.)),
+        (ink, Color::TRANSPARENT),
+        (ink, Color::rgba(0.25, 0.47, 0.73, 0.38)),
+        (p3, Color::TRANSPARENT),
+        (p3, Color::linear_display_p3(0., 0.8, 1., 1.)),
+        (hdr, Color::BLACK),
+        (ink, Color::linear_rgba(2.5, 1.25, 0.25, 1.)),
+    ] {
+        let pixels = linear_pixels(&mut gpu, &swatch(fg, bg));
+        let [r, g, b, a] = crate::output::shader_color(fg);
+        let [x, y, z, w] = crate::output::shader_color(bg);
+        for (i, (pixel, m)) in pixels.iter().zip(&mask).enumerate() {
+            let alpha = m[3] * a;
+            let source = [r, g, b, 1.];
+            let paper = [x, y, z, 1.];
+            for k in 0..4 {
+                let expected = source[k] * alpha + paper[k] * w * (1. - alpha);
+                assert!(
+                    (pixel[k] - expected).abs() <= 0.002 * expected.abs().max(1.),
+                    "ink {fg:?}, paper {bg:?} at {i} channel {k} got {} expected {expected}",
+                    pixel[k]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn masks_and_compositing_are_independent_and_reuse_the_atlas() {
+    let mut gpu = WgpuRenderer::new();
+    gpu.set_runtime_diagnostics_enabled(true);
+    let mask_frame = swatch(Color::WHITE, Color::TRANSPARENT);
+    let raw = linear_pixels(&mut gpu, &mask_frame);
+    let fg = [255, 255, 0];
+    let bg = [0, 0, 255];
+    let ink = Color::rgba(1., 1., 0., 128. / 255.);
+    let mut f = swatch(ink, Color::rgba(0., 0., 1., 1.));
+    f.font_registry = mask_frame.font_registry.clone();
+    let mut check = |policy: TextCoveragePolicy, compositing| {
+        gpu.set_text_coverage_policy(policy);
+        gpu.set_text_compositing(compositing);
+        let pixels = linear_pixels(&mut gpu, &f);
+        let stats = gpu.last_frame_stats(f.window_id).unwrap();
+        assert_eq!(stats.text_atlas_miss_count, 0);
+        assert_eq!(stats.text_atlas_upload_bytes, 0);
+        let resolved = policy.resolved_for_text_color(ink);
+        for (pixel, mask) in pixels.iter().zip(&raw) {
+            // Recover the exact atlas byte from the FP16 reference.
+            let coverage = resolved.apply((mask[3] * 255.).round() / 255.);
+            let a = coverage * (128. / 255.);
+            let expected = match compositing {
+                TextCompositing::Linear => [a, a, 1. - a],
+                TextCompositing::Srgb => {
+                    reference_over_rgb(fg, 128, bg, (coverage * 255.).round() as u8).map(|v| {
+                        Color::rgba(v as f32 / 255., 0., 0., 1.)
+                            .to_linear_srgb()
+                            .red
+                    })
+                }
+            };
+            for k in 0..3 {
+                assert!(
+                    (pixel[k] - expected[k]).abs() < 0.002,
+                    "{policy:?} {compositing:?} at {mask:?} got {pixel:?} expected {expected:?}"
+                );
+            }
+        }
+    };
+    for policy in [
+        TextCoveragePolicy::Linear,
+        TextCoveragePolicy::Perceptual,
+        TextCoveragePolicy::Gamma(1.5),
+        TextCoveragePolicy::CoverageBoost(0.4),
+        TextCoveragePolicy::TwoCoverageMinusCoverageSq,
+    ] {
+        check(policy, TextCompositing::Linear);
+        check(policy, TextCompositing::Srgb);
+    }
+    check(TextCoveragePolicy::Linear, TextCompositing::Linear);
+}
+
+#[test]
+fn nested_text_scopes_override_one_setting_and_restore_the_outer_policy() {
+    use sui_core::WidgetId;
+    use sui_scene::{SceneLayer, TextRenderCoveragePolicy, TextRenderPolicy};
+    let mut gpu = WgpuRenderer::new();
+    let mut f = swatch(Color::rgba(1., 1., 0., 0.5), Color::rgba(0., 0., 1., 1.));
+    let label = f.scene.commands()[1].clone();
+    let paper = f.scene.commands()[0].clone();
+    let mut baseline = Vec::new();
+    for policy in [
+        TextRenderPolicy::new(),
+        TextRenderPolicy::browser(),
+        TextRenderPolicy::browser().with_compositing(TextCompositing::Linear),
+        TextRenderPolicy::browser().with_coverage_policy(TextRenderCoveragePolicy::Linear),
+    ] {
+        f.scene = [
+            paper.clone(),
+            SceneCommand::PushTextRenderPolicy { policy },
+            label.clone(),
+            SceneCommand::PopTextRenderPolicy,
+        ]
+        .into_iter()
+        .collect();
+        baseline.push(linear_pixels(&mut gpu, &f));
+    }
+    assert_ne!(baseline[0], baseline[2]);
+    assert_ne!(baseline[1], baseline[3]);
+    let at = |row: u32| {
+        let dy = 48. * row as f32;
+        let mut scene = Scene::new();
+        scene.push(SceneCommand::PushTransform {
+            transform: Transform::translation(0., dy),
+        });
+        scene.push(label.clone());
+        scene.push(SceneCommand::PopTransform);
+        SceneCommand::Layer(SceneLayer::new(
+            WidgetId::new(100 + u64::from(row)),
+            Rect::new(0., dy, 80., 48.),
+            scene,
+        ))
+    };
+    f.viewport.height = 48. * 5.;
+    f.surface_size = f.viewport;
+    let push = |policy| SceneCommand::PushTextRenderPolicy { policy };
+    f.scene = [
+        paper,
+        push(TextRenderPolicy::browser()),
+        at(0),
+        push(TextRenderPolicy::new().with_compositing(TextCompositing::Linear)),
+        at(1),
+        SceneCommand::PopTextRenderPolicy,
+        push(TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Linear)),
+        at(2),
+        SceneCommand::PopTextRenderPolicy,
+        at(3),
+        SceneCommand::PopTextRenderPolicy,
+        at(4),
+    ]
+    .into_iter()
+    .collect();
+    let pixels = linear_pixels(&mut gpu, &f);
+    for (i, expected) in [1, 2, 3, 1, 0].into_iter().enumerate() {
+        let row = &pixels[i * 80 * 48..(i + 1) * 80 * 48];
+        assert!(
+            row.iter()
+                .zip(&baseline[expected])
+                .all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002)),
+            "row {i}"
+        );
+    }
+}
+
+#[test]
+fn changing_window_text_compositing_refreshes_a_cached_shader_input() {
+    let mut gpu = WgpuRenderer::new();
+    let mut f = swatch(Color::rgba(1., 1., 1., 0.5), Color::BLACK);
+    let child = std::mem::take(&mut f.scene);
+    f.scene.push(SceneCommand::DrawCustomShader {
+        rect: Rect::from_origin_size(Point::ZERO, f.viewport),
+        shader: sui_scene::Shader::new("fn shade(uv:vec2f)->vec4f {return sample_child(uv);}"),
+        input: Some(Arc::new(child)),
+    });
+    for (mode, peak) in [
+        (None, 0.5),
+        (Some(TextCompositing::Srgb), 0.21586),
+        (None, 0.5),
+    ] {
+        gpu.set_runtime_text_compositing_override(mode);
+        let pixels = linear_pixels(&mut gpu, &f);
+        let max = pixels.iter().map(|p| p[0]).fold(0_f32, f32::max);
+        assert!((max - peak).abs() < 0.002, "{mode:?} max {max}");
+        assert_eq!(
+            gpu.last_frame_stats(f.window_id)
+                .unwrap()
+                .shader_input_renders,
+            1
+        );
+    }
+}
+
+#[test]
+fn srgb_preserves_linear_results_when_ink_or_paper_is_outside_opaque_sdr() {
+    use sui_scene::{Brush, GradientStop};
+    let mut gpu = WgpuRenderer::new();
+    let accent = Color::rgba(0.97, 0.36, 0.28, 0.413);
+    let hdr = Color::linear_rgba(3.0, 0.75, 0.08, 1.);
+    let p3 = Color::display_p3(0., 1., 0., 1.);
+    for (ink, paper) in [
+        (accent, Color::TRANSPARENT),
+        (accent, Color::rgba(0.2, 0.3, 0.5, 0.62)),
+        (accent, hdr),
+        (accent, p3),
+        (hdr, Color::BLACK),
+        (p3, Color::WHITE),
+    ] {
+        let solid = swatch(ink, paper);
+        let mut gradient = solid.clone();
+        gradient.scene = [
+            SceneCommand::Clear(Color::TRANSPARENT),
+            SceneCommand::FillRect {
+                rect: Rect::from_origin_size(Point::ZERO, solid.viewport),
+                brush: Brush::LinearGradient {
+                    start: Point::ZERO,
+                    end: Point::new(80., 48.),
+                    stops: vec![
+                        GradientStop {
+                            offset: 0.,
+                            color: paper,
+                        },
+                        GradientStop {
+                            offset: 1.,
+                            color: paper,
+                        },
+                    ],
+                },
+            },
+            solid.scene.commands()[1].clone(),
+        ]
+        .into_iter()
+        .collect();
+        for f in [&solid, &gradient] {
+            for mask in [
+                TextCoveragePolicy::Linear,
+                TextCoveragePolicy::Perceptual,
+                TextCoveragePolicy::Gamma(2.),
+            ] {
+                gpu.set_text_coverage_policy(mask);
+                gpu.set_text_compositing(TextCompositing::Linear);
+                let reference = linear_pixels(&mut gpu, f);
+                gpu.set_text_compositing(TextCompositing::Srgb);
+                let pixels = linear_pixels(&mut gpu, f);
+                assert!(
+                    pixels
+                        .iter()
+                        .zip(reference)
+                        .all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.002)),
+                    "{ink:?} on {paper:?}, mask {mask:?}"
+                );
+            }
+        }
     }
 }

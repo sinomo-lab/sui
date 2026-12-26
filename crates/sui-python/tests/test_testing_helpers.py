@@ -229,3 +229,26 @@ def test_failed_geometry_callback_reports_error_without_activating_child(excepti
     assert len(exceptions) == 2
     assert str(exceptions[0]) == "broken mask"
     assert "finite" in str(exceptions[1])
+
+
+def test_screenshots_follow_text_compositing_at_startup_and_after_changes():
+    class Ink:
+        name = "Paint"
+
+        def measure(self, constraints):
+            return constraints.clamp(sui.Size(144, 40))
+
+        def paint(self, p):
+            p.fill_bounds(sui.Color(0, 0, 0, 1))
+            p.draw_text(p.bounds, "Swatch", sui.Color(1, 1, 1, 0.5), 25, 40)
+
+    encoded = sui.RenderOptions(feathering=False, text_compositing="srgb")
+    app = sui.App(render_options=encoded)
+    app.window(sui.Window("Ink", size=sui.Size(144, 40)).root(sui.Widget(Ink())))
+    running = app.start()
+    initial = screenshot(running)
+    window = running.window_handle(0)
+    running.set_render_options(window, sui.RenderOptions(feathering=False))
+    assert screenshot(running) != initial
+    running.set_render_options(window, encoded)
+    assert screenshot(running) == initial

@@ -18,6 +18,7 @@ pub(crate) fn default_render_options() -> WindowRenderOptions {
             TextHinting::None => WindowTextHinting::None,
             TextHinting::Slight { max_ppem } => WindowTextHinting::Slight { max_ppem },
         })
+        .with_text_compositing(renderer.text_compositing())
         .with_text_coverage_policy(match renderer.text_coverage_policy().normalized() {
             TextCoveragePolicy::Perceptual | TextCoveragePolicy::PerceptualLuminance { .. } => {
                 WindowTextCoveragePolicy::Perceptual

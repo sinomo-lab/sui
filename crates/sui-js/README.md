@@ -327,6 +327,25 @@ app.configureRendering({
 theme.setAccent(new sui.Color(0.2, 0.55, 1, 1));
 ```
 
+Text defaults to raw glyph coverage and linear-light blending, like canvas
+shapes. To align an embedded SUI canvas with surrounding HTML text, choose
+the browser mask and sRGB compositing before calling `app.run()`.
+
+```javascript
+app.configureRendering({
+  feathering: false,
+  textCoverage: "perceptual",
+  textCompositing: "srgb",
+  useSystemTextSmoothing: false,
+});
+```
+
+`textCoverage` accepts `"linear"` and `"perceptual"`. `textCompositing` accepts
+`"linear"` and `"srgb"`. They can be combined independently. The smoothing
+switch defaults to true and allows system LCD subpixel rendering. The sRGB
+choice applies to text on opaque SDR backgrounds. Non-text graphics keep
+their normal blend space.
+
 Use `theme.color(...)`/`setColor(...)` for source colors and
 `theme.number(...)`/`setNumber(...)` for spacing, radii, breakpoints, and
 motion durations. Color tokens are the neutral ramp (`window`, `subtle`,

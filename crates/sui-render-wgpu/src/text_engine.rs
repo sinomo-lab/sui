@@ -1,3 +1,4 @@
+use crate::TextCompositing;
 use crate::draw::SceneRasterState;
 use crate::gpu::TextAtlasInstance;
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub(crate) struct TextEngine {
     pub(crate) text_hinting: TextHinting,
     pub(crate) stem_darkening: StemDarkening,
     pub(crate) coverage_policy: TextCoveragePolicy,
+    pub(crate) compositing: TextCompositing,
     pub(crate) lcd_blending_supported: bool,
     pub(crate) diagnostics_enabled: bool,
     pub(crate) glyph_cache_hits: usize,
@@ -134,6 +136,7 @@ impl Default for TextEngine {
             text_hinting: TextHinting::default(),
             stem_darkening: StemDarkening::default(),
             coverage_policy: TextCoveragePolicy::default(),
+            compositing: TextCompositing::default(),
             lcd_blending_supported: false,
             diagnostics_enabled: true,
             glyph_cache_hits: 0,
@@ -153,6 +156,7 @@ pub(crate) struct ResolvedTextRenderPolicy {
     pub(crate) hinting: TextHinting,
     pub(crate) stem_darkening: StemDarkening,
     pub(crate) coverage_policy: TextCoveragePolicy,
+    pub(crate) compositing: TextCompositing,
 }
 
 pub(crate) fn map_text_render_coverage_policy(
@@ -227,6 +231,7 @@ impl TextEngine {
                 hinting: self.text_hinting,
                 stem_darkening: self.stem_darkening,
                 coverage_policy: self.coverage_policy,
+                compositing: self.compositing,
             };
         };
 
@@ -245,6 +250,7 @@ impl TextEngine {
                 .coverage_policy
                 .map(map_text_render_coverage_policy)
                 .unwrap_or(self.coverage_policy),
+            compositing: policy.compositing.unwrap_or(self.compositing),
         }
     }
 
@@ -522,8 +528,8 @@ impl TextEngine {
             );
             let resolution_limited = actual_raster_scale < glyph_raster_scale;
             let requested_ppem = glyph_style.font_size * actual_raster_scale;
-            // Only LCD needs the wider footprint; grayscale looks up its own
-            // background below, so skip this lookup in the default mode.
+            // LCD eligibility needs the entire filter footprint. Ordinary
+            // grayscale blending is independent of the backdrop.
             let lcd_background = if lcd_requested {
                 glyph.glyph.bounds.and_then(|bounds| {
                     // Include the LCD footprint outside the outline's ink bounds.
@@ -592,6 +598,8 @@ impl TextEngine {
             );
             let background = if render_mode == TextRenderMode::LcdSubpixel {
                 lcd_background
+            } else if text_policy.compositing == TextCompositing::Linear {
+                None
             } else {
                 glyph.glyph.bounds.and_then(|bounds| {
                     let bounds = bounds.translate(origin.to_vector());
@@ -632,6 +640,7 @@ impl TextEngine {
                 glyph.glyph.scale,
                 glyph_color,
                 text_policy.coverage_policy,
+                text_policy.compositing,
                 background,
                 &mut colors,
                 raster_transform,
@@ -1440,6 +1449,7 @@ pub(crate) fn append_cached_glyph_atlas(
         glyph.scale,
         color,
         TextCoveragePolicy::Linear,
+        TextCompositing::Linear,
         None,
         &mut GlyphColorMemo::default(),
         transform,
@@ -1466,7 +1476,16 @@ struct CoverageMemo {
     background: Option<Color>,
     lcd: bool,
     policy: TextCoveragePolicy,
-    metadata: (u8, f32),
+    compositing: TextCompositing,
+    metadata: GlyphPaint,
+}
+
+/// Paint-only data, independent of the cached atlas texels.
+#[derive(Debug, Clone, Copy, Default)]
+struct GlyphPaint {
+    flags: u8,
+    parameter: f32,
+    background_rgb: u32,
 }
 
 impl GlyphColorMemo {
@@ -1492,41 +1511,59 @@ impl GlyphColorMemo {
         background: Option<Color>,
         lcd: bool,
         policy: TextCoveragePolicy,
-    ) -> (u8, f32) {
+        compositing: TextCompositing,
+    ) -> GlyphPaint {
+        if policy == TextCoveragePolicy::Linear && compositing == TextCompositing::Linear {
+            return GlyphPaint::default();
+        }
         if let Some(memo) = self.coverage
             && memo.color == color
             && memo.background == background
             && memo.lcd == lcd
             && memo.policy == policy
+            && memo.compositing == compositing
         {
             return memo.metadata;
         }
-        let metadata = if policy != TextCoveragePolicy::Perceptual {
-            coverage_policy_shader_metadata(policy)
-        } else if !self.is_sdr(color)
-            || background.is_some_and(|bg| !crate::text_policy::is_sdr_color(bg))
-        {
-            (0, 0.)
-        } else if let Some(bg) = background.filter(|bg| bg.alpha >= 1.) {
-            let kind = if lcd {
-                LCD_MASK
-            } else {
-                RGB_MASK | (crate::text_policy::mask_row(color) << 3)
-            };
-            (kind, crate::text_policy::pack_background(bg))
-        } else if background.is_none() {
-            (
-                RGB_MASK | (crate::text_policy::mask_row(color) << 3),
-                SAMPLE_BACKDROP,
-            )
-        } else {
-            (A8_MASK | (crate::text_policy::mask_row(color) << 3), 0.)
+        let (flags, parameter) = match policy.normalized() {
+            TextCoveragePolicy::Perceptual if !self.is_sdr(color) => (0, 0.),
+            TextCoveragePolicy::Perceptual if lcd => (LCD_MASK, 0.),
+            TextCoveragePolicy::Perceptual => {
+                (A8_MASK | (crate::text_policy::mask_row(color) << 3), 0.)
+            }
+            TextCoveragePolicy::PerceptualLuminance { text, background } => {
+                // Two 12-bit luminances fit exactly in the f32 instance parameter.
+                (
+                    PERCEPTUAL_MASK,
+                    (text * 4095.0).round() * 4096.0 + (background * 4095.0).round(),
+                )
+            }
+            TextCoveragePolicy::Linear => (0, 0.0),
+            TextCoveragePolicy::Gamma(gamma) => (1, gamma),
+            TextCoveragePolicy::CoverageBoost(amount) => (2, amount),
+            TextCoveragePolicy::TwoCoverageMinusCoverageSq => (3, 0.0),
         };
+        let mut metadata = GlyphPaint {
+            flags,
+            parameter,
+            background_rgb: 0,
+        };
+        if compositing == TextCompositing::Srgb && self.is_sdr(color) {
+            match background {
+                Some(bg) if bg.alpha >= 1. && crate::text_policy::is_sdr_color(bg) => {
+                    metadata.flags |= SRGB_BLEND;
+                    metadata.background_rgb = crate::text_policy::pack_background(bg);
+                }
+                None if !lcd => metadata.flags |= SRGB_BLEND | SAMPLE_BACKDROP,
+                _ => {} // No opaque SDR destination. Keep linear blending.
+            }
+        }
         self.coverage = Some(CoverageMemo {
             color,
             background,
             lcd,
             policy,
+            compositing,
             metadata,
         });
         metadata
@@ -1539,6 +1576,7 @@ fn build_text_atlas_instance(
     glyph_scale: f32,
     color: Color,
     coverage_policy: TextCoveragePolicy,
+    compositing: TextCompositing,
     background: Option<Color>,
     colors: &mut GlyphColorMemo,
     raster_transform: Transform,
@@ -1573,14 +1611,15 @@ fn build_text_atlas_instance(
 
     let atlas_kind = atlas.atlas_kind();
     let atlas_contains_lcd_subpixels = matches!(atlas.color_mode, TextAtlasColorMode::LcdSubpixel);
-    let (coverage_policy_kind, coverage_policy_parameter) = if atlas.is_color {
-        (0, 0.)
+    let paint = if atlas.is_color {
+        GlyphPaint::default()
     } else {
         colors.coverage(
             color,
             background,
             atlas_contains_lcd_subpixels,
             coverage_policy,
+            compositing,
         )
     };
 
@@ -1594,11 +1633,11 @@ fn build_text_atlas_instance(
         coverage_flags: [
             (atlas_contains_lcd_subpixels && allows_lcd_text(raster_transform)) as u8,
             atlas_contains_lcd_subpixels as u8,
-            coverage_policy_kind,
+            paint.flags,
             atlas_kind.shader_index(),
         ],
-        coverage_parameter: coverage_policy_parameter,
-        layer: page_index as u32,
+        coverage_parameter: paint.parameter,
+        layer: (paint.background_rgb << 8) | page_index as u32,
         clip: crate::gpu::NO_CLIP,
     })
 }
@@ -1613,35 +1652,12 @@ pub(crate) fn unpack_unorm16(value: u16) -> f32 {
 }
 
 // The policy occupies the low three bits. The next three select the
-// foreground-dependent mask table. Background RGB fits in the f32 parameter.
+// foreground-dependent mask table. The two high bits control compositing.
 const PERCEPTUAL_MASK: u8 = 4;
 const LCD_MASK: u8 = 5;
-const RGB_MASK: u8 = 6;
+const SRGB_BLEND: u8 = 1 << 6;
 const A8_MASK: u8 = 7;
-// All other policies, including packed RGB, use nonnegative parameters.
-pub(crate) const SAMPLE_BACKDROP: f32 = -1.;
-
-fn coverage_policy_shader_metadata(policy: TextCoveragePolicy) -> (u8, f32) {
-    match policy.normalized() {
-        TextCoveragePolicy::Perceptual => {
-            coverage_policy_shader_metadata(TextCoveragePolicy::PerceptualLuminance {
-                text: 0.0,
-                background: 1.0,
-            })
-        }
-        TextCoveragePolicy::PerceptualLuminance { text, background } => {
-            // Two 12-bit luminances fit exactly in the f32 instance parameter.
-            (
-                PERCEPTUAL_MASK,
-                (text * 4095.0).round() * 4096.0 + (background * 4095.0).round(),
-            )
-        }
-        TextCoveragePolicy::Linear => (0, 0.0),
-        TextCoveragePolicy::Gamma(gamma) => (1, gamma),
-        TextCoveragePolicy::CoverageBoost(amount) => (2, amount),
-        TextCoveragePolicy::TwoCoverageMinusCoverageSq => (3, 0.0),
-    }
-}
+pub(crate) const SAMPLE_BACKDROP: u8 = 1 << 7;
 
 pub(crate) fn allows_lcd_text(transform: Transform) -> bool {
     transform_is_lcd_safe(transform)

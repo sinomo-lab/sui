@@ -7,10 +7,6 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
         return vec4<f32>(srgb_to_linear(sampled.rgb) * alpha, alpha);
     }
 
-    if in.metadata.z == 6.0 {
-        return grayscale_over_color(in, sampled.a);
-    }
-
     // LCD is disabled before atlas preparation without dual-source blending.
     // Fail closed to grayscale if a subpixel atlas instance still arrives;
     // one alpha cannot attenuate destination RGB independently.
@@ -26,6 +22,9 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     }
 
     let coverage = apply_text_coverage(sampled.a, in.metadata.z, in.metadata.w, in.curve);
+    if in.backdrop.w != LINEAR_BLEND {
+        return grayscale_over_color(in, coverage);
+    }
     let alpha = in.color.a * coverage;
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }

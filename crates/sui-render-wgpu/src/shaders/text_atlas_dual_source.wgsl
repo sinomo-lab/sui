@@ -13,12 +13,10 @@ fn dual_source(foreground: vec3<f32>, alpha: vec3<f32>) -> FragmentOutput {
 
 fn lcd_perceptual_coverage(
     raw: vec3<f32>,
-    foreground: vec3<f32>,
-    packed_background: f32
+    foreground: vec3<f32>
 ) -> vec3<f32> {
     let c = clamp(raw, vec3<f32>(0.0), vec3<f32>(1.0));
     let text = linear_to_srgb(foreground);
-    let background = unpack_rgb8(packed_background) / 255.0;
     let guessed_bg = vec3<f32>(1.0) - text;
     let guessed_linear = srgb_to_linear(guessed_bg);
     let a = c + c * (vec3<f32>(1.0)-c) * guessed_linear;
@@ -30,10 +28,17 @@ fn lcd_perceptual_coverage(
             (linear_to_srgb(foreground * a + guessed_linear * (vec3<f32>(1.0) - a)) - guessed_bg) / divisor,
             a, near),
         vec3<f32>(0.0), vec3<f32>(1.0));
-    let bg_linear = srgb_to_linear(background);
+    return select(select(encoded_alpha, vec3<f32>(0.0), c <= vec3<f32>(0.0)),
+                  vec3<f32>(1.0), c >= vec3<f32>(1.0));
+}
+
+fn lcd_srgb_coverage(c: vec3<f32>, foreground: vec3<f32>, backdrop: vec4<f32>) -> vec3<f32> {
+    let text = linear_to_srgb(foreground);
+    let background = unpack_rgb8(backdrop.w) / 255.0;
+    let bg_linear = backdrop.xyz;
     let blend_delta = foreground-bg_linear;
     let same = abs(blend_delta) < vec3<f32>(1e-4);
-    let desired = srgb_to_linear(background+(text-background)*encoded_alpha);
+    let desired = srgb_to_linear(background+(text-background)*c);
     var coverage = clamp(
         select(
             (desired - bg_linear) / select(blend_delta, vec3<f32>(1.0), same),
@@ -52,19 +57,20 @@ fn fs_shade(in: VsOut) -> FragmentOutput {
         return dual_source(srgb_to_linear(sampled.rgb), vec3<f32>(sampled.a * opacity));
     }
 
-    if in.metadata.z == 6.0 {
-        let p = grayscale_over_color(in, sampled.a);
-        return dual_source(p.rgb / max(p.a, 1e-7), vec3<f32>(p.a));
-    }
     if in.metadata.x > 0.5 {
-        if in.metadata.z > 4.5 {
-            return dual_source(in.color.rgb, lcd_perceptual_coverage(sampled.rgb,in.color.rgb,in.metadata.w)*in.color.a);
+        var coverage: vec3<f32>;
+        if in.metadata.z == 5.0 {
+            coverage = lcd_perceptual_coverage(sampled.rgb, in.color.rgb);
+        } else {
+            coverage = vec3<f32>(
+                apply_text_coverage(sampled.r, in.metadata.z, in.metadata.w, in.curve),
+                apply_text_coverage(sampled.g, in.metadata.z, in.metadata.w, in.curve),
+                apply_text_coverage(sampled.b, in.metadata.z, in.metadata.w, in.curve),
+            );
         }
-        let coverage = vec3<f32>(
-            apply_text_coverage(sampled.r, in.metadata.z, in.metadata.w, in.curve),
-            apply_text_coverage(sampled.g, in.metadata.z, in.metadata.w, in.curve),
-            apply_text_coverage(sampled.b, in.metadata.z, in.metadata.w, in.curve),
-        );
+        if in.backdrop.w >= 0.0 {
+            coverage = lcd_srgb_coverage(coverage, in.color.rgb, in.backdrop);
+        }
         return dual_source(in.color.rgb, coverage * in.color.a);
     }
 
@@ -79,6 +85,10 @@ fn fs_shade(in: VsOut) -> FragmentOutput {
     }
 
     let coverage = apply_text_coverage(sampled.a, in.metadata.z, in.metadata.w, in.curve);
+    if in.backdrop.w != LINEAR_BLEND {
+        let p = grayscale_over_color(in, coverage);
+        return dual_source(p.rgb / max(p.a, 1e-7), vec3<f32>(p.a));
+    }
     return dual_source(in.color.rgb, vec3<f32>(coverage * in.color.a));
 }
 

@@ -48,6 +48,7 @@ struct InputSnapshot {
         crate::TextHinting,
         crate::StemDarkening,
         crate::TextCoveragePolicy,
+        crate::TextCompositing,
     ),
     fonts: Option<Weak<FontRegistry>>,
     layouts: Weak<TextLayoutRegistry>,
@@ -112,6 +113,7 @@ impl InputSnapshot {
                 renderer.active_text_hinting(),
                 renderer.active_stem_darkening(),
                 renderer.active_text_coverage_policy(),
+                renderer.active_text_compositing(),
             ),
             fonts: uses_fonts.then(|| Arc::downgrade(&frame.font_registry)),
             layouts: Arc::downgrade(&frame.text_layout_registry),
@@ -140,6 +142,7 @@ impl InputSnapshot {
                             renderer.active_text_hinting(),
                             renderer.active_stem_darkening(),
                             renderer.active_text_coverage_policy(),
+                            renderer.active_text_compositing(),
                         )
             })
             && (self.layouts.as_ptr() == Arc::as_ptr(&frame.text_layout_registry)

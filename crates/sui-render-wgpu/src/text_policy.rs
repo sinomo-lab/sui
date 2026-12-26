@@ -34,6 +34,25 @@ impl FeatheringOptions {
 }
 
 pub use sui_scene::TextRenderMode;
+use sui_scene::TextRenderPolicy;
+
+/// Merge once at the scope boundary. Both packet traversal and direct
+/// drawing must retain the outer choices when a child changes one field.
+pub(crate) fn scoped_text_policy(
+    parent: Option<TextRenderPolicy>,
+    policy: TextRenderPolicy,
+) -> TextRenderPolicy {
+    let parent = parent.unwrap_or_default();
+    let policy = policy.normalized();
+    TextRenderPolicy {
+        render_mode: policy.render_mode.or(parent.render_mode),
+        subpixel_order: policy.subpixel_order.or(parent.subpixel_order),
+        hinting: policy.hinting.or(parent.hinting),
+        stem_darkening: policy.stem_darkening.or(parent.stem_darkening),
+        coverage_policy: policy.coverage_policy.or(parent.coverage_policy),
+        compositing: policy.compositing.or(parent.compositing),
+    }
+}
 
 /// The renderer's name for [`sui_scene::TextRenderHinting`].
 pub type TextHinting = sui_scene::TextRenderHinting;
@@ -89,16 +108,16 @@ fn encoded_rgb(color: Color) -> [u8; 3] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextCoveragePolicy {
-    /// Apply foreground-dependent grayscale mask correction and composite
-    /// each sRGB channel against the underlying color.
-    #[default]
+    /// Apply foreground-dependent browser mask correction. Select
+    /// [`crate::TextCompositing::Srgb`] separately for browser blending.
     Perceptual,
-    /// Scalar coverage for explicit encoded gray endpoints. Use
-    /// [`Self::Perceptual`] for full-color compositing.
+    /// Explicit scalar compensation between two encoded gray endpoints.
     PerceptualLuminance {
         text: f32,
         background: f32,
     },
+    /// Use the rasterizer's actual coverage.
+    #[default]
     Linear,
     Gamma(f32),
     CoverageBoost(f32),
@@ -129,39 +148,28 @@ impl TextCoveragePolicy {
         }
     }
 
-    /// Resolve a scalar policy for use with [`Self::apply`]. This uses
-    /// complementary gray endpoints. Leave [`Self::Perceptual`] unresolved
-    /// when drawing text to let the renderer use the actual RGB background.
+    /// Resolve the foreground mask for scalar evaluation with [`Self::apply`].
+    /// This never involves the color underneath the text.
     pub fn resolved_for_text_color(self, color: Color) -> Self {
-        self.resolved_for_text_background(color, None)
-    }
-
-    pub(crate) fn resolved_for_text_background(
-        self,
-        color: Color,
-        background: Option<Color>,
-    ) -> Self {
         match self.normalized() {
+            Self::Perceptual if !is_sdr_color(color) => Self::Linear,
             Self::Perceptual => {
-                if !is_sdr_color(color) || background.is_some_and(|c| !is_sdr_color(c)) {
-                    return Self::Linear;
-                }
-                let text = encoded_srgb_luminance(color);
+                // Equal endpoints select a mask without a second blend correction.
+                let text = f32::from(expand_level(mask_row(color))) / 255.;
                 Self::PerceptualLuminance {
                     text,
-                    background: background.map(encoded_srgb_luminance).unwrap_or(1.0 - text),
+                    background: text,
                 }
             }
-            policy => policy,
+            other => other,
         }
     }
 
-    /// Evaluate scalar coverage. The default uses black on white here.
-    /// Actual RGB compositing can require a different factor per channel.
+    /// Evaluate the mask alone. Unresolved perceptual coverage assumes black ink.
     pub fn apply(self, coverage: f32) -> f32 {
         let coverage = coverage.clamp(0.0, 1.0);
         match self.normalized() {
-            Self::Perceptual => perceptual_text_coverage(coverage, 0.0, 1.0),
+            Self::Perceptual => perceptual_text_coverage(coverage, 0.0, 0.0),
             Self::PerceptualLuminance { text, background } => {
                 perceptual_text_coverage(coverage, text, background)
             }
@@ -233,22 +241,13 @@ pub(crate) fn lcd_text_coverage(coverage: f32, text: f32, background: f32) -> f3
     ((desired - bg) / (foreground_linear - bg)).clamp(0.0, 1.0)
 }
 
-pub(crate) fn pack_background(color: Color) -> f32 {
+pub(crate) fn pack_background(color: Color) -> u32 {
     let [r, g, b] = encoded_rgb(color).map(u32::from);
-    // Exactly representable as an f32 integer and interpolated flat.
-    ((r << 16) | (g << 8) | b) as f32
+    (r << 16) | (g << 8) | b
 }
 
 pub(crate) fn apply_coverage_boost(coverage: f32, amount: f32) -> f32 {
     coverage + (coverage * (1.0 - coverage) * amount.clamp(0.0, 1.0))
-}
-
-pub(crate) fn encoded_srgb_luminance(color: Color) -> f32 {
-    let linear = color.to_linear_srgb();
-    let red = linear_srgb_to_encoded_unit(linear.red);
-    let green = linear_srgb_to_encoded_unit(linear.green);
-    let blue = linear_srgb_to_encoded_unit(linear.blue);
-    ((0.2126 * red) + (0.7152 * green) + (0.0722 * blue)).clamp(0.0, 1.0)
 }
 
 pub(crate) fn linear_srgb_to_encoded_unit(channel: f32) -> f32 {

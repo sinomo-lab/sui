@@ -3395,6 +3395,30 @@ fn binding_render_options_validate_host_facing_names() {
     )
     .unwrap();
     assert_eq!(options.feather_width(), 0.0);
+    assert_eq!(
+        options.into_sui().text_compositing,
+        sui::TextCompositing::Linear
+    );
+    assert_eq!(
+        options.into_sui().text_coverage_policy,
+        sui::WindowTextCoveragePolicy::Linear
+    );
+    let mask = options
+        .with_text_rendering("perceptual", "linear", true)
+        .unwrap()
+        .into_sui();
+    assert_eq!(
+        mask.text_coverage_policy,
+        sui::WindowTextCoveragePolicy::Perceptual
+    );
+    assert_eq!(mask.text_compositing, sui::TextCompositing::Linear);
+    let browser = options
+        .with_text_rendering("perceptual", "sRGB", false)
+        .unwrap()
+        .into_sui();
+    assert_eq!(browser, options.into_sui().with_browser_text());
+    assert!(options.with_text_rendering("bad", "linear", true).is_err());
+    assert!(options.with_text_rendering("linear", "bad", true).is_err());
     assert!(
         BindingRenderOptions::new(
             true, 1.0, true, "rec2020", "auto", "auto", "auto", 203.0, true,

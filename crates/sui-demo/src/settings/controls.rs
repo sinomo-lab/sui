@@ -4,8 +4,8 @@
 use sui::prelude::*;
 use sui::{
     HdrThemeMode, WindowColorManagementMode, WindowDynamicRangeMode, WindowOutputColorPrimaries,
-    WindowRenderOptions, WindowStemDarkening, WindowTextCoveragePolicy, WindowTextHinting,
-    WindowToneMappingMode,
+    WindowRenderOptions, WindowStemDarkening, WindowTextCompositing, WindowTextCoveragePolicy,
+    WindowTextHinting, WindowToneMappingMode,
 };
 
 use super::options::RenderOptions;
@@ -19,6 +19,7 @@ pub(crate) const SDR_CONTENT_BRIGHTNESS_NAME: &str = "SDR content brightness";
 pub(crate) const USE_SYSTEM_SDR_BRIGHTNESS_LABEL: &str = "Use system SDR brightness";
 pub(crate) const HDR_THEME_MODE_NAME: &str = "HDR theme mode";
 
+pub(crate) const TEXT_COMPOSITING_NAME: &str = "Text compositing";
 pub(crate) const TEXT_COVERAGE_POLICY_NAME: &str = "Coverage policy";
 pub(crate) const TEXT_COVERAGE_GAMMA_NAME: &str = "Coverage gamma";
 pub(crate) const TEXT_HINTING_LABEL: &str = "Slight hinting";
@@ -276,29 +277,48 @@ pub(crate) fn hdr_theme_mode_select(place: Place) -> Select {
         })
 }
 
+pub(crate) fn text_compositing_select(options: &RenderOptions, place: Place) -> Select {
+    option_select(
+        options,
+        place,
+        TEXT_COMPOSITING_NAME,
+        &["Linear light", "sRGB (browser)"],
+        |options| match options.text_compositing {
+            WindowTextCompositing::Linear => 0,
+            WindowTextCompositing::Srgb => 1,
+        },
+        |options, index| {
+            options.text_compositing = match index {
+                1 => WindowTextCompositing::Srgb,
+                _ => WindowTextCompositing::Linear,
+            };
+        },
+    )
+}
+
 pub(crate) fn text_coverage_policy_select(options: &RenderOptions, place: Place) -> Select {
     option_select(
         options,
         place,
         TEXT_COVERAGE_POLICY_NAME,
         &[
-            "Perceptual",
             "Linear",
+            "Perceptual (browser)",
             "Gamma",
             "Coverage boost",
             "2c - c^2",
         ],
         |options| match options.text_coverage_policy.normalized() {
-            WindowTextCoveragePolicy::Perceptual => 0,
-            WindowTextCoveragePolicy::Linear => 1,
+            WindowTextCoveragePolicy::Linear => 0,
+            WindowTextCoveragePolicy::Perceptual => 1,
             WindowTextCoveragePolicy::Gamma(_) => 2,
             WindowTextCoveragePolicy::CoverageBoost(_) => 3,
             WindowTextCoveragePolicy::TwoCoverageMinusCoverageSq => 4,
         },
         |options, index| {
             options.text_coverage_policy = match index {
-                0 => WindowTextCoveragePolicy::Perceptual,
-                1 => WindowTextCoveragePolicy::Linear,
+                0 => WindowTextCoveragePolicy::Linear,
+                1 => WindowTextCoveragePolicy::Perceptual,
                 2 => WindowTextCoveragePolicy::Gamma(text_coverage_gamma(options) as f32),
                 3 => WindowTextCoveragePolicy::CoverageBoost(
                     match options.text_coverage_policy.normalized() {

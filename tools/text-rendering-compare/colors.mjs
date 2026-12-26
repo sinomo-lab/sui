@@ -108,9 +108,29 @@ function identifyMasks(image) {
   };
 }
 
+// Reference for the physical default. Decode the paint colors, blend
+// with opacity times coverage, then encode for the screenshot.
+const linear = Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+function linearBlend(ink, paper, opacity, mask) {
+  const a = opacity * mask / (255 * 255);
+  const v = linear[ink] * a + linear[paper] * (1 - a);
+  return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+}
+
 function compare(chrome, masks, sui, raw, begin, end) {
   let inkChannels = 0, total = 0, peak = 0;
   let edges = 0, error = 0, edgePeak = 0, chromePeak = 0;
+  let channels = 0;
+  const controls = [
+    ['linear', rawLinear, linearBlend, false],
+    ['perceptualLinear', perceptualLinear, linearBlend, true],
+    ['linearSrgb', rawSrgb, blend, false],
+    ['browser', sui, blend, true]
+  ].map(([name, pixels, composite, corrected]) =>
+    ({ name, pixels, composite, corrected, total: 0, max: 0 }));
   for (let i = begin; i < end; i++) {
     const colors = samples[i];
     const index = row(colors);
@@ -124,6 +144,16 @@ function compare(chrome, masks, sui, raw, begin, end) {
           const predicted = m => blend(colors[k], colors[k + 3], colors[6], m);
           const browser = predicted(masks[index][y * 48 + x]);
           chromePeak = Math.max(chromePeak, Math.abs(chrome[p + k] - browser));
+          if (mask > 0) {
+            channels++;
+            for (const control of controls) {
+              const m = control.corrected ? ramps[index][mask] : mask;
+              const expected = control.composite(colors[k], colors[k + 3], colors[6], m);
+              const delta = Math.abs(control.pixels[p + k] - expected);
+              control.max = Math.max(control.max, delta);
+              control.total += delta;
+            }
+          }
           if (mask > 0 && mask < 255 && colors[6]) {
             const delta = Math.abs(sui[p + k] - predicted(ramps[index][mask]));
             edgePeak = Math.max(edgePeak, delta);
@@ -144,6 +174,8 @@ function compare(chrome, masks, sui, raw, begin, end) {
   return {
     samples: end - begin,
     chromeBlendMaxError: chromePeak,
+    compositing: Object.fromEntries(controls.map(({ name, total, max }) =>
+      [name, { mean: total / channels, max, channels }])),
     sameMask: { mean: error / edges, max: edgePeak, channels: edges },
     vsChrome: { mean: total / inkChannels, max: peak, channels: inkChannels }
   };
@@ -165,6 +197,9 @@ const readGrid = name => {
 };
 const sui = readGrid('sui');
 const raw = readGrid('mask');
+const rawLinear = readGrid('linear');
+const perceptualLinear = readGrid('perceptual-linear');
+const rawSrgb = readGrid('linear-srgb');
 const executablePath = process.env.SUI_BROWSER_EXECUTABLE;
 const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : { channel: process.env.SUI_TEXT_COMPARE_BROWSER ?? 'chrome' }),

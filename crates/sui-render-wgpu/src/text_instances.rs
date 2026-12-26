@@ -118,26 +118,29 @@ impl Placement {
         let coverage =
             Coverage::for_label(layout, origin, bounds, state.current_clip_bounds(), scale);
         // A fixed backdrop may intersect only part of a scrolling packet.
-        // Grayscale text samples it per glyph. Only reuse a run if every
-        // glyph with ink bounds sees the same background at this position.
-        let background = match state.text_background.uniform_color() {
-            Some(color) => color,
-            None => {
-                let mut colors =
-                    layout
-                        .glyphs()
-                        .iter()
-                        .filter_map(|glyph| glyph.bounds)
-                        .map(|bounds| {
-                            state
-                                .text_background
-                                .color_under(bounds.translate(origin.to_vector()))
-                        });
-                let first = colors.next()?;
-                if !colors.all(|color| color == first) {
-                    return None;
+        // Only encoded compositing depends on the background under a glyph.
+        let background = if policy.compositing == crate::TextCompositing::Linear {
+            None
+        } else {
+            match state.text_background.uniform_color() {
+                Some(color) => color,
+                None => {
+                    let mut colors =
+                        layout
+                            .glyphs()
+                            .iter()
+                            .filter_map(|glyph| glyph.bounds)
+                            .map(|bounds| {
+                                state
+                                    .text_background
+                                    .color_under(bounds.translate(origin.to_vector()))
+                            });
+                    let first = colors.next()?;
+                    if !colors.all(|color| color == first) {
+                        return None;
+                    }
+                    first
                 }
-                first
             }
         };
         Some(Self {

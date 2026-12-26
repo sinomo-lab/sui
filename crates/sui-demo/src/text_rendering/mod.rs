@@ -14,8 +14,8 @@ use std::{cell::Cell, rc::Rc};
 use sui::Application;
 use sui::prelude::*;
 use sui::{
-    FlexItem, TextRenderCoveragePolicy, TextRenderHinting, TextRenderMode, TextRenderPolicy,
-    TextRenderStemDarkening, TextSubpixelOrder,
+    FlexItem, TextCompositing, TextRenderCoveragePolicy, TextRenderHinting, TextRenderMode,
+    TextRenderPolicy, TextRenderStemDarkening, TextSubpixelOrder,
 };
 
 use crate::app::DemoTextRole;
@@ -66,7 +66,7 @@ const SMALL_TEXT_DARKENING: TextRenderStemDarkening = TextRenderStemDarkening::E
     amount: 0.20,
 };
 
-pub(crate) const POLICIES: [NamedPolicy; 10] = [
+pub(crate) const POLICIES: [NamedPolicy; 11] = [
     NamedPolicy {
         name: "Window settings",
         summary: "No policy of its own: whatever the settings above say.",
@@ -75,15 +75,18 @@ pub(crate) const POLICIES: [NamedPolicy; 10] = [
     },
     NamedPolicy {
         name: "Linear coverage",
-        summary: "Coverage as sampled, without perceptual compensation. Light text on dark looks thin.",
-        code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Linear)",
+        summary: "Use the sampled mask and blend in linear light, like the other shapes on the canvas.",
+        code: "TextRenderPolicy::new()\n    .with_render_mode(TextRenderMode::Grayscale)\n    .with_coverage_policy(TextRenderCoveragePolicy::Linear)\n    .with_compositing(TextCompositing::Linear)",
         policy: Some(
-            TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Linear),
+            TextRenderPolicy::new()
+                .with_render_mode(TextRenderMode::Grayscale)
+                .with_coverage_policy(TextRenderCoveragePolicy::Linear)
+                .with_compositing(TextCompositing::Linear),
         ),
     },
     NamedPolicy {
         name: "Perceptual coverage",
-        summary: "SUI's default: coverage compensated for the text and background colors.",
+        summary: "Correct glyph masks for the foreground color. Keep the window’s compositing setting.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)",
         policy: Some(
             TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Perceptual),
@@ -91,7 +94,7 @@ pub(crate) const POLICIES: [NamedPolicy; 10] = [
     },
     NamedPolicy {
         name: "Perceptual, no hinting",
-        summary: "The default without snapping small text to the pixel grid, for free positioning.",
+        summary: "Use perceptual masks with unhinted outlines.",
         code: "TextRenderPolicy::new()\n    .with_hinting(TextRenderHinting::None)\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)",
         policy: Some(
             TextRenderPolicy::new()
@@ -138,7 +141,7 @@ pub(crate) const POLICIES: [NamedPolicy; 10] = [
     },
     NamedPolicy {
         name: "Perceptual + stem darkening",
-        summary: "The default plus extra stem weight below 18 ppem, without changing layout.",
+        summary: "Add stem weight to the perceptual mask below 18 ppem.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)\n    .with_stem_darkening(TextRenderStemDarkening::Enabled { max_ppem: 18.0, amount: 0.20 })",
         policy: Some(
             TextRenderPolicy::new()
@@ -158,11 +161,17 @@ pub(crate) const POLICIES: [NamedPolicy; 10] = [
                 .with_stem_darkening(SMALL_TEXT_DARKENING),
         ),
     },
+    NamedPolicy {
+        name: "Browser grayscale",
+        summary: "Use the browser mask and blend sRGB channels over opaque SDR backgrounds.",
+        code: "TextRenderPolicy::browser()",
+        policy: Some(TextRenderPolicy::browser()),
+    },
 ];
 
 /// Which of [`POLICIES`] each side of the comparison starts with.
 const POLICY_A: usize = 1;
-const POLICY_B: usize = 2;
+const POLICY_B: usize = 10;
 
 /// The page for a window of its own: its settings start as the window's.
 pub fn build_text_rendering_surface() -> impl Widget {
@@ -383,15 +392,15 @@ fn probes_section() -> impl Widget + use<> {
                 "With hinting, horizontal strokes such as the tops of x-height letters land on whole pixels and look crisper. Without it they can blur across two pixel rows. Magnify a comparison of the same two policies to see it clearly.",
             ))
             .with_child(probe(
-                "Light text on dark keeps its weight",
+                "Blending changes light text on dark",
                 PolicyPair::new(
                     "Coverage on dark probe",
                     ("Linear coverage", fixed(1)),
-                    ("Perceptual coverage", fixed(2)),
+                    ("Browser grayscale", fixed(POLICY_B)),
                     &[12.0, 14.0],
                     DARK,
                 ),
-                "Linear coverage makes light text on a dark background look thinner than dark text on light. Perceptual coverage compensates, so the right side matches the weight of the light specimens above.",
+                "The left uses linear light. The right uses browser-style coverage and sRGB blending. Compare the brightness of the partially covered edge pixels.",
             ))
             .with_child(probe(
                 "Positions between pixels",
