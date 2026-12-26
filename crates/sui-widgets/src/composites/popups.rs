@@ -21,9 +21,7 @@ use crate::composites::toolbars::{
 };
 use crate::controls::cap_resolved_hdr_style;
 use crate::draw::{inset_rect, measure_text, mix_color};
-use crate::frame::{
-    draw_control_frame, draw_focus_ring, physical_pixels, snap_to_pixels, snap_width_to_pixels,
-};
+use crate::frame::{draw_control_frame, draw_focus_ring, physical_pixels};
 use crate::overlay::OverlayAlignment;
 use crate::overlay::OverlayPlacement;
 use crate::overlay::OverlayPlacementRequest;
@@ -826,8 +824,8 @@ impl Widget for TooltipOverlay {
         // The tail is outlined like the bubble: a wider tail in the border
         // color goes under the bubble, then the tail's fill covers the
         // bubble's border where the two meet, leaving one unbroken outline.
-        let tail_bubble = snap_to_pixels(ctx, bubble);
-        let border_width = snap_width_to_pixels(ctx, physical_pixels(ctx, metrics.border_width));
+        let tail_bubble = ctx.snap_rect_to_pixels(bubble);
+        let border_width = ctx.snap_width_to_pixels(physical_pixels(ctx, metrics.border_width));
         if border_width > 0.0 {
             let outline = tooltip_tail(
                 state.trigger_bounds,

@@ -8,6 +8,7 @@ use crate::binding::Binding;
 use crate::composites::forms::{
     set_focus_animation_target, set_hover_animation_target, set_item_press,
 };
+use crate::composites::painting::{HairlineEdge, paint_hairline};
 use crate::controls::draw_icon_glyph;
 use crate::draw::{inset_rect, measure_text, mix_color, rect_center};
 use crate::frame::{draw_control_frame, draw_control_shape, physical_pixels};
@@ -49,7 +50,6 @@ use sui_runtime::WidgetChildren;
 use sui_runtime::WidgetPod;
 use sui_runtime::WidgetPodMutVisitor;
 use sui_runtime::WidgetPodVisitor;
-use sui_scene::StrokeStyle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -596,17 +596,11 @@ impl Widget for Toolbar {
         let bounds = ctx.bounds();
         ctx.fill_bounds(self.background.unwrap_or(palette.surface));
         if self.divider {
-            let divider = match self.axis {
-                Axis::Horizontal => {
-                    Rect::new(bounds.x(), bounds.max_y() - 1.0, bounds.width(), 1.0)
-                }
-                Axis::Vertical => Rect::new(bounds.max_x() - 1.0, bounds.y(), 1.0, bounds.height()),
+            let edge = match self.axis {
+                Axis::Horizontal => HairlineEdge::Bottom,
+                Axis::Vertical => HairlineEdge::Right,
             };
-            ctx.stroke_rect(
-                divider,
-                palette.border.with_alpha(0.85),
-                StrokeStyle::new(1.0),
-            );
+            paint_hairline(ctx, bounds, edge, palette.border.with_alpha(0.85));
         }
         self.children.paint(ctx);
     }
@@ -1436,17 +1430,11 @@ impl Widget for ToolPalette {
         let bounds = ctx.bounds();
         ctx.fill_bounds(self.background.unwrap_or(palette.surface));
         if self.divider {
-            let divider = match self.axis {
-                Axis::Horizontal => {
-                    Rect::new(bounds.x(), bounds.max_y() - 1.0, bounds.width(), 1.0)
-                }
-                Axis::Vertical => Rect::new(bounds.max_x() - 1.0, bounds.y(), 1.0, bounds.height()),
+            let edge = match self.axis {
+                Axis::Horizontal => HairlineEdge::Bottom,
+                Axis::Vertical => HairlineEdge::Right,
             };
-            ctx.stroke_rect(
-                divider,
-                palette.border.with_alpha(0.85),
-                StrokeStyle::new(1.0),
-            );
+            paint_hairline(ctx, bounds, edge, palette.border.with_alpha(0.85));
         }
 
         let selected = self.current_selected();

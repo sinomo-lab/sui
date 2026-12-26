@@ -3042,7 +3042,9 @@ fn web_validation_report(mode: &WebLaunchMode) -> String {
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn web_window_render_options(mode: &WebLaunchMode) -> WindowRenderOptions {
-    WindowRenderOptions::new(true, 1.0)
+    // The renderer already antialiases the edge. Forcing one logical
+    // pixel of feathering would soften aligned borders on HiDPI displays.
+    settings::default_render_options()
         .with_color_management_mode(mode.color_management_mode)
         .with_output_color_primaries(web_output_primaries_for_mode(mode))
         .with_dynamic_range_mode(mode.dynamic_range)
@@ -3473,6 +3475,7 @@ mod tests {
         );
         let options = web_window_render_options(&mode);
 
+        assert!(!options.feathering_enabled);
         assert_eq!(
             options.color_management_mode,
             WindowColorManagementMode::PreferWideGamut

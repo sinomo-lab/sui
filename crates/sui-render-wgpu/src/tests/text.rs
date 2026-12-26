@@ -654,6 +654,146 @@ fn translated_retained_text_resolves_the_backdrop_at_its_presented_position() {
 }
 
 #[test]
+fn small_text_contrast_tracks_physical_size_and_honors_policy_overrides() {
+    let handle = FontHandle::new(9050);
+    let mut frame = SceneFrame::new(WindowId::new(9050), Size::new(160., 64.));
+    Arc::make_mut(&mut frame.font_registry).insert(
+        handle,
+        sui_text::RegisteredFont::from_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec()),
+    );
+    let mut engine = TextEngine::new().unwrap();
+    let mut flags = |size: f32, dpi: f32, zoom: f32, policy| {
+        frame.scale_factor = dpi;
+        frame.surface_size = Size::new(160. * dpi, 64. * dpi);
+        frame.scene = Scene::new();
+        frame.scene.push(SceneCommand::Clear(Color::WHITE));
+        frame.scene.push(SceneCommand::PushTransform {
+            transform: Transform::scale(zoom, zoom),
+        });
+        frame
+            .scene
+            .push(SceneCommand::PushTextRenderPolicy { policy });
+        frame.scene.push(SceneCommand::DrawText(TextRun {
+            rect: Rect::new(8., 4., 80., 24.),
+            text: "A".into(),
+            style: TextStyle {
+                font: Some(handle),
+                font_size: size,
+                line_height: 20.,
+                color: Color::BLACK,
+                ..TextStyle::default()
+            },
+        }));
+        frame.scene.push(SceneCommand::PopTextRenderPolicy);
+        frame.scene.push(SceneCommand::PopTransform);
+        let draw =
+            prepare_with_compositor(&frame, &mut engine, &mut RetainedCompositorState::default())
+                .unwrap();
+        assert_eq!(draw.text_instances.len(), 1);
+        let byte = draw.text_instances[0].coverage_flags[2];
+        (byte & 7, byte >> 3, engine.glyph_cache.len())
+    };
+    let auto = TextRenderPolicy::new();
+    assert_eq!(flags(12., 1., 1., auto), (4, 31, 1));
+    assert_eq!(
+        flags(
+            12.,
+            1.,
+            1.,
+            auto.with_coverage_policy(TextRenderCoveragePolicy::Linear)
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(flags(12., 1., 1., auto), (4, 31, 1));
+    assert_eq!(flags(13., 1., 1., auto).1, 16);
+    assert_eq!(flags(14., 1., 1., auto).1, 0);
+    assert_eq!(flags(8., 1.5, 1., auto).1, 31);
+    assert_eq!(flags(12., 1.25, 1., auto).1, 0);
+    assert_eq!(flags(12., 1., 2., auto).1, 0);
+    assert_eq!(
+        flags(12., 1., 1., auto.with_hinting(TextHinting::None)).1,
+        0
+    );
+    assert_eq!(
+        flags(
+            12.,
+            1.,
+            1.,
+            auto.with_hinting(TextHinting::Slight { max_ppem: 11. })
+        )
+        .1,
+        0
+    );
+    assert_eq!(
+        flags(
+            12.,
+            1.,
+            1.,
+            auto.with_stem_darkening(StemDarkening::Enabled {
+                max_ppem: 16.,
+                amount: 0.1
+            })
+        )
+        .1,
+        0
+    );
+}
+
+#[test]
+fn small_text_contrast_preserves_mask_edges_and_strengthens_midtones_on_gpu() {
+    let font = FontHandle::new(9051);
+    let mut frame = SceneFrame::new(WindowId::new(9051), Size::new(80., 32.));
+    Arc::make_mut(&mut frame.font_registry).insert(
+        font,
+        sui_text::RegisteredFont::from_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec()),
+    );
+    frame
+        .scene
+        .push(SceneCommand::Clear(Color::rgba(0., 0., 0., 0.)));
+    frame.scene.push(SceneCommand::DrawText(TextRun {
+        rect: Rect::new(5., 5., 70., 20.),
+        text: "S".into(),
+        style: TextStyle {
+            font: Some(font),
+            font_size: 12.,
+            line_height: 18.,
+            color: Color::WHITE,
+            ..TextStyle::default()
+        },
+    }));
+    let mut renderer = WgpuRenderer::new();
+    let mut alpha = |policy| {
+        renderer.set_text_coverage_policy(policy);
+        renderer.render(&frame).unwrap();
+        renderer
+            .capture_rgba(frame.window_id)
+            .unwrap()
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect::<Vec<_>>()
+    };
+    let mask = alpha(TextCoveragePolicy::Linear);
+    let result = alpha(TextCoveragePolicy::Perceptual);
+    let base = TextCoveragePolicy::Perceptual.resolved_for_text_color(Color::WHITE);
+    let mut enhanced = false;
+    for (&raw, &actual) in mask.iter().zip(&result) {
+        let c = f32::from(raw) / 255.;
+        let adjusted = c + c * (1. - c) * (0.75 * c - 0.25);
+        let expected = (base.apply(adjusted) * 255.).round() as u8;
+        assert!(
+            actual.abs_diff(expected) <= 2,
+            "mask {raw}: {expected} vs {actual}"
+        );
+        enhanced |= f32::from(actual) > base.apply(c) * 255. + 2.;
+    }
+    assert!(enhanced);
+    assert_eq!(alpha(TextCoveragePolicy::Linear), mask);
+}
+
+#[test]
 pub(crate) fn slight_hinting_enables_below_threshold() {
     let config = TextHinting::Slight { max_ppem: 18.0 };
     assert!(config.should_hint(14.0));

@@ -12,9 +12,7 @@ use crate::{
         keyboard_text, single_line_text,
     },
     editor::{EditorCommand, EditorCommandResult, selection_range},
-    frame::{
-        draw_control_shape, draw_focus_ring, physical_pixels, physical_pixels_at, snap_to_pixels,
-    },
+    frame::{draw_control_shape, draw_focus_ring, physical_pixels, physical_pixels_at},
     overlay::{OverlayPlacement, OverlayPlacementRequest, place_overlay},
     paint_theme_glow, paint_theme_shadow, resolve_luminance_role, resolve_widget_hdr_style,
     selection::{SelectionChange, SelectionClipboardBehavior, SelectionOwnerId, SelectionScope},
@@ -365,7 +363,7 @@ impl Widget for Separator {
     fn paint(&self, ctx: &mut PaintCtx) {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
-        let thickness = physical_pixels(ctx, self.resolved_thickness());
+        let thickness = ctx.snap_width_to_pixels(physical_pixels(ctx, self.resolved_thickness()));
         let line = match self.axis {
             Axis::Horizontal => Rect::new(
                 ctx.bounds().x() + self.inset,
@@ -381,7 +379,7 @@ impl Widget for Separator {
             ),
         };
         ctx.fill(
-            Path::rounded_rect(line, thickness * 0.5),
+            Path::rounded_rect(ctx.snap_rect_to_pixels(line), thickness * 0.5),
             theme.palette.border,
         );
     }
@@ -9899,7 +9897,7 @@ fn draw_choice_control_frame(
 
     if visuals.background.alpha > f32::EPSILON {
         ctx.fill(
-            Path::rounded_rect(snap_to_pixels(ctx, bounds), radius),
+            Path::rounded_rect(ctx.snap_rect_to_pixels(bounds), radius),
             visuals.background,
         );
     }

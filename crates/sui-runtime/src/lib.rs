@@ -4984,6 +4984,14 @@ impl WindowState {
                             }
                         } else {
                             paint_output_widgets.push(node.id);
+                            // Moving an already snapped border by a fraction of a
+                            // device pixel softens it. Recompute only layers that
+                            // actually used the pixel grid in their last paint.
+                            if node.paint_boundary == PaintBoundaryMode::Explicit
+                                && self.graph.pixel_aligned_layers.contains(&node.id)
+                            {
+                                repaint_candidates.insert(node.id);
+                            }
                         }
                     }
                     if delta != Vector::ZERO {
@@ -5918,6 +5926,7 @@ struct WidgetGraph {
     /// The widgets whose layer scrolls what it holds.
     scroll_containers: FxHashSet<WidgetId>,
     position_dependent: FxHashSet<WidgetId>,
+    pixel_aligned_layers: FxHashSet<WidgetId>,
     child_buffers: Vec<Vec<WidgetId>>,
     interaction: interaction::Interaction,
     frame_time: f64,
@@ -5936,6 +5945,8 @@ struct GraphCollectContext {
 #[derive(Default)]
 struct GraphCursor {
     next: usize,
+    // End of the last grid-dependent node in the depth-first traversal.
+    pixel_grid_end: usize,
     inverse_cache: FxHashMap<[u32; 6], Option<Transform>>,
 }
 
@@ -5952,6 +5963,7 @@ impl WidgetGraph {
             overlay_surfaces: FxHashMap::default(),
             scroll_containers: FxHashSet::default(),
             position_dependent: FxHashSet::default(),
+            pixel_aligned_layers: FxHashSet::default(),
             child_buffers: Vec::new(),
             interaction: Default::default(),
             frame_time: 0.0,
@@ -5973,6 +5985,7 @@ impl WidgetGraph {
         self.overlay_surfaces.clear();
         self.scroll_containers.clear();
         self.position_dependent.clear();
+        self.pixel_aligned_layers.clear();
         self.interaction.clear();
         let mut cursor = GraphCursor::default();
         self.collect(
@@ -6392,6 +6405,9 @@ impl WidgetGraph {
 
         let index = cursor.next;
         cursor.next += 1;
+        if pod.painted_on_pixel_grid() {
+            cursor.pixel_grid_end = cursor.next;
+        }
         let snapshot = WidgetNodeSnapshot {
             id,
             widget_name: pod.debug_name(),
@@ -6458,6 +6474,9 @@ impl WidgetGraph {
         };
 
         self.nodes[index].children = children;
+        if emits_layer && cursor.pixel_grid_end > index {
+            self.pixel_aligned_layers.insert(id);
+        }
     }
 
     fn hit_test_node(&self, widget_id: WidgetId, point: HitPoint) -> Option<WidgetId> {

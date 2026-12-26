@@ -47,6 +47,27 @@ Disabling reuse does not schedule a frame or require offscreen painting.
 For a scene export that needs offscreen commands, use
 `ctx.with_full_paint(|ctx| child.paint(ctx))`. Rendering clips still apply.
 
+### Drawing crisp borders
+
+In `paint`, use `ctx.snap_rect_to_pixels(rect)` to align all four edges of a
+box to the nearest physical pixel. Use the same rectangle for the fill and
+inside border. For a centered path stroke, inset the path by half the stroke
+width. Keep the original logical bounds for layout, text, input and semantics.
+
+- `ctx.dpi().hairline_width()` gives the logical width of one device pixel.
+  `paint_hairline` and `paint_border` use this width at every display density.
+- `ctx.snap_width_to_pixels(width)` rounds a positive logical width to a
+  whole number of physical pixels, with a minimum of one. For example, a
+  width of 1.0 becomes two device pixels at 2×.
+
+Snapping accounts for paint translations and leaves scaled, mirrored,
+rotated or skewed geometry alone. Use `WidgetPod::arrange_transformed` for
+transforms that children should see. A raw `ctx.push_transform` applies to
+the drawing commands in that scope. A scroll by a fraction of a device pixel
+can repaint a retained layer that used the grid. Whole-pixel scrolling can
+reuse its drawing. For continuous motion use the original geometry. Layer
+transforms applied after painting can still move an edge between pixels.
+
 ## Tutorial: an Accessible Toggle Pill
 
 This complete leaf widget handles mouse/touch activation, pointer capture,
@@ -157,12 +178,14 @@ impl Widget for TogglePill {
         } else {
             Color::rgba(0.32, 0.34, 0.38, 1.0)
         };
-        ctx.fill_rrect(ctx.bounds(), [18.0; 4], fill);
+        let face = ctx.snap_rect_to_pixels(ctx.bounds());
+        ctx.fill_rrect(face, [18.0; 4], fill);
         if ctx.is_focused() {
+            let width = ctx.snap_width_to_pixels(2.0);
             ctx.stroke_rect(
-                ctx.bounds().inflate(2.0, 2.0),
+                face.inflate(width, width),
                 Color::rgba(0.35, 0.75, 1.0, 1.0),
-                StrokeStyle::new(2.0),
+                StrokeStyle::new(width),
             );
         }
         ctx.label(ctx.bounds(), self.name.clone(), Color::WHITE);

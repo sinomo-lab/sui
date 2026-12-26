@@ -6,7 +6,7 @@ use crate::composites::indicators::{numeric_text_style_if_numeric, text_token_st
 use crate::composites::status::{StatusBadge, paint_status_badge};
 use crate::controls::draw_icon_glyph;
 use crate::draw::{measure_text, mix_color};
-use crate::frame::{draw_control_shape, physical_pixels, snap_to_pixels, stroke_border};
+use crate::frame::{draw_control_shape, physical_pixels, stroke_border};
 use crate::text_align::paint_text;
 use crate::text_align::paint_text_line;
 use crate::text_align::{TextOverflow, paint_text_line_elided};
@@ -60,25 +60,43 @@ pub fn paint_rounded_panel(
     border: Color,
     radius: f32,
 ) {
+    let rect = ctx.snap_rect_to_pixels(rect);
+    let width = ctx.snap_width_to_pixels(1.0);
     paint_rounded_rect(ctx, rect, border, radius);
-    paint_rounded_rect(ctx, rect.inflate(-1.0, -1.0), fill, (radius - 1.0).max(0.0));
+    paint_rounded_rect(
+        ctx,
+        rect.inflate(-width, -width),
+        fill,
+        (radius - width).max(0.0),
+    );
 }
 
+/// Paint one device pixel along the specified inside edge.
 pub fn paint_hairline(ctx: &mut PaintCtx, rect: Rect, edge: HairlineEdge, color: Color) {
-    let line = match edge {
-        HairlineEdge::Top => Rect::new(rect.x(), rect.y(), rect.width(), 1.0),
-        HairlineEdge::Right => Rect::new(rect.max_x() - 1.0, rect.y(), 1.0, rect.height()),
-        HairlineEdge::Bottom => Rect::new(rect.x(), rect.max_y() - 1.0, rect.width(), 1.0),
-        HairlineEdge::Left => Rect::new(rect.x(), rect.y(), 1.0, rect.height()),
-    };
-    ctx.fill_rect(line, color);
+    paint_edges(ctx, rect, &[edge], color);
 }
 
+/// Paint a one-device-pixel border inside the rectangle.
 pub fn paint_border(ctx: &mut PaintCtx, rect: Rect, color: Color) {
-    paint_hairline(ctx, rect, HairlineEdge::Top, color);
-    paint_hairline(ctx, rect, HairlineEdge::Right, color);
-    paint_hairline(ctx, rect, HairlineEdge::Bottom, color);
-    paint_hairline(ctx, rect, HairlineEdge::Left, color);
+    use HairlineEdge::*;
+    paint_edges(ctx, rect, &[Top, Right, Bottom, Left], color);
+}
+
+fn paint_edges(ctx: &mut PaintCtx, rect: Rect, edges: &[HairlineEdge], color: Color) {
+    let rect = ctx.snap_rect_to_pixels(rect);
+    if rect.is_empty() {
+        return;
+    }
+    let width = ctx.dpi().hairline_width();
+    for edge in edges {
+        let line = match edge {
+            HairlineEdge::Top => Rect::new(rect.x(), rect.y(), rect.width(), width),
+            HairlineEdge::Right => Rect::new(rect.max_x() - width, rect.y(), width, rect.height()),
+            HairlineEdge::Bottom => Rect::new(rect.x(), rect.max_y() - width, rect.width(), width),
+            HairlineEdge::Left => Rect::new(rect.x(), rect.y(), width, rect.height()),
+        };
+        ctx.fill_rect(line, color);
+    }
 }
 
 pub(super) fn centered_text_slot(bounds: Rect, center_y: f32, line_height: f32) -> Rect {
@@ -1368,7 +1386,7 @@ pub fn paint_code_panel(
         .max(0.0);
     let border_width = physical_pixels(ctx, theme.metrics.border_width.max(1.0));
 
-    let frame = snap_to_pixels(ctx, rect);
+    let frame = ctx.snap_rect_to_pixels(rect);
     ctx.fill(Path::rounded_rect(frame, radius), fill);
 
     let header_height = style.header_height.clamp(0.0, rect.height());

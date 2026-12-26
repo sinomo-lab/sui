@@ -32,7 +32,7 @@ use crate::controls::draw_icon_glyph;
 #[path = "docking_serde.rs"]
 mod serde_support;
 
-use crate::frame::{snap_to_pixels, snap_width_to_pixels, stroke_border};
+use crate::frame::stroke_border;
 use crate::{DefaultTheme, IconGlyph, WidgetTheme, text_align::paint_text_line};
 
 const MAX_DOCK_DEPTH: usize = 64;
@@ -2922,7 +2922,7 @@ impl DockWorkspace {
             width,
             height,
         );
-        let bounds = snap_to_pixels(ctx, bounds);
+        let bounds = ctx.snap_rect_to_pixels(bounds);
         ctx.fill_rect(bounds, theme.palette.surface_raised.with_alpha(0.96));
         stroke_border(ctx, bounds, 0.0, 1.5, theme.palette.accent);
         let text = self
@@ -3587,7 +3587,7 @@ fn dock_group_semantics_id(parent: WidgetId, location: &DockGroupLocation) -> Wi
 /// that takes the pointer, on whole physical pixels.
 fn splitter_line(ctx: &PaintCtx, splitter: &DockSplitterLayout, width: f32) -> Rect {
     let strip = splitter.bounds;
-    let width = snap_width_to_pixels(ctx, width);
+    let width = ctx.snap_width_to_pixels(width);
     let line = match splitter.axis {
         Axis::Horizontal => Rect::new(
             strip.x() + (strip.width() - width) * 0.5,
@@ -3602,7 +3602,7 @@ fn splitter_line(ctx: &PaintCtx, splitter: &DockSplitterLayout, width: f32) -> R
             width,
         ),
     };
-    snap_to_pixels(ctx, line)
+    ctx.snap_rect_to_pixels(line)
 }
 
 fn dock_splitter_semantics_id(parent: WidgetId, path: &[DockBranch]) -> WidgetId {

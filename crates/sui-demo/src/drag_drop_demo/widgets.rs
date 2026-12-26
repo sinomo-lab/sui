@@ -83,14 +83,18 @@ impl Widget for CardSlot {
     fn paint(&self, ctx: &mut PaintCtx) {
         self.child.paint(ctx);
         let bounds = ctx.bounds();
+        let thickness = ctx.snap_width_to_pixels(3.0);
         let y = match ctx.observe(&self.hint) {
-            CardHint::InsertBefore => bounds.y() + (CARD_GAP - 3.) * 0.5,
-            CardHint::InsertAfter => bounds.max_y() - 3.,
+            CardHint::InsertBefore => bounds.y() + (CARD_GAP - thickness) * 0.5,
+            CardHint::InsertAfter => bounds.max_y() - thickness,
             _ => return,
         };
         let accent = ctx.theme().palette.accent;
         ctx.fill(
-            Path::rounded_rect(Rect::new(bounds.x(), y, bounds.width(), 3.), 1.5),
+            Path::rounded_rect(
+                ctx.snap_rect_to_pixels(Rect::new(bounds.x(), y, bounds.width(), thickness)),
+                thickness * 0.5,
+            ),
             accent,
         );
     }
@@ -212,7 +216,7 @@ impl Widget for CardFrame {
     fn paint(&self, ctx: &mut PaintCtx) {
         let theme = ctx.theme();
         let hint = ctx.observe(&self.hint);
-        let bounds = ctx.bounds();
+        let bounds = ctx.snap_rect_to_pixels(ctx.bounds());
         let shape = Path::rounded_rect(bounds, 10.0);
         let highlighted = matches!(hint, CardHint::Attach | CardHint::Note);
         ctx.fill(
@@ -230,6 +234,7 @@ impl Widget for CardFrame {
         } else {
             (theme.palette.border, 1.0)
         };
+        let width = ctx.snap_width_to_pixels(width);
         ctx.stroke(
             Path::rounded_rect(
                 bounds.inflate(-width * 0.5, -width * 0.5),
@@ -313,7 +318,7 @@ impl Widget for ZoneFrame {
     fn paint(&self, ctx: &mut PaintCtx) {
         let theme = ctx.theme();
         let hover = ctx.observe(&self.hover);
-        let bounds = ctx.bounds();
+        let bounds = ctx.snap_rect_to_pixels(ctx.bounds());
         let (fill, border, width) = match hover {
             DropHover::Idle => (theme.palette.control, theme.palette.border, 1.0),
             DropHover::Accepting(_) => (theme.palette.accent_soft, theme.palette.accent, 2.0),
@@ -324,6 +329,7 @@ impl Widget for ZoneFrame {
             ),
         };
         ctx.fill(Path::rounded_rect(bounds, 10.0), fill);
+        let width = ctx.snap_width_to_pixels(width);
         ctx.stroke(
             Path::rounded_rect(
                 bounds.inflate(-width * 0.5, -width * 0.5),

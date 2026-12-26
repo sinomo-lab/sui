@@ -11,7 +11,9 @@ use crate::composites::forms::{
 use crate::composites::indicators::{
     numeric_text_style_if_numeric, semibold_control_text_style, text_token_style,
 };
-use crate::composites::painting::{EmptyStatePaint, paint_empty_state};
+use crate::composites::painting::{
+    EmptyStatePaint, HairlineEdge, paint_empty_state, paint_hairline,
+};
 use crate::controls::draw_icon_glyph;
 use crate::draw::{inset_rect, measure_text, mix_color};
 use crate::frame::{draw_control_shape, draw_focus_ring, physical_pixels};
@@ -45,7 +47,6 @@ use sui_runtime::Widget;
 use sui_runtime::WidgetPod;
 use sui_runtime::WidgetPodMutVisitor;
 use sui_runtime::WidgetPodVisitor;
-use sui_scene::StrokeStyle;
 use sui_text::TextStyle;
 use sui_text::{TextAlign, TextMeasurement};
 
@@ -1172,11 +1173,7 @@ impl Widget for StatusBar {
         let metrics = theme.metrics;
         let bounds = ctx.bounds();
         ctx.fill_bounds(palette.surface);
-        ctx.stroke_rect(
-            Rect::new(bounds.x(), bounds.y(), bounds.width(), 1.0),
-            palette.border,
-            StrokeStyle::new(theme.metrics.border_width.max(1.0)),
-        );
+        paint_hairline(ctx, bounds, HairlineEdge::Top, palette.border);
 
         let text_style = self.text_style();
         for (index, (segment, rect)) in self
@@ -1190,15 +1187,11 @@ impl Widget for StatusBar {
             }
             if index > 0 {
                 let inset = metrics.status_bar_separator_inset.min(rect.height() * 0.5);
-                ctx.stroke_rect(
-                    Rect::new(
-                        rect.x(),
-                        rect.y() + inset,
-                        1.0,
-                        (rect.height() - inset * 2.0).max(0.0),
-                    ),
+                paint_hairline(
+                    ctx,
+                    rect.inflate(0.0, -inset),
+                    HairlineEdge::Left,
                     palette.border.with_alpha(0.7),
-                    StrokeStyle::new(1.0),
                 );
             }
             let segment_text = segment.text();

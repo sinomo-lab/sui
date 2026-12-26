@@ -4,10 +4,7 @@ use crate::SemanticTone;
 use crate::WidgetTheme;
 use crate::composites::forms::set_hover_animation_target;
 use crate::draw::{inset_rect, mix_color};
-use crate::frame::{
-    draw_control_shape, draw_focus_ring, physical_pixels, snap_to_pixels, snap_width_to_pixels,
-    stroke_border,
-};
+use crate::frame::{draw_control_shape, draw_focus_ring, physical_pixels, stroke_border};
 use crate::{
     GlowTone, ThemeShadow, paint_theme_glow, paint_theme_inset_shadow, paint_theme_shadow,
 };
@@ -347,7 +344,7 @@ impl Widget for Surface {
     fn paint(&self, ctx: &mut PaintCtx) {
         self.theme.follow(ctx);
         let theme = self.resolved_theme();
-        let bounds = snap_to_pixels(ctx, ctx.bounds());
+        let bounds = ctx.snap_rect_to_pixels(ctx.bounds());
         let radius = self.radius.min(bounds.width().min(bounds.height()) * 0.5);
 
         let shadow = match (&self.shadow, self.elevation) {
@@ -371,10 +368,8 @@ impl Widget for Surface {
         } else {
             ctx.fill_rect(bounds, background);
         }
-        let stroke_width = snap_width_to_pixels(
-            ctx,
-            physical_pixels(ctx, theme.metrics.border_width.max(1.0)),
-        );
+        let stroke_width =
+            ctx.snap_width_to_pixels(physical_pixels(ctx, theme.metrics.border_width.max(1.0)));
         if let Some(shadow) = &shadow {
             let (inside, inside_radius) = inside_border(bounds, radius, self.border, stroke_width);
             paint_theme_inset_shadow(ctx, inside, [inside_radius; 4], shadow);

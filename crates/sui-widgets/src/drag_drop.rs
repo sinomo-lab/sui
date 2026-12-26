@@ -544,11 +544,11 @@ impl Widget for DragPreviewOverlay {
         );
 
         ctx.fill_rrect_bordered(
-            rect,
+            ctx.snap_rect_to_pixels(rect),
             [7.0; 4],
             theme.palette.surface_raised.with_alpha(0.96),
             Border {
-                width: 1.0,
+                width: ctx.snap_width_to_pixels(1.0),
                 color: theme.palette.border.with_alpha(0.72),
             },
         );
@@ -1153,8 +1153,13 @@ impl Widget for DropTarget {
                 DropHover::Accepting(_) => theme.palette.accent_border_focus,
                 DropHover::Refusing => theme.colors.danger,
             };
-            ctx.fill_rect(ctx.bounds(), color.with_alpha(0.1));
-            ctx.stroke_bounds(color, StrokeStyle::new(2.));
+            let bounds = ctx.snap_rect_to_pixels(ctx.bounds());
+            ctx.fill_rect(bounds, color.with_alpha(0.1));
+            ctx.stroke_rect(
+                bounds,
+                color,
+                StrokeStyle::new(ctx.snap_width_to_pixels(2.0)),
+            );
         }
     }
 

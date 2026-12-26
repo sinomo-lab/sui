@@ -42,10 +42,13 @@ fn vs_main(
     out.clip = translate_clip(clip);
     out.color = color;
     out.glyph_coords = local_pos;
+    // Three bits select the policy. Grayscale perceptual text also
+    // carries five bits of size-dependent contrast in the same byte.
+    let policy = coverage_flags.z & 7u;
     out.metadata = vec4<f32>(
         f32(coverage_flags.x),
         f32(coverage_flags.y),
-        f32(coverage_flags.z),
+        f32(policy),
         coverage_parameter,
     );
     out.layer = layer;
@@ -54,7 +57,10 @@ fn vs_main(
     out.atlas_kind = coverage_flags.w;
     // Perceptual endpoints are constant across a glyph. Unpack and
     // linearize them here instead of at every covered fragment.
-    if coverage_flags.z == 4u {
+    if policy == 4u {
+        // Once the endpoint colors have been unpacked, their parameter
+        // slot is free for the contrast strength.
+        out.metadata.w = f32(coverage_flags.z >> 3u) / 31.0;
         let foreground = floor(coverage_parameter / 4096.0) / 4095.0;
         let background = (coverage_parameter % 4096.0) / 4095.0;
         let endpoints = srgb_to_linear(vec3<f32>(foreground, background, 0.0));
@@ -91,7 +97,10 @@ fn apply_text_coverage(coverage: f32, policy: f32, parameter: f32, curve: vec4<f
     if policy < 4.5 {
         // Skia-style perceptual gamma/contrast for a linear-light target.
         if c <= 0.0 || c >= 1.0 { return c; }
-        let a = c + c * (1.0 - c) * TEXT_PERCEPTUAL_CONTRAST * curve.y;
+        // Steepen the edge near mid-coverage without clipping thin
+        // strokes or filling counters. Endpoints and 1/3 stay fixed.
+        let mask = c + parameter * c * (1.0 - c) * (0.75 * c - 0.25);
+        let a = mask + mask * (1.0 - mask) * TEXT_PERCEPTUAL_CONTRAST * curve.y;
         let endpoints = curve.zw;
         if abs(endpoints.x - endpoints.y) < 1e-4 { return a; }
         let value = pow(curve.x * a + curve.y * (1.0 - a), 1.0 / TEXT_PERCEPTUAL_GAMMA);
@@ -125,40 +134,4 @@ fn sample_glyph(in: VsOut) -> vec4<f32> {
     let coverage = textureSampleLevel(text_atlas_mask, text_atlas_sampler,
         glyph_atlas_uv(in, size), i32(in.layer), 0.0).r;
     return vec4<f32>(coverage);
-}
-
-fn fs_shade(in: VsOut) -> vec4<f32> {
-    let sampled = sample_glyph(in);
-    if in.color.a < 0.0 {
-        let opacity = -in.color.a;
-        let alpha = sampled.a * opacity;
-        // Color/bitmap emoji glyphs carry their own RGB. Linearize the stored sRGB and premultiply.
-        return vec4<f32>(srgb_to_linear(sampled.rgb) * alpha, alpha);
-    }
-
-    // LCD is disabled before atlas preparation without dual-source blending.
-    // Fail closed to grayscale if a subpixel atlas instance still arrives;
-    // one alpha cannot attenuate destination RGB independently.
-    if in.metadata.y > 0.5 {
-        let coverage = apply_text_coverage(
-            (sampled.r + sampled.g + sampled.b) / 3.0,
-            in.metadata.z,
-            in.metadata.w,
-            in.curve,
-        );
-        let alpha = in.color.a * coverage;
-        return vec4<f32>(in.color.rgb * alpha, alpha);
-    }
-
-    let coverage = apply_text_coverage(sampled.a, in.metadata.z, in.metadata.w, in.curve);
-    let alpha = in.color.a * coverage;
-    return vec4<f32>(in.color.rgb * alpha, alpha);
-}
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if !clip_contains(in.position, in.clip) {
-        discard;
-    }
-    return fit_premultiplied(fs_shade(in));
 }

@@ -1091,3 +1091,91 @@ fn native_files_follow_hit_masks_and_report_target_local_coordinates() -> Result
     close(dropped.get().unwrap(), Point::new(12., 15.));
     Ok(())
 }
+
+#[test]
+fn hairlines_track_fractional_scrolling_without_quantizing_input() -> Result<()> {
+    struct RuledPage(Rc<Cell<usize>>);
+    const RULE: Rect = Rect::new(20.25, 38.25, 80.5, 20.);
+    impl Widget for RuledPage {
+        fn hit_test_region(&self, bounds: Rect) -> Option<HitRegion> {
+            Some(HitRegion::rect(RULE.translate(bounds.origin.to_vector())))
+        }
+
+        fn measure(&mut self, _: &mut MeasureCtx, constraints: Constraints) -> Size {
+            constraints.clamp(Size::new(200., 240.))
+        }
+
+        fn paint(&self, ctx: &mut PaintCtx) {
+            self.0.set(self.0.get() + 1);
+            ctx.fill_bounds(Color::WHITE);
+            let rect = RULE.translate(ctx.bounds().origin.to_vector());
+            sui::paint_hairline(ctx, rect, sui::HairlineEdge::Top, RED);
+        }
+
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            let rect = RULE.translate(ctx.bounds().origin.to_vector());
+            let mut n = SemanticsNode::new(ctx.widget_id(), SemanticsRole::Button, rect);
+            n.name = Some("Rule".into());
+            ctx.push(n);
+        }
+    }
+
+    for (retain, local) in [(false, true), (true, true), (true, false)] {
+        let state = ScrollState::new();
+        let paints = Rc::new(Cell::new(0));
+        // The snapped child is below the layer that moves on a scroll.
+        let content = Stack::vertical().with_child(RuledPage(paints.clone()));
+        let scroll = ScrollView::vertical(content)
+            .local_content_layout(local)
+            .scroll_bars(false)
+            .state(state.clone());
+        let (mut rt, id) = app(if retain {
+            scroll.retain_content_layer()
+        } else {
+            scroll
+        })?;
+        let mut gpu = sui::WgpuRenderer::new();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            rt.handle_event(
+                id,
+                Event::Window(sui::WindowEvent::ScaleFactorChanged {
+                    scale_factor: f64::from(scale),
+                    raw_dpi: None,
+                    suggested_size: Some(SCREEN.size),
+                }),
+            )?;
+            rt.render(id)?;
+            for at in [0., 1., 0.25, 1.25, 0.75, 1.0, 1.75, 3., 5.5, 1.75, 0.] {
+                let y = at / scale;
+                let delta = state.current_offset().y - y;
+                let count = paints.get();
+                let mut p = PointerEvent::new(PointerEventKind::Scroll, Point::new(41., 40.));
+                p.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0., delta)));
+                rt.handle_event(id, Event::Pointer(p))?;
+                let output = rt.render(id)?;
+                assert!((state.current_offset().y - y).abs() < 0.001);
+                if retain && ((delta * scale).abs() - 1.).abs() < 0.001 {
+                    assert_eq!(paints.get(), count, "whole pixel move repainted");
+                }
+                let (widget, logical) = node(&rt, id, "Rule");
+                close(logical.origin, RULE.origin + Vector::new(0., -y));
+                let at_edge = |dy| Point::new(40., logical.y() + dy);
+                assert_eq!(rt.hit_test(id, at_edge(0.01))?, Some(widget));
+                assert_ne!(rt.hit_test(id, at_edge(-0.01))?, Some(widget));
+                gpu.render(&output.frame)?;
+                let image = gpu.capture_rgba(id)?;
+                let row = ((RULE.y() - y) * scale).round() as usize;
+                for r in row - 1..=row + 1 {
+                    let index = r * image.width() as usize + (40. * scale) as usize;
+                    let pixel = image.pixels().as_chunks::<4>().0[index];
+                    let expected = if r == row { [255, 0, 0, 255] } else { [255; 4] };
+                    assert_eq!(
+                        pixel, expected,
+                        "scale={scale} offset={at} row={r} expected={row} retain={retain}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -11,9 +11,7 @@ use sui_runtime::{EventCtx, FrameClock, MeasureCtx, PaintCtx, SemanticsCtx, Widg
 use sui_scene::{Brush, GradientStop, ImageSource, StrokeStyle, WidgetShader};
 use sui_text::{FontFeature, TextAlign, TextStyle};
 
-use crate::frame::{
-    draw_control_shape, draw_focus_ring, physical_pixels, snap_to_pixels, stroke_border,
-};
+use crate::frame::{draw_control_shape, draw_focus_ring, physical_pixels, stroke_border};
 use crate::{
     ControlMetrics, DefaultTheme, Progress, SemanticTone, ThemeDensity, ThemeTextToken,
     ThemedValue, WidgetTheme, text_align::paint_text_line,
@@ -4255,8 +4253,8 @@ fn paint_picker_header(
     let palette = theme.palette;
     let metrics = theme.metrics;
     let radius = metrics.indicator_corner_radius;
-    let current_rect = snap_to_pixels(ctx, current_rect);
-    let previous_rect = snap_to_pixels(ctx, previous_rect);
+    let current_rect = ctx.snap_rect_to_pixels(current_rect);
+    let previous_rect = ctx.snap_rect_to_pixels(previous_rect);
     draw_checkerboard(ctx, current_rect, metrics.color_swatch_checker_size, theme);
     draw_checkerboard(ctx, previous_rect, metrics.color_swatch_checker_size, theme);
     ctx.fill(Path::rounded_rect(current_rect, radius), current);

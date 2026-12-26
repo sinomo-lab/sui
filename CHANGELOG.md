@@ -4,6 +4,17 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## [Unreleased]
+
+- `PaintCtx::snap_rect_to_pixels` and `PaintCtx::snap_width_to_pixels` let
+  custom widgets align painted edges without changing layout or hit testing.
+  Toolbar and status bar dividers now use one physical pixel, as do
+  `paint_hairline` and `paint_border`. They appear thinner on high-density
+  screens. The web demo now uses the desktop default for edge smoothing.
+- Small, hinted grayscale text has stronger edge contrast with the default
+  perceptual coverage policy. The adjustment fades out between 12 and 14
+  physical pixels per em.
+
 ## [0.9.0] - 2026-12-26
 
 SUI 0.9.0 adds custom WGSL drawing, shader effects on live widgets and

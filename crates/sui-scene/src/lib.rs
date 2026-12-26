@@ -1137,6 +1137,11 @@ impl Scene {
         self.bounds.paint
     }
 
+    /// Transform active at the next drawing command, relative to this scene.
+    pub const fn current_transform(&self) -> Transform {
+        self.bounds.state.transform
+    }
+
     /// Conservative bounds of the active clip in drawing coordinates,
     /// including a clip inherited from a containing scene. An empty
     /// intersection is known to be invisible. A transform can change the

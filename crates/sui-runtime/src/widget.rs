@@ -1356,6 +1356,9 @@ pub struct WidgetPod {
     force_paint_boundary: bool,
     // A later layer-only repaint starts below its enclosing paint scope.
     full_layer_paint: Cell<bool>,
+    // Remains valid on a cache hit. The next graph pass gathers these
+    // dependencies for each independently translatable paint boundary.
+    painted_on_pixel_grid: Cell<bool>,
     inert: bool,
     observed_phases: Cell<u8>,
     /// What this widget sees of the values provided above it and by itself,
@@ -1500,6 +1503,7 @@ impl WidgetPod {
             last_probe_invalidation: 0,
             force_paint_boundary: false,
             full_layer_paint: Cell::new(false),
+            painted_on_pixel_grid: Cell::new(false),
             inert: false,
             observed_phases: Cell::new(0),
             inherited: None,
@@ -2370,6 +2374,8 @@ impl WidgetPod {
                     &self.observed_phases,
                 );
                 self.widget.paint(&mut child_ctx);
+                self.painted_on_pixel_grid
+                    .set(child_ctx.used_pixel_grid.get());
                 if child_ctx.output_reusable && output_cache.is_some() {
                     child_ctx.output_reusable = observations.output_reusable();
                 }
@@ -3098,6 +3104,10 @@ impl WidgetPod {
 
     pub(crate) fn depends_on_global_position(&self) -> bool {
         self.widget.depends_on_global_position()
+    }
+
+    pub(crate) fn painted_on_pixel_grid(&self) -> bool {
+        self.painted_on_pixel_grid.get()
     }
 
     #[inline]
@@ -4731,12 +4741,16 @@ struct PaintBuffers {
 pub struct PaintCtx {
     pub(crate) output_cache: Option<crate::output_cache::OutputScope>,
     output_reusable: bool,
+    used_pixel_grid: Cell<bool>,
     viewport_paint: bool,
     window_id: WindowId,
     widget_id: WidgetId,
     focused_widget_id: Option<WidgetId>,
     bounds: Rect,
     presentation_transform: Transform,
+    // Includes raw transform pushes surrounding nested drawing callbacks.
+    // Only the arranged presentation space is advertised to child pods.
+    paint_transform: Transform,
     dpi_info: DpiInfo,
     resources: Rc<PaintResources>,
     scene: Scene,
@@ -4865,6 +4879,22 @@ impl PaintCtx {
         child
     }
 
+    fn nested_paint(&self, id: WidgetId, bounds: Rect, transform: Transform) -> Self {
+        let mut child = self.child(id, bounds, transform.then(self.presentation_transform));
+        child.paint_transform = transform.then(self.current_paint_transform());
+        child.inherited = self.inherited.clone();
+        child.output_cache = self.output_cache.clone();
+        child
+    }
+
+    // Nested paint scopes belong to the same widget. Separate child pods
+    // record their own grid use when they paint.
+    fn inherit_paint_dependencies(&mut self, child: &Self) {
+        self.output_reusable &= child.output_reusable;
+        self.used_pixel_grid
+            .set(self.used_pixel_grid.get() || child.used_pixel_grid.get());
+    }
+
     fn with_resources(
         window_id: WindowId,
         widget_id: WidgetId,
@@ -4878,12 +4908,14 @@ impl PaintCtx {
         Self {
             output_cache: None,
             output_reusable: true,
+            used_pixel_grid: Cell::new(false),
             viewport_paint: true,
             window_id,
             widget_id,
             focused_widget_id,
             bounds,
             presentation_transform,
+            paint_transform: presentation_transform,
             dpi_info,
             resources,
             scene: buffers.scene,
@@ -5043,6 +5075,64 @@ impl PaintCtx {
 
     pub fn fill_bounds(&mut self, brush: impl Into<Brush>) {
         self.fill_rect(self.bounds, brush);
+    }
+
+    /// Align the four edges of a painted box to the nearest physical pixels.
+    /// Use the returned rectangle for both the background and its inside
+    /// border. Layout, child placement and hit testing stay in logical units.
+    ///
+    /// This includes the widget's presentation transform and translations
+    /// pushed while drawing it. Use [`WidgetPod::arrange_transformed`] for
+    /// transforms that child widgets should see. Scaled, mirrored, rotated
+    /// or skewed content keeps its original geometry. For continuous motion
+    /// use the unsnapped box.
+    pub fn snap_rect_to_pixels(&self, rect: Rect) -> Rect {
+        let Some(offset) = self.pixel_grid_offset() else {
+            return rect;
+        };
+        if rect.is_empty() {
+            return rect;
+        }
+        self.used_pixel_grid.set(true);
+        let scale = self.dpi_info.pixels_per_point();
+        // Break ties in the same direction on both sides of zero so a
+        // whole-pixel scroll cannot change the size of the box.
+        let snap =
+            |value: f32, shift: f32| (((value + shift) * scale + 0.5).floor() / scale) - shift;
+        let left = snap(rect.x(), offset.x);
+        let top = snap(rect.y(), offset.y);
+        let right = snap(rect.max_x(), offset.x);
+        let bottom = snap(rect.max_y(), offset.y);
+        Rect::new(left, top, right - left, bottom - top)
+    }
+
+    /// Round a positive logical stroke width to at least one whole physical
+    /// pixel. As with [`Self::snap_rect_to_pixels`], only translations snap.
+    /// For a one-device-pixel line use [`DpiInfo::hairline_width`].
+    pub fn snap_width_to_pixels(&self, width: f32) -> f32 {
+        if width <= 0.0 {
+            return 0.0;
+        }
+        if self.pixel_grid_offset().is_none() {
+            return width;
+        }
+        let scale = self.dpi_info.pixels_per_point();
+        (width * scale).round().max(1.0) / scale
+    }
+
+    fn current_paint_transform(&self) -> Transform {
+        let local = self.scene.current_transform();
+        if local.is_identity() {
+            self.paint_transform
+        } else {
+            local.then(self.paint_transform)
+        }
+    }
+
+    fn pixel_grid_offset(&self) -> Option<Vector> {
+        let transform = self.current_paint_transform();
+        (transform.xx == 1.0 && transform.yy == 1.0 && transform.xy == 0.0 && transform.yx == 0.0)
+            .then_some(Vector::new(transform.dx, transform.dy))
     }
 
     pub fn stroke(&mut self, path: impl Into<Path>, brush: impl Into<Brush>, stroke: StrokeStyle) {
@@ -5240,14 +5330,12 @@ impl PaintCtx {
         shader: Shader,
         paint: impl FnOnce(&mut PaintCtx) -> R,
     ) -> R {
-        let mut child = self.child(self.widget_id, rect, self.presentation_transform);
-        child.inherited = self.inherited.clone();
-        child.output_cache = self.output_cache.clone();
+        let mut child = self.nested_paint(self.widget_id, rect, Transform::IDENTITY);
         // A filter may sample elsewhere in the input, outside the visible
         // portion of the output. Only the input extent can cull descendants.
         child.inherited_clip = Some(rect);
         let result = paint(&mut child);
-        self.output_reusable &= child.output_reusable;
+        self.inherit_paint_dependencies(&child);
         let (input, images, bounds, ime) = child.into_parts();
         self.scene.push(SceneCommand::DrawCustomShader {
             rect,
@@ -5393,12 +5481,9 @@ impl PaintCtx {
         transform: Transform,
         paint: impl FnOnce(&mut PaintCtx) -> R,
     ) -> R {
-        let presentation_transform = transform.then(self.presentation_transform);
-        let mut child_ctx = self.child(self.widget_id, self.bounds, presentation_transform);
-        child_ctx.inherited = self.inherited.clone();
-        child_ctx.output_cache = self.output_cache.clone();
+        let mut child_ctx = self.nested_paint(self.widget_id, self.bounds, transform);
         let output = paint(&mut child_ctx);
-        self.output_reusable &= child_ctx.output_reusable;
+        self.inherit_paint_dependencies(&child_ctx);
         let (scene, images, mut widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();
 
         if !scene.commands().is_empty() {
@@ -5464,11 +5549,9 @@ impl PaintCtx {
         bounds: Rect,
         paint: impl FnOnce(&mut PaintCtx) -> R,
     ) -> R {
-        let mut child_ctx = self.child(owner, bounds, self.presentation_transform);
-        child_ctx.inherited = self.inherited.clone();
-        child_ctx.output_cache = self.output_cache.clone();
+        let mut child_ctx = self.nested_paint(owner, bounds, Transform::IDENTITY);
         let output = paint(&mut child_ctx);
-        self.output_reusable &= child_ctx.output_reusable;
+        self.inherit_paint_dependencies(&child_ctx);
         let (scene, images, widget_paint_bounds, ime_composition_rect) = child_ctx.into_parts();
 
         if !scene.commands().is_empty() {
@@ -5981,6 +6064,94 @@ mod tests {
             measure.layout().image_size(ImageHandle::new(9)),
             Some(Size::new(3.0, 2.0))
         );
+    }
+
+    #[test]
+    fn pixel_alignment_follows_paint_translations_and_leaves_transformed_geometry_alone() {
+        let bounds = Rect::new(10.25, 8.6, 75.7, 25.25);
+        for scale in [1., 1.25, 1.5, 2., 2.625] {
+            let mut ctx = PaintCtx::new(
+                WindowId::new(1),
+                WidgetId::new(2),
+                bounds,
+                None,
+                DpiInfo::new(scale, None, Size::ZERO, Size::ZERO),
+                Arc::new(TextSystem::new()),
+                Arc::new(FontRegistry::new()),
+                Arc::new(ImageRegistry::new()),
+            );
+            let aligned = ctx.snap_rect_to_pixels(bounds);
+            assert_eq!(ctx.snap_width_to_pixels(0.), 0.);
+            assert_eq!(ctx.snap_width_to_pixels(0.1), ctx.dpi().hairline_width());
+            let dx = 0.25;
+            let dy = -13.25;
+            let translated = ctx.with_transform(Transform::translation(dx, 0.), |ctx| {
+                ctx.translate(Vector::new(0., dy));
+                let r = ctx.snap_rect_to_pixels(bounds);
+                for (edge, reference, offset) in [
+                    (r.x(), bounds.x(), dx),
+                    (r.max_x(), bounds.max_x(), dx),
+                    (r.y(), bounds.y(), dy),
+                    (r.max_y(), bounds.max_y(), dy),
+                ] {
+                    let px = (edge + offset) * scale;
+                    assert!((px - px.round()).abs() < 1e-4, "{px} at {scale}");
+                    assert!((edge - reference).abs() * scale <= 0.5001);
+                }
+                assert_eq!(ctx.snap_rect_to_pixels(r), r);
+                ctx.pop_transform();
+                r
+            });
+            // Reversing the two translation scopes has the same visual
+            // result, including inside a separately recorded scene.
+            ctx.translate(Vector::new(0., dy));
+            let owner = ctx.widget_id();
+            ctx.with_transform(Transform::translation(dx, 0.), |ctx| {
+                ctx.with_retained_scene_layer(owner, bounds, |ctx| {
+                    assert_eq!(ctx.snap_rect_to_pixels(bounds), translated);
+                    assert_eq!(ctx.presentation_transform(), Transform::translation(dx, 0.));
+                });
+            });
+            ctx.pop_transform();
+            for transform in [
+                Transform::scale(1.2, 1.2),
+                Transform::scale(-1., 1.),
+                Transform::rotation(0.3),
+                Transform::new(1., 0.1, 0., 1., 0., 0.),
+            ] {
+                ctx.push_transform(transform);
+                assert_eq!(ctx.snap_rect_to_pixels(bounds), bounds);
+                assert_eq!(ctx.snap_width_to_pixels(0.3), 0.3);
+                ctx.with_transform(Transform::translation(dx, dy), |ctx| {
+                    assert_eq!(ctx.snap_rect_to_pixels(bounds), bounds);
+                    assert_eq!(ctx.snap_width_to_pixels(0.3), 0.3);
+                });
+                ctx.pop_transform();
+            }
+            assert_eq!(ctx.bounds(), bounds);
+            assert_eq!(ctx.snap_rect_to_pixels(bounds), aligned);
+        }
+    }
+
+    #[test]
+    fn snapping_half_pixels_commutes_with_whole_pixel_moves_across_zero() {
+        let mut ctx = PaintCtx::new(
+            WindowId::new(1),
+            WidgetId::new(2),
+            Rect::ZERO,
+            None,
+            DpiInfo::default(),
+            Arc::new(TextSystem::new()),
+            Arc::new(FontRegistry::new()),
+            Arc::new(ImageRegistry::new()),
+        );
+        let r = Rect::new(0.5, 0.5, 5., 1.);
+        let snapped = ctx.snap_rect_to_pixels(r);
+        for step in -8..=8 {
+            ctx.translate(Vector::new(step as f32, step as f32));
+            assert_eq!(ctx.snap_rect_to_pixels(r), snapped);
+            ctx.pop_transform();
+        }
     }
 
     #[test]

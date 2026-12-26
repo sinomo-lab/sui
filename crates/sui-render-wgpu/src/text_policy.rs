@@ -71,6 +71,9 @@ text_coverage_parameters!(1.8, 0.5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextCoveragePolicy {
+    /// Adapt coverage to the foreground and background. The renderer also
+    /// increases edge contrast for small hinted grayscale masks when stem
+    /// darkening is off, fading out from 12 to 14 physical pixels per em.
     #[default]
     Perceptual,
     /// Resolved luminances for the perceptual curve. Prefer `Perceptual` to
@@ -133,6 +136,8 @@ impl TextCoveragePolicy {
         }
     }
 
+    /// Apply the size-independent coverage curve. The renderer adjusts
+    /// eligible small masks before this step.
     pub fn apply(self, coverage: f32) -> f32 {
         let coverage = coverage.clamp(0.0, 1.0);
         match self.normalized() {

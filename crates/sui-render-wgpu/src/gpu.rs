@@ -941,6 +941,8 @@ pub(crate) struct TextAtlasInstance {
     pub(crate) uv_min: [u16; 2],
     pub(crate) uv_max: [u16; 2],
     pub(crate) color: [f32; 4],
+    // LCD enabled, LCD mask, coverage policy (low 3 bits) plus small
+    // text contrast (high 5 bits), atlas kind. See text_atlas.wgsl.
     pub(crate) coverage_flags: [u8; 4],
     pub(crate) coverage_parameter: f32,
     /// Atlas page == texture-array layer this glyph lives on, in the atlas selected by

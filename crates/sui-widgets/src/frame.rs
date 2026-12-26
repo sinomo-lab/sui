@@ -23,33 +23,6 @@ pub(crate) fn physical_pixels_at(dpi: DpiInfo, value: f32) -> f32 {
     dpi.physical_pixels_to_logical(value)
 }
 
-/// `rect` with each edge moved to the nearest physical pixel. Under a
-/// transform that scales or turns, pixels don't line up with the edges, so
-/// `rect` is returned as it is.
-pub(crate) fn snap_to_pixels(ctx: &PaintCtx, rect: Rect) -> Rect {
-    let transform = ctx.presentation_transform();
-    if transform.xx != 1.0 || transform.yx != 0.0 || transform.xy != 0.0 || transform.yy != 1.0 {
-        return rect;
-    }
-    let scale = ctx.dpi().pixels_per_point();
-    let snap = |value: f32, offset: f32| ((value + offset) * scale).round() / scale - offset;
-    let left = snap(rect.x(), transform.dx);
-    let top = snap(rect.y(), transform.dy);
-    let right = snap(rect.max_x(), transform.dx);
-    let bottom = snap(rect.max_y(), transform.dy);
-    Rect::new(left, top, right - left, bottom - top)
-}
-
-/// `width` rounded to whole physical pixels, and to at least one unless it
-/// is zero.
-pub(crate) fn snap_width_to_pixels(ctx: &PaintCtx, width: f32) -> f32 {
-    if width <= 0.0 {
-        return 0.0;
-    }
-    let scale = ctx.dpi().pixels_per_point();
-    (width * scale).round().max(1.0) / scale
-}
-
 // Rebuilding controls with fresh IDs still produces the same snapped
 // geometry. Look up both immutable outlines together. Only fixed-size
 // rounded rectangles enter this UI-thread cache (at most 4096 paths).
@@ -94,11 +67,11 @@ fn rounded_path(rect: Rect, radius: f32) -> Path {
 /// physical pixels. `width` is in logical pixels and is rounded to whole
 /// physical ones.
 pub(crate) fn stroke_border(ctx: &mut PaintCtx, rect: Rect, radius: f32, width: f32, color: Color) {
-    let width = snap_width_to_pixels(ctx, width);
+    let width = ctx.snap_width_to_pixels(width);
     if width <= 0.0 {
         return;
     }
-    let rect = snap_to_pixels(ctx, rect);
+    let rect = ctx.snap_rect_to_pixels(rect);
     if radius <= 0.0 {
         // The renderer draws a rectangle's border inside it.
         ctx.stroke_rect(rect, color, StrokeStyle::new(width));
@@ -123,8 +96,8 @@ pub(crate) fn draw_control_shape(
     background: Color,
     border: Color,
 ) {
-    let bounds = snap_to_pixels(ctx, bounds);
-    let width = snap_width_to_pixels(ctx, border_width);
+    let bounds = ctx.snap_rect_to_pixels(bounds);
+    let width = ctx.snap_width_to_pixels(border_width);
     let (fill, stroke) = rounded_paths(bounds, radius, width);
     ctx.fill(fill, background);
     if let Some(path) = stroke {
@@ -144,12 +117,17 @@ pub(crate) fn draw_focus_ring(
     metrics: ControlMetrics,
     color: Color,
 ) {
-    let bounds = snap_to_pixels(ctx, bounds);
     let outset = physical_pixels(ctx, metrics.focus_ring_outset);
-    ctx.stroke(
-        rounded_path(bounds.inflate(outset, outset), radius + outset),
+    let width = ctx.snap_width_to_pixels(physical_pixels(ctx, metrics.focus_ring_width));
+    // Align the outside of the ring. An odd-width stroke needs its
+    // centerline halfway between adjacent pixel boundaries.
+    let outer = outset + width * 0.5;
+    stroke_border(
+        ctx,
+        bounds.inflate(outer, outer),
+        radius + outer,
+        width,
         color,
-        StrokeStyle::new(physical_pixels(ctx, metrics.focus_ring_width)),
     );
 }
 
@@ -205,8 +183,12 @@ mod tests {
     }
 
     fn render(radius: f32, scale_factor: f64) -> Result<RenderOutput> {
+        render_at(Frame { radius }, scale_factor)
+    }
+
+    fn render_at(root: impl Widget + 'static, scale_factor: f64) -> Result<RenderOutput> {
         let mut runtime = Application::new()
-            .window(WindowBuilder::new().title("Frame").root(Frame { radius }))
+            .window(WindowBuilder::new().title("Frame").root(root))
             .build()?;
         let window_id = runtime.window_ids()[0];
         runtime.handle_event(
@@ -242,6 +224,46 @@ mod tests {
             .into_iter()
             .zip(edges(right))
             .all(|(left, right)| (left - right).abs() <= tolerance + 1e-3)
+    }
+
+    #[test]
+    fn hairlines_and_odd_focus_rings_land_on_device_pixel_edges() -> Result<()> {
+        struct Rules;
+        impl Widget for Rules {
+            fn paint(&self, ctx: &mut PaintCtx) {
+                crate::paint_border(ctx, BOX, Color::BLACK);
+                let mut metrics = crate::DefaultTheme::default().metrics;
+                metrics.focus_ring_width = 1.;
+                draw_focus_ring(ctx, BOX, 4., metrics, Color::WHITE);
+            }
+        }
+        for scale in [1., 1.25, 1.5, 2., 2.625] {
+            let output = render_at(Rules, f64::from(scale))?;
+            let mut count = 0;
+            for command in output.frame.scene.commands() {
+                let rect = match command {
+                    SceneCommand::FillRect { rect, .. } => {
+                        assert!((rect.width().min(rect.height()) * scale - 1.).abs() < 1e-4);
+                        *rect
+                    }
+                    SceneCommand::StrokePath { path, stroke, .. } => {
+                        assert!((stroke.width * scale - 1.).abs() < 1e-4);
+                        path.bounds()
+                            .inflate(stroke.width * 0.5, stroke.width * 0.5)
+                    }
+                    _ => continue,
+                };
+                count += 1;
+                for edge in edges(rect) {
+                    assert!(
+                        (edge * scale - (edge * scale).round()).abs() < 1e-4,
+                        "{rect:?} at {scale}"
+                    );
+                }
+            }
+            assert_eq!(count, 5);
+        }
+        Ok(())
     }
 
     #[test]

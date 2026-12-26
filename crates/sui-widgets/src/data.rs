@@ -27,9 +27,7 @@ use sui_text::{
     TextStyle, TextWrap,
 };
 
-use crate::frame::{
-    draw_control_shape, physical_pixels, snap_to_pixels, snap_width_to_pixels, stroke_border,
-};
+use crate::frame::{draw_control_shape, physical_pixels, stroke_border};
 use crate::{
     DefaultTheme, ThemeTextToken, WidgetTheme,
     collection::{
@@ -4001,19 +3999,7 @@ impl Widget for Table {
             let width = *self.column_widths.get(index).unwrap_or(&column.min_width);
             let cell = Rect::new(x, header.y(), width, header.height());
             if index > 0 {
-                let separator_inset = metrics
-                    .table_header_separator_inset
-                    .min(cell.height() * 0.5);
-                ctx.stroke_rect(
-                    Rect::new(
-                        cell.x(),
-                        cell.y() + separator_inset,
-                        metrics.table_separator_width,
-                        (cell.height() - (separator_inset * 2.0)).max(0.0),
-                    ),
-                    palette.border,
-                    sui_scene::StrokeStyle::new(metrics.table_separator_width.max(1.0)),
-                );
+                paint_header_separator(ctx, cell, &theme);
             }
             draw_aligned_text(
                 ctx,
@@ -5620,19 +5606,7 @@ impl Widget for VirtualTable {
                 continue;
             }
             if index > 0 {
-                let separator_inset = metrics
-                    .table_header_separator_inset
-                    .min(cell.height() * 0.5);
-                ctx.stroke_rect(
-                    Rect::new(
-                        cell.x(),
-                        cell.y() + separator_inset,
-                        metrics.table_separator_width,
-                        (cell.height() - (separator_inset * 2.0)).max(0.0),
-                    ),
-                    palette.border,
-                    sui_scene::StrokeStyle::new(metrics.table_separator_width.max(1.0)),
-                );
+                paint_header_separator(ctx, cell, &theme);
             }
             let title = match column.sort_direction {
                 Some(VirtualTableSortDirection::Ascending) => format!("{} ^", column.title),
@@ -6418,6 +6392,24 @@ fn chevron_path(rect: Rect) -> Path {
     builder.build()
 }
 
+fn paint_header_separator(ctx: &mut PaintCtx, cell: Rect, theme: &DefaultTheme) {
+    let metrics = theme.metrics;
+    let inset = metrics
+        .table_header_separator_inset
+        .min(cell.height() * 0.5);
+    // Keep every separator the same physical width, regardless of where
+    // the fractional column boundaries happen to land.
+    let width = ctx.snap_width_to_pixels(metrics.table_separator_width);
+    let column = ctx.snap_rect_to_pixels(cell.inflate(0., -inset));
+    if width > 0.0 && !column.is_empty() {
+        ctx.stroke_rect(
+            Rect::new(column.x(), column.y(), width, column.height()),
+            theme.palette.border,
+            sui_scene::StrokeStyle::new(width),
+        );
+    }
+}
+
 pub(crate) fn draw_surface(
     ctx: &mut PaintCtx,
     rect: Rect,
@@ -6436,11 +6428,11 @@ pub(crate) fn draw_surface(
         && transform == Transform::translation(transform.dx, transform.dy)
     {
         ctx.fill_rrect_bordered(
-            snap_to_pixels(ctx, rect),
+            ctx.snap_rect_to_pixels(rect),
             [metrics.corner_radius; 4],
             palette.surface,
             sui_scene::Border {
-                width: snap_width_to_pixels(ctx, width),
+                width: ctx.snap_width_to_pixels(width),
                 color: palette.border,
             },
         );
@@ -7465,7 +7457,7 @@ fn paint_layer_thumbnail(
     let palette = theme.palette;
     let metrics = theme.metrics;
     let radius = metrics.layer_thumbnail_radius;
-    let rect = snap_to_pixels(ctx, rect);
+    let rect = ctx.snap_rect_to_pixels(rect);
     ctx.fill(Path::rounded_rect(rect, radius), palette.control_hover);
     let fill = inset_rect(rect, Insets::all(metrics.layer_thumbnail_inset));
     ctx.fill(
@@ -10675,15 +10667,12 @@ mod tests {
 
         let expected_separator_height =
             theme.metrics.table_header_height - (theme.metrics.table_header_separator_inset * 2.0);
+        let expected_separator_width = theme.metrics.table_separator_width.round();
         assert!(solid_stroke_rects(&output).iter().any(|rect| {
-            (rect.width() - theme.metrics.table_separator_width).abs() < 0.01
+            (rect.width() - expected_separator_width).abs() < 0.01
                 && (rect.height() - expected_separator_height).abs() < 0.01
         }));
-        assert!(
-            solid_stroke_widths(&output)
-                .iter()
-                .any(|width| { (*width - theme.metrics.table_separator_width).abs() < 0.01 })
-        );
+        assert!(solid_stroke_widths(&output).contains(&expected_separator_width));
         assert!(
             solid_stroke_colors(&output).contains(
                 &theme

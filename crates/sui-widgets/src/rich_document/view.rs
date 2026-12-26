@@ -31,7 +31,7 @@ use super::{
     RichTableAlignment, RichTableCell,
 };
 use crate::containers::TOUCH_SCROLL_DRAG_THRESHOLD;
-use crate::frame::{draw_control_shape, snap_to_pixels, snap_width_to_pixels, stroke_border};
+use crate::frame::{draw_control_shape, stroke_border};
 use crate::{DefaultTheme, TextCommand, WidgetTheme};
 
 const TEXT_INSET: f32 = 2.0;
@@ -2126,7 +2126,7 @@ impl DefaultBlockView {
                         self.theme.palette.control_hover
                     };
                     ctx.fill(
-                        Path::rounded_rect(snap_to_pixels(ctx, control), self.theme.radius.sm),
+                        Path::rounded_rect(ctx.snap_rect_to_pixels(control), self.theme.radius.sm),
                         fill,
                     );
                 }
@@ -2152,13 +2152,13 @@ impl DefaultBlockView {
                 );
             }
             RichDocumentBlockKind::Attachment(_) => {
-                let frame = snap_to_pixels(ctx, bounds);
+                let frame = ctx.snap_rect_to_pixels(bounds);
                 ctx.fill_rect(frame, self.theme.palette.control);
                 stroke_border(ctx, frame, 0.0, 1.0, self.theme.palette.border);
             }
             RichDocumentBlockKind::Extension(extension) => {
                 let (background, _) = self.status_colors(extension.status);
-                let frame = snap_to_pixels(ctx, bounds);
+                let frame = ctx.snap_rect_to_pixels(bounds);
                 ctx.fill_rect(frame, background);
                 stroke_border(ctx, frame, 0.0, 1.0, self.theme.palette.border);
                 let expanded = self
@@ -2288,17 +2288,14 @@ impl DefaultBlockView {
         for range in struck_ranges(&block.kind) {
             // A line through the middle of each piece of struck text.
             for piece in rects(range) {
-                let thickness = snap_width_to_pixels(ctx, (piece.height() / 18.0).max(1.0));
+                let thickness = ctx.snap_width_to_pixels((piece.height() / 18.0).max(1.0));
                 ctx.fill_rect(
-                    snap_to_pixels(
-                        ctx,
-                        Rect::new(
-                            piece.x(),
-                            piece.y() + piece.height() * 0.56 - thickness * 0.5,
-                            piece.width(),
-                            thickness,
-                        ),
-                    ),
+                    ctx.snap_rect_to_pixels(Rect::new(
+                        piece.x(),
+                        piece.y() + piece.height() * 0.56 - thickness * 0.5,
+                        piece.width(),
+                        thickness,
+                    )),
                     self.theme.palette.text,
                 );
             }
@@ -2306,7 +2303,7 @@ impl DefaultBlockView {
         if let Some(table) = &self.table {
             // A rule sets the header row off from the rows under it, and a
             // fainter one parts each of those from the next.
-            let thickness = snap_width_to_pixels(ctx, 1.0);
+            let thickness = ctx.snap_width_to_pixels(1.0);
             let rules = table.row_edges.len().saturating_sub(2);
             for (row, edge) in table.row_edges.iter().enumerate().skip(1).take(rules) {
                 let color = if row == 1 {
@@ -2315,15 +2312,12 @@ impl DefaultBlockView {
                     self.theme.surfaces.border_subtle
                 };
                 ctx.fill_rect(
-                    snap_to_pixels(
-                        ctx,
-                        Rect::new(
-                            origin.x,
-                            origin.y + edge - thickness * 0.5,
-                            table.width,
-                            thickness,
-                        ),
-                    ),
+                    ctx.snap_rect_to_pixels(Rect::new(
+                        origin.x,
+                        origin.y + edge - thickness * 0.5,
+                        table.width,
+                        thickness,
+                    )),
                     color,
                 );
             }

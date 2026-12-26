@@ -20,7 +20,7 @@ use sui_runtime::{
 };
 use sui_scene::{Brush, LayerCompositionMode};
 
-use crate::frame::{physical_pixels, snap_to_pixels, stroke_border};
+use crate::frame::{physical_pixels, stroke_border};
 use crate::{DefaultTheme, Themed, ThemedValue, WidgetTheme};
 
 pub struct Padding {
@@ -3895,7 +3895,7 @@ impl Widget for ScrollBar {
                 .color
                 .with_alpha(track_alpha * track_part.opacity),
         );
-        let thumb = snap_to_pixels(ctx, thumb);
+        let thumb = ctx.snap_rect_to_pixels(thumb);
         ctx.fill(
             Path::rounded_rect(thumb, thumb_radius),
             thumb_part
@@ -11530,21 +11530,24 @@ mod tests {
         let _ = runtime.render(window_id).unwrap();
         assert_eq!(*counts.borrow(), vec![1]);
 
-        let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
-        scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, -32.0)));
-        runtime
-            .handle_event(window_id, Event::Pointer(scroll))
-            .unwrap();
-        let output = runtime.render(window_id).unwrap();
+        // Unsnapped drawing still moves by composition at every pixel phase.
+        for delta in [-32.0, -0.25, 0.5] {
+            let mut scroll = PointerEvent::new(PointerEventKind::Scroll, Point::new(20.0, 20.0));
+            scroll.scroll_delta = Some(ScrollDelta::Pixels(Vector::new(0.0, delta)));
+            runtime
+                .handle_event(window_id, Event::Pointer(scroll))
+                .unwrap();
+            let output = runtime.render(window_id).unwrap();
 
-        assert_eq!(*counts.borrow(), vec![1]);
-        assert!(
-            output
-                .frame
-                .layer_updates
-                .iter()
-                .any(|update| update.kind == sui_scene::SceneLayerUpdateKind::Transform)
-        );
+            assert_eq!(*counts.borrow(), vec![1]);
+            assert!(
+                output
+                    .frame
+                    .layer_updates
+                    .iter()
+                    .any(|update| update.kind == sui_scene::SceneLayerUpdateKind::Transform)
+            );
+        }
     }
 
     #[test]

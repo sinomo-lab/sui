@@ -43,7 +43,8 @@ pub(crate) const TEXT_ATLAS_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
-    include_str!("shaders/text_atlas.wgsl")
+    include_str!("shaders/text_atlas.wgsl"),
+    include_str!("shaders/text_atlas_single_source.wgsl")
 );
 pub(crate) const TEXT_ATLAS_DUAL_SOURCE_SHADER_SOURCE: &str = concat!(
     "enable dual_source_blending;
@@ -52,6 +53,7 @@ pub(crate) const TEXT_ATLAS_DUAL_SOURCE_SHADER_SOURCE: &str = concat!(
     include_str!("shaders/sdr_fit.wgsl"),
     include_str!("shaders/sdr_target.wgsl"),
     include_str!("shaders/fragment_translation.wgsl"),
+    include_str!("shaders/text_atlas.wgsl"),
     include_str!("shaders/text_atlas_dual_source.wgsl")
 );
 pub(crate) const ANALYTIC_PATH_SHADER_SOURCE: &str = concat!(

@@ -408,6 +408,15 @@ Android's parameters follow
 The curve adjusts thin-stroke weight through mask coverage, independently of the
 framebuffer transfer function.
 
+For small, hinted grayscale text, the default perceptual policy also
+increases edge contrast before applying the luminance correction. The
+adjustment is strongest through 12 physical pixels per em and fades to zero
+at 14. It follows the requested size after display scaling and zoom, before
+raster-size bucketing. The shader reuses the same atlas mask, so glyph
+advances, line breaks and cache entries stay the same. Disabling hinting,
+selecting a different coverage policy or setting explicit stem darkening
+disables this adjustment. LCD masks and color glyphs keep their own paths.
+
 Eligible LCD text uses independent R/G/B corrections modeled on
 [Skia's sRGB mask curve](https://github.com/google/skia/blob/main/src/core/SkMaskGamma.cpp)
 with contrast 1.0, converted for SUI's linear blend target and the actual solid

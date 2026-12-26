@@ -450,6 +450,24 @@ fn file_drop_inserts_a_group_at_the_indicated_card_edge() -> Result<()> {
     };
     let before = rt.render(window)?;
     let card = bounds(&before.semantics, "Polish the drag preview");
+    // This viewport splits the board into thirds. The logical coordinates
+    // must stay fractional even though the painted card and guide align.
+    assert_ne!(card.x(), card.x().round());
+    let left = card.x().round();
+    let right = card.max_x().round();
+    let mut found_card = false;
+    before.frame.scene.visit_commands(&mut |cmd| {
+        if let sui::SceneCommand::StrokePath { path, stroke, .. } = cmd {
+            let outer = path
+                .bounds()
+                .inflate(stroke.width * 0.5, stroke.width * 0.5);
+            found_card |= outer.x() == left
+                && outer.max_x() == right
+                && outer.y() == card.y().round()
+                && outer.max_y() == card.max_y().round();
+        }
+    });
+    assert!(found_card, "missing aligned card border for {card:?}");
     let upper = Point::new(card.x() + 12., card.y() + 8.);
     let lower = Point::new(upper.x, card.max_y() - 8.);
     let files = vec![
@@ -477,7 +495,8 @@ fn file_drop_inserts_a_group_at_the_indicated_card_edge() -> Result<()> {
         output.frame.scene.visit_commands(&mut |cmd| {
             if let sui::SceneCommand::FillPath { path, .. } = cmd {
                 let b = path.bounds();
-                if (b.height() - 3.).abs() < 0.01 && (b.width() - card.width()).abs() < 0.1 {
+                if b.height() == 3.0 && b.x() == left && b.max_x() == right {
+                    assert_eq!(b.y(), b.y().round());
                     lines.push(b.y());
                 }
             }

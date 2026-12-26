@@ -159,6 +159,22 @@ pub(crate) struct ResolvedTextRenderPolicy {
     pub(crate) coverage_policy: TextCoveragePolicy,
 }
 
+impl ResolvedTextRenderPolicy {
+    /// Strength for the small grayscale mask curve, stored in the five high bits
+    /// of the coverage policy byte. Use the requested physical size, before
+    /// atlas bucketing. Fade between 12 and 14 ppem to avoid a step on zoom.
+    fn small_text_contrast(self, ppem: f32, target: GlyphHintingTarget) -> u8 {
+        if ppem >= 14.0
+            || target == GlyphHintingTarget::None
+            || self.coverage_policy != TextCoveragePolicy::Perceptual
+            || self.stem_darkening != StemDarkening::None
+        {
+            return 0;
+        }
+        (((14.0 - ppem) * 0.5).min(1.0) * 31.0).round() as u8
+    }
+}
+
 pub(crate) fn map_text_render_coverage_policy(
     policy: TextRenderCoveragePolicy,
 ) -> TextCoveragePolicy {
@@ -514,8 +530,8 @@ impl TextEngine {
             );
             let resolution_limited = actual_raster_scale < glyph_raster_scale;
             let requested_ppem = glyph_style.font_size * actual_raster_scale;
-            let hinting_target = match active_hint_target {
-                Some((size, target)) if size == requested_ppem.to_bits() => target,
+            let (hinting_target, contrast) = match active_hint_target {
+                Some((size, settings)) if size == requested_ppem.to_bits() => settings,
                 _ => {
                     let target = if !text_policy.hinting.should_hint(requested_ppem) {
                         GlyphHintingTarget::None
@@ -529,8 +545,12 @@ impl TextEngine {
                     } else {
                         GlyphHintingTarget::Symmetric
                     };
-                    active_hint_target = Some((requested_ppem.to_bits(), target));
-                    target
+                    let settings = (
+                        target,
+                        text_policy.small_text_contrast(requested_ppem, target),
+                    );
+                    active_hint_target = Some((requested_ppem.to_bits(), settings));
+                    settings
                 }
             };
             // Only LCD needs the wider footprint; grayscale looks up its own
@@ -619,6 +639,7 @@ impl TextEngine {
                 glyph.glyph.scale,
                 glyph_color,
                 text_policy.coverage_policy,
+                contrast,
                 background,
                 &mut colors,
                 raster_transform,
@@ -1402,6 +1423,7 @@ pub(crate) fn append_cached_glyph_atlas(
         glyph.scale,
         color,
         TextCoveragePolicy::Linear,
+        0,
         None,
         &mut GlyphColorMemo::default(),
         transform,
@@ -1428,7 +1450,7 @@ struct CoverageMemo {
     background: Option<Color>,
     lcd: bool,
     policy: TextCoveragePolicy,
-    metadata: (f32, f32),
+    metadata: (u8, f32),
 }
 
 impl GlyphColorMemo {
@@ -1454,7 +1476,7 @@ impl GlyphColorMemo {
         background: Option<Color>,
         lcd: bool,
         policy: TextCoveragePolicy,
-    ) -> (f32, f32) {
+    ) -> (u8, f32) {
         if let Some(memo) = self.coverage
             && memo.color == color
             && memo.background == background
@@ -1469,7 +1491,7 @@ impl GlyphColorMemo {
             && self.is_sdr(color)
         {
             (
-                5.0,
+                5,
                 crate::text_policy::pack_lcd_background(background.unwrap()),
             )
         } else {
@@ -1492,6 +1514,7 @@ fn build_text_atlas_instance(
     glyph_scale: f32,
     color: Color,
     coverage_policy: TextCoveragePolicy,
+    contrast: u8,
     background: Option<Color>,
     colors: &mut GlyphColorMemo,
     raster_transform: Transform,
@@ -1524,6 +1547,7 @@ fn build_text_atlas_instance(
     let top_right = to_local_ndc(top_right);
     let bottom_left = to_local_ndc(bottom_left);
 
+    let atlas_kind = atlas.atlas_kind();
     let atlas_contains_lcd_subpixels = matches!(atlas.color_mode, TextAtlasColorMode::LcdSubpixel);
     let (coverage_policy_kind, coverage_policy_parameter) = colors.coverage(
         color,
@@ -1531,6 +1555,12 @@ fn build_text_atlas_instance(
         atlas_contains_lcd_subpixels,
         coverage_policy,
     );
+    // Only perceptual grayscale text uses the extra contrast. Keep the
+    // unmodified mask shared with linear coverage and other color policies.
+    let mut policy = coverage_policy_kind;
+    if policy == PERCEPTUAL_MASK && atlas_kind == TextAtlasKind::Mask {
+        policy |= contrast << 3;
+    }
 
     Some(TextAtlasInstance {
         top_left,
@@ -1542,8 +1572,8 @@ fn build_text_atlas_instance(
         coverage_flags: [
             (atlas_contains_lcd_subpixels && allows_lcd_text(raster_transform)) as u8,
             atlas_contains_lcd_subpixels as u8,
-            coverage_policy_kind.round().clamp(0.0, u8::MAX as f32) as u8,
-            atlas.atlas_kind().shader_index(),
+            policy,
+            atlas_kind.shader_index(),
         ],
         coverage_parameter: coverage_policy_parameter,
         layer: page_index as u32,
@@ -1560,7 +1590,9 @@ pub(crate) fn unpack_unorm16(value: u16) -> f32 {
     value as f32 / u16::MAX as f32
 }
 
-pub(crate) fn coverage_policy_shader_metadata(policy: TextCoveragePolicy) -> (f32, f32) {
+const PERCEPTUAL_MASK: u8 = 4;
+
+fn coverage_policy_shader_metadata(policy: TextCoveragePolicy) -> (u8, f32) {
     match policy.normalized() {
         TextCoveragePolicy::Perceptual => {
             coverage_policy_shader_metadata(TextCoveragePolicy::PerceptualLuminance {
@@ -1571,14 +1603,14 @@ pub(crate) fn coverage_policy_shader_metadata(policy: TextCoveragePolicy) -> (f3
         TextCoveragePolicy::PerceptualLuminance { text, background } => {
             // Two 12-bit luminances fit exactly in the f32 instance parameter.
             (
-                4.0,
+                PERCEPTUAL_MASK,
                 (text * 4095.0).round() * 4096.0 + (background * 4095.0).round(),
             )
         }
-        TextCoveragePolicy::Linear => (0.0, 0.0),
-        TextCoveragePolicy::Gamma(gamma) => (1.0, gamma),
-        TextCoveragePolicy::CoverageBoost(amount) => (2.0, amount),
-        TextCoveragePolicy::TwoCoverageMinusCoverageSq => (3.0, 0.0),
+        TextCoveragePolicy::Linear => (0, 0.0),
+        TextCoveragePolicy::Gamma(gamma) => (1, gamma),
+        TextCoveragePolicy::CoverageBoost(amount) => (2, amount),
+        TextCoveragePolicy::TwoCoverageMinusCoverageSq => (3, 0.0),
     }
 }
 
