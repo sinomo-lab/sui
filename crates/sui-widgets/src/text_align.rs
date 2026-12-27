@@ -453,10 +453,14 @@ fn paragraph_offset(
     let lines = layout.lines();
     // A rect with room for one line shows the first line, placed as if it
     // were alone, so a one-line slot places text the same whether it wraps
-    // or not.
+    // or not. A rect is often a size less its padding, which can come out a
+    // rounding step lower than the lines the size was measured for, so the
+    // second line counts as fitting within a tolerance.
     let (text_height, lone_line) = match lines {
         [line] => (measurement.height, Some(line)),
-        [first, second, ..] if height < second.rect.max_y() => (first.rect.max_y(), Some(first)),
+        [first, second, ..] if height + FIT_TOLERANCE < second.rect.max_y() => {
+            (first.rect.max_y(), Some(first))
+        }
         _ => (measurement.height, None),
     };
     let room = (height - text_height).max(0.0);

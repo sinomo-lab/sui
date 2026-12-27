@@ -2783,6 +2783,51 @@ fn a_button_label_with_a_line_break_shows_all_its_lines() {
 }
 
 #[test]
+fn a_button_label_with_a_line_break_shows_all_its_lines_at_every_line_height() {
+    // The slot is the button less its padding, which can come out a few
+    // millionths lower than the two lines the button was measured for. That
+    // must not put the second line below the bottom edge.
+    const LABEL: &str = "Export\nall layers";
+    let theme = DefaultTheme::comfortable();
+    // Line heights that are no whole numbers: 15.6 for 12 px text is one
+    // that came out too low.
+    for size in 9..=24 {
+        let size = size as f32;
+        for factor in [1.2, 1.3, 1.45] {
+            let style = TextStyle {
+                font_size: size,
+                line_height: size * factor,
+                ..theme.button_text_style()
+            };
+            for enabled in [true, false] {
+                let output = render(
+                    Button::new(LABEL)
+                        .theme(theme)
+                        .text_style(style.clone())
+                        .min_height(0.0)
+                        .enabled(enabled),
+                );
+                let case = format!(
+                    "{size} px with lines {} high, enabled: {enabled}",
+                    style.line_height
+                );
+                let origin = shaped_text_origin_for(&output, LABEL);
+                let slot = draw_clip_rect_for(&output, LABEL);
+                let layout = shaped_text_layout_for(&output, LABEL);
+                assert_eq!(layout.lines().len(), 2, "{case}");
+                for line in layout.lines() {
+                    let (top, bottom) = (origin.y + line.rect.y(), origin.y + line.rect.max_y());
+                    assert!(
+                        top >= slot.y() - 0.01 && bottom <= slot.max_y() + 0.01,
+                        "{case}: a line from {top} to {bottom} in {slot:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_disabled_text_field_cannot_take_focus() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(TextInput::new("Name").enabled(false));
     let _ = runtime.render(window_id)?;
