@@ -1276,7 +1276,8 @@ fn least_shown_characters(line: &str, min_kept: usize) -> Option<usize> {
 /// The least width in which an [`ElidedLine`] shows a character of `text`
 /// and not "…" alone: that of the whole line, or of its start up to the
 /// first character that is not white space with "…" behind it, whichever is
-/// less.
+/// less. It is infinite for a text that shows no character at any width: one
+/// with a first line that is empty or blank and other lines after it.
 ///
 /// A widget that gives a label less room than this has nothing of the label
 /// to show there, and can use the room for something else.
@@ -1323,8 +1324,9 @@ pub(crate) fn least_elided_width(
     match (whole, cut) {
         (Some(whole), Some(cut)) => whole.min(cut),
         (Some(width), None) | (None, Some(width)) => width,
-        // No character to show: the "…" for the other lines is all there is.
-        (None, None) => width_of(ELLIPSIS),
+        // No character to show: the "…" for the other lines is all there is,
+        // however much room the line has.
+        (None, None) => f32::INFINITY,
     }
 }
 
@@ -2656,6 +2658,10 @@ mod tests {
                 "one\ntwo",
                 "P\ntwo",
                 " \u{e9}t\u{e9}",
+                // A first line with nothing to show, and other lines after
+                // it: "…" is all such a text shows, in any width.
+                "\nReport",
+                "  \nReport",
             ] {
                 let least = least_elided_width(ctx, text, style);
                 for step in 0..=240 {

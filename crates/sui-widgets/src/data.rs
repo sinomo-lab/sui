@@ -5871,7 +5871,8 @@ impl TrailFit {
 /// `item_widths` are the items with their padding, `ellipsis_width` is the
 /// text "…" without padding, and `last_minimum` is the least text of the last
 /// label worth showing: its first character and "…", or the whole label if
-/// that is narrower. `padding` is that of one item. The row has the same
+/// that is narrower. It is infinite for a label that shows no character in
+/// any width. `padding` is that of one item. The row has the same
 /// padding around it once more, and `gap` between its items.
 ///
 /// As few items as possible are left out, from the start, and one "…" stands
@@ -9329,6 +9330,35 @@ mod tests {
         // with "…" and so takes less, and one that starts with a space.
         for last in ["images", "Projects", "Videos", "Work", " drafts"] {
             assert_whole_items_at_every_width(["sinomo", "website", "assets", last])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_collapsed_breadcrumb_shows_no_ellipsis_beside_an_ellipsis() -> Result<()> {
+        // A last label whose first line is empty or blank shows no character
+        // in any width. Shortened, it is the "…" for its other lines, and the
+        // "…" for the items left out must not stand beside that.
+        for last in ["\nReport", "  \nReport"] {
+            let (mut runtime, window_id) = build_runtime(
+                Breadcrumb::new("Path")
+                    .items(["sinomo", "website", last].map(BreadcrumbItem::new))
+                    .current(2)
+                    .overflow(BreadcrumbOverflow::CollapseStart),
+            );
+            let mut shortened = 0;
+            for step in 0..=300 {
+                let width = 20.0 + step as f32;
+                resize(&mut runtime, window_id, width)?;
+                let labels = drawn_labels(&runtime.render(window_id)?);
+                assert_ne!(
+                    labels,
+                    [ELLIPSIS, ELLIPSIS],
+                    "{last:?} in {width}: \"… > …\""
+                );
+                shortened += usize::from(labels == [ELLIPSIS]);
+            }
+            assert!(shortened > 0, "{last:?} was shortened at some width");
         }
         Ok(())
     }
