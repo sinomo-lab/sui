@@ -2739,6 +2739,50 @@ fn a_disabled_button_draws_its_label_as_an_enabled_one_does() {
 }
 
 #[test]
+fn a_button_label_with_a_line_break_shows_all_its_lines() {
+    const LABEL: &str = "Export\nall selected layers";
+    for icon in [false, true] {
+        // Where the label is drawn, the slot it is clipped to, and the top
+        // and bottom of each of its lines.
+        let drawn = |enabled: bool| {
+            let mut button = Button::new(LABEL).enabled(enabled);
+            if icon {
+                button = button.icon(IconGlyph::Search);
+            }
+            let output = render(button);
+            let origin = shaped_text_origin_for(&output, LABEL);
+            let lines = shaped_text_layout_for(&output, LABEL)
+                .lines()
+                .iter()
+                .map(|line| (origin.y + line.rect.y(), origin.y + line.rect.max_y()))
+                .collect::<Vec<_>>();
+            (origin, draw_clip_rect_for(&output, LABEL), lines)
+        };
+        let (origin, slot, lines) = drawn(true);
+        let case = format!("icon: {icon}");
+        assert_eq!(lines.len(), 2, "{case}");
+        // The button is as tall as its two lines, and both are inside it.
+        for (top, bottom) in &lines {
+            assert!(
+                *top >= slot.y() - 0.01 && *bottom <= slot.max_y() + 0.01,
+                "{case}: a line from {top} to {bottom} in {slot:?}"
+            );
+        }
+        // The lines are centered as a block.
+        assert_close(
+            (lines[0].0 + lines[1].1) * 0.5,
+            super::rect_center(slot).y,
+            "the middle of the two lines",
+        );
+        // A disabled button draws them where an enabled one does.
+        let (disabled_origin, disabled_slot, disabled_lines) = drawn(false);
+        assert_eq!(disabled_origin, origin, "{case}");
+        assert_eq!(disabled_slot, slot, "{case}");
+        assert_eq!(disabled_lines, lines, "{case}");
+    }
+}
+
+#[test]
 fn a_disabled_text_field_cannot_take_focus() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(TextInput::new("Name").enabled(false));
     let _ = runtime.render(window_id)?;

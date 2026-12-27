@@ -19,10 +19,10 @@ use crate::{
     paint_theme_glow, paint_theme_shadow, resolve_luminance_role, resolve_widget_hdr_style,
     selection::{SelectionChange, SelectionClipboardBehavior, SelectionOwnerId, SelectionScope},
     text_align::{
-        ElidedLine, Elision, FIT_TOLERANCE, HorizontalTextAlignmentMode, TextOverflow,
-        VerticalAlign, aligned_text_rect_for_layout, aligned_text_rect_for_layout_with_mode,
-        aligned_text_rect_for_text, alignment_fraction, centered_line_baseline, paint_text,
-        paint_text_line, paragraph_first_baseline, paragraph_origin,
+        ElidedLine, Elision, FIT_TOLERANCE, TextOverflow, VerticalAlign,
+        aligned_text_rect_for_layout, aligned_text_rect_for_text, alignment_fraction,
+        centered_line_baseline, paint_text, paint_text_line, paragraph_first_baseline,
+        paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -2177,16 +2177,24 @@ impl Widget for Button {
         if self.label.is_empty() {
             return None;
         }
-        let measurement = self
-            .label_layout
-            .as_ref()
-            .map(|layout| layout.layout().measurement())
-            .or(self.label_measurement)?;
         let (_, slot, _) = self.button_content_rects(
             Rect::from_origin_size(Point::ZERO, size),
             self.resolved_padding(),
         );
-        Some(slot.y() + centered_line_baseline(ctx.window_id(), slot.height(), measurement))
+        // The first line, where paint places the label's lines.
+        let placed = self.label_layout.as_ref().and_then(|layout| {
+            paragraph_first_baseline(
+                ctx.window_id(),
+                slot.height(),
+                layout.layout(),
+                VerticalAlign::Center,
+            )
+        });
+        let baseline = match placed {
+            Some(baseline) => baseline,
+            None => centered_line_baseline(ctx.window_id(), slot.height(), self.label_measurement?),
+        };
+        Some(slot.y() + baseline)
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -2227,20 +2235,18 @@ impl Widget for Button {
         // with. Laying it out again in the slot would wrap it where a
         // rounding step leaves the slot narrower than the label.
         if let Some(layout) = &self.label_layout {
-            let layout_rect = aligned_text_rect_for_layout_with_mode(
+            // One line sits where it always has, centered on its capitals.
+            // A label with line breaks is centered as a block, so that the
+            // button the label was measured for shows all its lines.
+            let origin = paragraph_origin(
                 ctx,
                 label_slot,
                 layout.layout(),
-                text_style.line_height,
                 alignment_fraction(label_alignment),
-                HorizontalTextAlignmentMode::Optical,
+                layout.layout().box_size().width,
+                VerticalAlign::Center,
             );
-            let layout_bounds = layout.measurement().bounds;
-            ctx.draw_persistent_text_layout_with_color(
-                Point::new(layout_rect.x() - layout_bounds.x(), layout_rect.y()),
-                layout,
-                visuals.label_color,
-            );
+            ctx.draw_persistent_text_layout_with_color(origin, layout, visuals.label_color);
             ctx.pop_clip();
             return;
         }

@@ -28,6 +28,8 @@ Versioning, with the usual expectation that the API may change during the
   lose the last letter or word of a label at some text sizes.
 - `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. In the
   touch density they move 2 px to the right.
+- A `Button` label with a line break shows all its lines, centered as a
+  block. It was placed by its first line, which cut the last one off.
 - `ElidedLine` keeps the first character of a text wherever that and "…" fit.
   It showed "…" alone where the two kern and so take less room together.
 - A line that is not wrapped keeps digits that come before Hebrew or Arabic
