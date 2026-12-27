@@ -184,9 +184,9 @@ pub use controls::{
     paint_icon_button,
 };
 pub use data::{
-    Breadcrumb, BreadcrumbItem, LayerList, LayerListItem, LayerListReorderChange,
-    LeadingLabelCellPaint, ListAppearance, ListItem, ListView, Table, TableColumn,
-    TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
+    Breadcrumb, BreadcrumbItem, BreadcrumbOverflow, LayerList, LayerListItem,
+    LayerListReorderChange, LeadingLabelCellPaint, ListAppearance, ListItem, ListView, Table,
+    TableColumn, TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
     VirtualTable, VirtualTableColumn, VirtualTableRowActivationKind, VirtualTableRowContext,
     VirtualTableSortDirection, VirtualTableState, paint_leading_label_cell, paint_text_block,
     paint_text_cell,

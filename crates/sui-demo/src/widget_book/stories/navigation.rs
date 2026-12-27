@@ -1,7 +1,7 @@
 use sui::prelude::*;
 
 use super::super::registry::{Category, Story, StoryCtx};
-use super::super::specimen::{Section, boxed, example, strip};
+use super::super::specimen::{Section, boxed, example, grid, strip};
 use super::selection::size_strip;
 use super::sized;
 
@@ -151,39 +151,72 @@ fn breadcrumb(_ctx: &StoryCtx) -> Vec<Section> {
             .map(|label| BreadcrumbItem::new(*label))
             .collect::<Vec<_>>()
     };
-    vec![strip(
-        "",
-        vec![
-            (
-                "Short",
-                boxed(
-                    Breadcrumb::new("Project path")
-                        .items(items(&["Workspace", "Starfall"]))
-                        .current(1),
+    // One trail in less and less room: scrolled to its end and cut at the
+    // edges, or showing whole items behind one "…" for those left out.
+    let trail = |width: f32, overflow: BreadcrumbOverflow, name: String| {
+        boxed(sized(
+            width,
+            Breadcrumb::new(name)
+                .items(items(&["sinomo", "website", "assets", "images"]))
+                .current(3)
+                .overflow(overflow),
+        ))
+    };
+    let overflow = [
+        ("360 wide", 360.0),
+        ("260 wide", 260.0),
+        ("170 wide", 170.0),
+        ("110 wide", 110.0),
+    ]
+    .into_iter()
+    .map(|(label, width)| {
+        let scrolling = format!("Scrolling folder path, {label}");
+        let collapsing = format!("Collapsing folder path, {label}");
+        (
+            label,
+            vec![
+                trail(width, BreadcrumbOverflow::Scroll, scrolling),
+                trail(width, BreadcrumbOverflow::CollapseStart, collapsing),
+            ],
+        )
+    })
+    .collect();
+    vec![
+        strip(
+            "",
+            vec![
+                (
+                    "Short",
+                    boxed(
+                        Breadcrumb::new("Project path")
+                            .items(items(&["Workspace", "Starfall"]))
+                            .current(1),
+                    ),
                 ),
-            ),
-            (
-                "Deep",
-                boxed(
-                    Breadcrumb::new("Material path")
-                        .items(items(&[
-                            "Workspace",
-                            "Projects",
-                            "Starfall",
-                            "Materials",
-                            "Glass",
-                        ]))
-                        .current(4),
+                (
+                    "Deep",
+                    boxed(
+                        Breadcrumb::new("Material path")
+                            .items(items(&[
+                                "Workspace",
+                                "Projects",
+                                "Starfall",
+                                "Materials",
+                                "Glass",
+                            ]))
+                            .current(4),
+                    ),
                 ),
-            ),
-            (
-                "Path bar",
-                boxed(
-                    Breadcrumb::new("Asset path bar")
-                        .items(items(&["Assets", "Textures", "hero.png"]))
-                        .current(2),
+                (
+                    "Path bar",
+                    boxed(
+                        Breadcrumb::new("Asset path bar")
+                            .items(items(&["Assets", "Textures", "hero.png"]))
+                            .current(2),
+                    ),
                 ),
-            ),
-        ],
-    )]
+            ],
+        ),
+        grid("Overflow", &["Scroll", "Collapse start"], overflow),
+    ]
 }

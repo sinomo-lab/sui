@@ -607,11 +607,11 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
-const ELLIPSIS: &str = "\u{2026}";
+pub(crate) const ELLIPSIS: &str = "\u{2026}";
 
 /// How far past its width a line may measure and still count as fitting, so
 /// rounding doesn't elide text that fits.
-const FIT_TOLERANCE: f32 = 0.01;
+pub(crate) const FIT_TOLERANCE: f32 = 0.01;
 
 /// One line of text fitted to a width, ending in "…" when it is cut.
 ///

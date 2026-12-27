@@ -6,6 +6,12 @@ Versioning, with the usual expectation that the API may change during the
 
 ## Unreleased
 
+### Widgets
+
+- `Breadcrumb::overflow(BreadcrumbOverflow::CollapseStart)` shows whole items
+  only, with one "…" for those that do not fit. It activates the nearest item
+  left out. Trails still scroll by default.
+
 ### Fixed
 
 - `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer
