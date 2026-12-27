@@ -150,7 +150,12 @@ Only the painted text changes:
 - A press puts the caret at the character that was pressed, and a press on a
   "…" at the nearest end of the text beside it. The whole value then shows,
   scrolled so that the letters that were shown stay where they were, as far
-  as the scroll range allows. Because that range can move the text, the
+  as the scroll range allows and the caret stays in view. In a value that
+  mixes directions, such as a path with Hebrew names in it, the text also
+  moves to bring the caret into view, because a caret where the direction
+  changes can stand away from the pressed character. A separator that reads
+  the other way in the whole value, as the "/" between two Hebrew names does,
+  goes to the other side of its neighbours. Because the text can move, the
   pointer selects nothing until it has moved more than 3 px to the side of
   the press. From there it selects up to the character under it, as in any
   drag. Shift and a press extend the selection to the pressed character.
