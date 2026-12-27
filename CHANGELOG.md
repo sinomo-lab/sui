@@ -51,6 +51,26 @@ Versioning, with the usual expectation that the API may change during the
   cache had: 4,096 layouts, 32 MiB and 4 MiB. New limits take effect at the
   next layout the cache takes in, and lower ones evict then.
 
+### Runtime measurements
+
+A layout pass that reaches a long rich document no longer costs the document
+its text again.
+
+| Workload | 0.9.0 median | Unreleased median |
+| --- | ---: | ---: |
+| Forced layout of an unchanged document of 1,024 paragraphs | 1.64 ms | 0.44 ms |
+| Forced layout of a document of 6,000 blocks after two frames without a layout | 151.93 ms | 6.19 ms |
+
+These are local [`sui-bench` runtime measurements](crates/sui-bench/README.md#fixtures-and-mutations)
+of the `streaming-document` fixture with the `relayout` and
+`relayout-after-idle` mutations, on Windows x86-64 with an AMD Ryzen 9 7950X.
+Each is the median of three runs of 400 and of 60 layouts. Timing starts with
+the request for the layout and includes accessibility output. GPU rendering
+and presentation are excluded. The change to the layout cache alone brings
+the second workload to 19.99 ms. In the `held_lookup` workload of the
+`text_layout` bench, asking for one of 6,000 held layouts again takes 0.28
+microseconds where it took 46.40.
+
 ### Custom widgets
 
 - `LayoutContext::font_registry` is new: it returns the fonts that a measure
