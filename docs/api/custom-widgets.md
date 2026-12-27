@@ -229,6 +229,27 @@ then outer transforms, to both rendering and interaction.
 Cache shaped or persistent text layout during measurement when paint will
 reuse it; avoid reshaping unchanged text every frame.
 
+A widget can also keep a text layout from one measure to the next and ask
+the text system for nothing while what the layout was made from is unchanged.
+Besides the widget's own text, style and width, that is the scale factor,
+`ctx.dpi().scale_factor`, and the registered fonts. For the fonts, hold a
+`Weak` of `ctx.layout().font_registry()` beside the layout. The runtime gives
+its contexts a new registry when a font is registered, so the kept layout is
+out of date once the weak reference no longer points at the context's
+registry:
+
+```rust,ignore
+let fonts = ctx.layout().font_registry();
+let same_fonts = std::ptr::eq(self.kept_fonts.as_ptr(), Arc::as_ptr(fonts));
+if !same_fonts {
+    self.kept_fonts = Arc::downgrade(fonts);
+    // Lay the text out again.
+}
+```
+
+Registering a font does not by itself ask for a layout. Request a measure of
+the window after registering one if text that is already shown should use it.
+
 ### Reporting a Baseline
 
 A row `Flex` aligned by `Alignment::Baseline` lines its children up by their

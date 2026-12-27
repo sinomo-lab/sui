@@ -3646,6 +3646,76 @@ fn runtime_attaches_registered_fonts_to_render_output() {
 }
 
 #[test]
+fn a_registered_font_gives_measure_contexts_another_registry() {
+    use std::sync::Weak;
+    use sui_text::FontRegistry;
+
+    // A widget that keeps a weak reference to the fonts it was measured
+    // with, as one that keeps a text layout from one measure to the next
+    // does to tell when a font was registered.
+    struct KeepsFonts {
+        changed: Signal<u64>,
+        seen: Rc<RefCell<Vec<Weak<FontRegistry>>>>,
+    }
+    impl Widget for KeepsFonts {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            let _ = ctx.observe(&self.changed);
+            self.seen
+                .borrow_mut()
+                .push(Arc::downgrade(ctx.layout().font_registry()));
+            constraints.clamp(Size::new(10.0, 10.0))
+        }
+    }
+
+    let changed = Signal::new(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().title("Fonts").root(KeepsFonts {
+            changed: changed.clone(),
+            seen: Rc::clone(&seen),
+        }))
+        .build()
+        .unwrap();
+    let window_id = runtime.window_ids()[0];
+    let points_at = |fonts: &Weak<FontRegistry>, runtime: &Runtime| {
+        std::ptr::eq(fonts.as_ptr(), Arc::as_ptr(runtime.font_registry()))
+    };
+    runtime.render(window_id).unwrap();
+    let first = seen.borrow().last().unwrap().clone();
+    assert!(points_at(&first, &runtime));
+
+    // Measured again with no font registered: the same registry.
+    changed.set(1);
+    runtime.render(window_id).unwrap();
+    assert!(points_at(seen.borrow().last().unwrap(), &runtime));
+    assert!(Weak::ptr_eq(&first, seen.borrow().last().unwrap()));
+
+    // A font is registered: the contexts have another registry from then
+    // on, which the weak reference no longer points at.
+    let handle = FontHandle::new(33);
+    runtime
+        .register_font(handle, RegisteredFont::from_bytes(vec![0, 1, 2, 3]))
+        .unwrap();
+    assert!(!points_at(&first, &runtime));
+    changed.set(2);
+    runtime.render(window_id).unwrap();
+    let last = seen.borrow().last().unwrap().clone();
+    assert!(!Weak::ptr_eq(&first, &last));
+    assert!(points_at(&last, &runtime));
+    assert!(last.upgrade().unwrap().contains(handle));
+
+    // The weak reference alone is enough for that: nothing else refers to
+    // the registry of a runtime that has drawn no frame.
+    let mut runtime = Runtime::new();
+    let before = Arc::downgrade(runtime.font_registry());
+    runtime
+        .register_font(handle, RegisteredFont::from_bytes(vec![0, 1, 2, 3]))
+        .unwrap();
+    assert!(!points_at(&before, &runtime));
+    assert!(before.upgrade().is_none());
+}
+
+#[test]
 fn runtime_attaches_registered_images_to_render_output() {
     let (mut runtime, window_id, _, _) = build_runtime();
     let handle = ImageHandle::new(7);

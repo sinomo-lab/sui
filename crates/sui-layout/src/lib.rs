@@ -734,6 +734,18 @@ impl LayoutContext {
         self.dpi_info
     }
 
+    /// The fonts this context lays text out with.
+    ///
+    /// A widget that keeps a text layout from one measure to the next can
+    /// hold a [`Weak`](std::sync::Weak) of this registry beside it. The
+    /// runtime gives its contexts a new registry when a font is registered
+    /// while anything, a weak reference included, still refers to the old
+    /// one. Once the weak reference no longer points at this registry, a
+    /// font was registered and the kept layout may be out of date.
+    pub fn font_registry(&self) -> &Arc<FontRegistry> {
+        &self.resources.font_registry
+    }
+
     pub fn measure_text(
         &self,
         text: impl Into<String>,
@@ -1765,6 +1777,20 @@ mod tests {
         assert!((actual.y() - expected.y()).abs() < 0.001);
         assert!((actual.width() - expected.width()).abs() < 0.001);
         assert!((actual.height() - expected.height()).abs() < 0.001);
+    }
+
+    #[test]
+    fn layout_context_hands_out_the_font_registry_it_lays_text_out_with() {
+        let fonts = Arc::new(FontRegistry::new());
+        let layout = LayoutContext::new(
+            DpiInfo::new(1.0, None, Size::ZERO, Size::ZERO),
+            Arc::new(TextSystem::new()),
+            Arc::clone(&fonts),
+            Arc::new(ImageRegistry::new()),
+        );
+        assert!(Arc::ptr_eq(layout.font_registry(), &fonts));
+        // A context for a child widget is a clone, with the same fonts.
+        assert!(Arc::ptr_eq(layout.clone().font_registry(), &fonts));
     }
 
     #[test]

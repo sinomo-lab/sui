@@ -4,6 +4,17 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## [Unreleased]
+
+### Custom widgets
+
+- `LayoutContext::font_registry` is new: it returns the fonts that a measure
+  lays text out with, as `PaintCtx::font_registry` does for a paint. A
+  widget that keeps a text layout across measures needs it to see that a
+  font was registered. Hold a `Weak` of the registry beside the layout: the
+  runtime gives its contexts a new registry when a font is registered, and
+  the weak reference then no longer points at the registry of the context.
+
 ## [0.9.0] - 2026-12-26
 
 SUI 0.9.0 adds custom WGSL drawing, shader effects on live widgets and
