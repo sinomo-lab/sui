@@ -26,6 +26,21 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Text
 
+- The text layout cache finds every layout that a widget or a frame still
+  holds, however many there are, however large they are together and however
+  long no frame asked for them. Until now it remembered a layout that it
+  gave up while it was held for one frame only, remembered at most 4,096 of
+  them, and none in a text system that was told of no frame. A window with
+  more than 4,096 text layouts therefore shaped text again in every layout
+  pass, and one with more than 32 MiB of layouts shaped those beyond that
+  again in the first pass after two frames without one. The cache keeps no
+  reference of its own to these layouts, so their memory is freed with their
+  last holder as before.
+  This changes a default. The keys of held layouts were part of the 32 MiB
+  the cache may use and are now 4 MiB on top of it, so the cache is bounded
+  by 36 MiB where it was by 32 MiB. When the keys take more than their
+  limit, the least recently used ones are forgotten and those layouts are
+  shaped again when asked for.
 - `TextLayoutCacheLimits` sets how much the layout cache of a text system
   keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
   own, and `max_held_key_bytes` for the keys of layouts it gave up while a

@@ -159,7 +159,9 @@ The shaped-layout cache uses LRU eviction with default limits of 4,096 entries
 and 32 MiB of estimated layout-owned allocations, which
 `TextSystem::set_layout_cache_limits` changes. Shared font data is excluded
 from this estimate. Oversized layouts bypass the cache; persistent handles
-and immutable frames keep their own references. Text that changes from frame
+and immutable frames keep their own references. A layout that the cache gives
+up while one of those still holds it stays findable through its key, of which
+the cache keeps up to 4 MiB by default. Text that changes from frame
 to frame leaves layouts behind that nothing asks for again, so once the cache
 holds more than 4 MiB, each new frame also drops the layouts that none of the
 last sixteen frames used. The runtime and the renderer count the frames of

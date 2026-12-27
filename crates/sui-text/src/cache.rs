@@ -375,6 +375,7 @@ impl TextLayoutCacheKey {
 const MAX_LAYOUT_ENTRIES: usize = 4_096;
 const MAX_LAYOUT_BYTES: usize = 32 * 1024 * 1024;
 // The keys of layouts that the cache gave up while a caller still held them.
+// They are an eighth of the byte budget on top of it.
 const MAX_HELD_KEY_BYTES: usize = MAX_LAYOUT_BYTES / 8;
 
 /// The limits of a text system's layout cache.
@@ -398,10 +399,15 @@ pub struct TextLayoutCacheLimits {
     /// Bytes of layouts the cache keeps alive on its own. 32 MiB by
     /// default. A layout that is larger than this on its own is not cached.
     pub max_bytes: usize,
-    /// Bytes of keys of layouts that callers hold: the cache remembers a
-    /// layout it gives up while a widget or a frame still holds it, so that
-    /// the next frame finds it. 4 MiB by default. These bytes count against
-    /// `max_bytes` too.
+    /// Bytes of keys of layouts that callers hold. 4 MiB by default, on top
+    /// of `max_bytes`.
+    ///
+    /// A layout that the cache gives up for the two limits above while a
+    /// widget or a frame still holds it stays findable: the cache keeps its
+    /// key and no reference of its own, so the layout's memory is its
+    /// holders' alone. Once these keys take more than this, the cache
+    /// forgets the least recently used ones, and those layouts are shaped
+    /// again when they are asked for.
     pub max_held_key_bytes: usize,
 }
 
@@ -430,9 +436,10 @@ pub(crate) const IDLE_LAYOUT_FRAMES: u64 = 16;
 #[derive(Debug)]
 pub(crate) struct TextLayoutCache {
     entries: lru::LruCache<u64, TextLayoutCacheBucket, FxBuildHasher>,
-    // During a large rebuild the previous frame still pins the shapes we
-    // are evicting. Index them weakly so a sequential scan just over budget
-    // need not shape the entire window again. Keys count against max_bytes.
+    // Layouts beyond the limits that a widget or a frame still holds when
+    // the cache gives them up. They are indexed weakly, so that whoever
+    // asks for one again finds it for as long as it is held, and the cache
+    // keeps none of them alive. Their keys have a byte limit of their own.
     pinned: lru::LruCache<u64, PinnedShape, FxBuildHasher>,
     pinned_bytes: usize,
     entry_count: usize,
@@ -553,7 +560,6 @@ struct PinnedShape {
     key: TextLayoutCacheKey,
     data: Weak<TextLayoutData>,
     bytes: usize,
-    last_used_frame: u64,
 }
 
 impl Default for TextLayoutCache {
@@ -637,6 +643,19 @@ impl TextLayoutCache {
         self.limits
     }
 
+    /// The keys of held layouts that the cache remembers beyond its limits:
+    /// how many, and their bytes.
+    #[cfg(test)]
+    pub(crate) fn held_keys(&self) -> (usize, usize) {
+        (self.pinned.len(), self.pinned_bytes)
+    }
+
+    /// The bytes of the layouts the cache keeps alive on its own.
+    #[cfg(test)]
+    pub(crate) fn owned_bytes(&self) -> usize {
+        self.retained_bytes
+    }
+
     /// Lower limits evict at the next insert.
     pub(crate) fn set_limits(&mut self, limits: TextLayoutCacheLimits) {
         self.limits = limits;
@@ -646,17 +665,10 @@ impl TextLayoutCache {
     /// begins its second frame within it, so that windows drawing in turn
     /// count as one frame and none of them ages what another is using.
     pub(crate) fn begin_frame(&mut self, window_id: WindowId) {
+        self.forget_dropped_pinned();
         if self.frame_windows.contains(&window_id) {
             self.frame_windows.clear();
             self.frame += 1;
-            // These keys only bridge consecutive frames.
-            while self
-                .pinned
-                .peek_lru()
-                .is_some_and(|(_, entry)| self.frame - entry.last_used_frame > 1)
-            {
-                self.forget_pinned_lru();
-            }
             while self.retained_bytes > self.max_idle_bytes
                 && self.entries.peek_lru().is_some_and(|(_, bucket)| {
                     self.frame - bucket.last_used_frame >= IDLE_LAYOUT_FRAMES
@@ -692,6 +704,18 @@ impl TextLayoutCache {
         }
     }
 
+    /// Forgets the keys of layouts that their last holder has dropped,
+    /// from the least recently used one up to the first that is still held.
+    fn forget_dropped_pinned(&mut self) {
+        while self
+            .pinned
+            .peek_lru()
+            .is_some_and(|(_, entry)| entry.data.strong_count() == 0)
+        {
+            self.forget_pinned_lru();
+        }
+    }
+
     fn evict_lru(&mut self) -> bool {
         let Some((hash, bucket)) = self.entries.pop_lru() else {
             return false;
@@ -699,15 +723,14 @@ impl TextLayoutCache {
         self.entry_count -= bucket.entries.len();
         for entry in bucket.entries {
             self.retained_bytes -= entry.retained_bytes;
-            if self.frame_windows.is_empty() || Arc::strong_count(&entry.data) == 1 {
+            // A layout that nobody else holds goes with its entry.
+            if Arc::strong_count(&entry.data) == 1 {
                 continue;
             }
             // A weak reference keeps the Arc allocation, but none of its arrays.
             let bytes = size_of::<PinnedShape>()
                 + size_of::<TextLayoutData>()
                 + entry.key.allocation_bytes();
-            // By default an eighth of the byte budget, which keeps the
-            // rest for owned geometry even when several large frames overlap.
             let limit = self.limits.max_held_key_bytes;
             if bytes > limit {
                 continue;
@@ -716,16 +739,12 @@ impl TextLayoutCache {
                 key: entry.key,
                 data: Arc::downgrade(&entry.data),
                 bytes,
-                last_used_frame: self.frame,
             };
             // One candidate per hash is sufficient. Lookups verify the whole key.
             if let Some(old) = self.pinned.put(hash, pinned) {
                 self.pinned_bytes -= old.bytes;
             }
             self.pinned_bytes += bytes;
-            while self.pinned_bytes > limit || self.pinned.len() > self.limits.max_entries {
-                self.forget_pinned_lru();
-            }
         }
         true
     }
@@ -733,29 +752,24 @@ impl TextLayoutCache {
     /// What is left of the byte budget. Limits that were lowered are below
     /// what the cache holds until the next insert.
     fn available_bytes(&self) -> usize {
-        self.limits
-            .max_bytes
-            .saturating_sub(self.retained_bytes + self.pinned_bytes)
+        self.limits.max_bytes.saturating_sub(self.retained_bytes)
     }
 
     /// Evicts least recently used layouts, and forgets the keys of held
     /// ones, until the cache is within its limits.
     fn evict_to_limits(&mut self) {
-        while self.pinned_bytes > self.limits.max_held_key_bytes
-            || self.pinned.len() > self.limits.max_entries
-        {
-            self.forget_pinned_lru();
-        }
+        self.forget_dropped_pinned();
         while self.entry_count > self.limits.max_entries
-            || self.retained_bytes + self.pinned_bytes > self.limits.max_bytes
+            || self.retained_bytes > self.limits.max_bytes
         {
-            // A single entry may need nearly the entire budget. Give up
-            // the weak keys before evicting the entry we just inserted.
-            if self.entry_count <= 1 && self.pinned_bytes > 0 {
-                self.forget_pinned_lru();
-            } else if !self.evict_lru() {
+            if !self.evict_lru() {
                 break;
             }
+        }
+        // Neither their number nor their age forgets the keys of held
+        // layouts, only their bytes: the least recently used ones first.
+        while self.pinned_bytes > self.limits.max_held_key_bytes {
+            self.forget_pinned_lru();
         }
     }
 
@@ -858,16 +872,22 @@ impl TextLayoutCache {
             })
             .map(|entry| Arc::clone(&entry.data))
             .or_else(|| {
-                let pinned = self.pinned.get_mut(&hash)?;
-                // Keep frame age in LRU order even for a hash collision.
-                pinned.last_used_frame = frame;
+                // Asking for a key makes it the most recently used one.
+                let pinned = self.pinned.get(&hash)?;
                 if !pinned
                     .key
                     .matches_document(document, span_face_keys, box_size)
                 {
                     return None;
                 }
-                pinned.data.upgrade()
+                let data = pinned.data.upgrade();
+                // Its last holder dropped the layout: the key is of no use.
+                if data.is_none()
+                    && let Some(dropped) = self.pinned.pop(&hash)
+                {
+                    self.pinned_bytes -= dropped.bytes;
+                }
+                data
             });
         if cached.is_some() {
             self.hits += 1;

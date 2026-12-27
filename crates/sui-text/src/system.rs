@@ -599,7 +599,9 @@ impl TextSystem {
     /// turn count as one frame, which ends when one of them begins its next.
     ///
     /// A text system that is never told of a frame keeps layouts up to its
-    /// entry and byte limits only.
+    /// entry and byte limits only. Either way, a layout that a caller still
+    /// holds when the cache gives it up stays findable for as long as it is
+    /// held: see [`TextLayoutCacheLimits::max_held_key_bytes`].
     pub fn begin_frame(&self, window_id: WindowId) {
         if let Ok(mut cache) = self.layout_cache.lock() {
             cache.begin_frame(window_id);
@@ -1063,8 +1065,16 @@ mod cache_tests {
         let before = system.layout_cache_snapshot();
         shape("hot");
         assert_eq!(system.layout_cache_snapshot().hits, before.hits + 1);
-        shape("pinned");
-        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 1);
+        // The cache gave the pinned layout up for its place, and finds it
+        // for as long as it is pinned.
+        assert!(shape("pinned").shares_storage_with(pinned.layout()));
+        assert_eq!(system.layout_cache_snapshot().hits, before.hits + 2);
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses);
+        // A layout that nobody holds is gone with its place.
+        shape("other");
+        shape("new");
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 2);
+        assert_eq!(system.layout_cache_snapshot().entries, 2);
         assert_eq!(
             system.text_layout_registry().get(pinned.handle()),
             Some(pinned.layout())
@@ -1120,7 +1130,7 @@ mod cache_tests {
     }
 
     #[test]
-    fn unused_pinned_keys_expire_even_if_an_old_frame_is_still_alive() {
+    fn pinned_keys_last_as_long_as_their_layout_and_no_longer() {
         let system = TextSystem {
             layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(1, usize::MAX))),
             ..TextSystem::default()
@@ -1134,9 +1144,17 @@ mod cache_tests {
         shape(&system, &fonts, "next");
         system.begin_frame(window);
         system.begin_frame(window);
+        // Still held: found, however many frames did not ask for it.
+        shape(&system, &fonts, "old");
+        assert_eq!(system.layout_cache_snapshot().misses, 2);
+        assert_eq!(pinned.text(), "old");
+        // No longer held: its key goes with the next frame, and the text
+        // is shaped again.
+        drop(pinned);
+        system.begin_frame(window);
+        assert_eq!(held_keys(&system), (0, 0));
         shape(&system, &fonts, "old");
         assert_eq!(system.layout_cache_snapshot().misses, 3);
-        assert_eq!(pinned.text(), "old");
     }
 
     #[test]
@@ -1189,6 +1207,306 @@ mod cache_tests {
         system
             .shape_text(text, Size::new(200.0, 40.0), TextStyle::default(), fonts)
             .unwrap();
+    }
+
+    /// A layout that the caller keeps, as a widget keeps the one it draws.
+    fn hold(system: &TextSystem, fonts: &FontRegistry, text: impl Into<String>) -> TextLayout {
+        system
+            .shape_text(text, Size::new(200.0, 40.0), TextStyle::default(), fonts)
+            .unwrap()
+    }
+
+    /// The keys the cache remembers of layouts it gave up while they were
+    /// held: how many, and their bytes.
+    fn held_keys(system: &TextSystem) -> (usize, usize) {
+        system.layout_cache.lock().unwrap().held_keys()
+    }
+
+    fn system_with(limits: TextLayoutCacheLimits) -> TextSystem {
+        TextSystem {
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits)),
+            ..TextSystem::default()
+        }
+    }
+
+    #[test]
+    fn a_held_layout_is_found_after_idle_frames() {
+        let system = system_with(limits(1, usize::MAX));
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+        let held = hold(&system, &fonts, "held");
+        // Another layout takes the cache's one place.
+        shape(&system, &fonts, "next");
+        let before = system.layout_cache_snapshot();
+        assert_eq!(before.entries, 1);
+
+        // Frames in which nothing asks for it: one, then more than the idle
+        // rule waits, then many.
+        let mut frames = 0;
+        for more in [1, 2, crate::cache::IDLE_LAYOUT_FRAMES as usize + 1, 1_000] {
+            for _ in 0..more {
+                system.begin_frame(window);
+            }
+            frames += more;
+            assert!(
+                hold(&system, &fonts, "held").shares_storage_with(&held),
+                "after {frames} frames"
+            );
+        }
+        let after = system.layout_cache_snapshot();
+        assert_eq!(after.hits, before.hits + 4);
+        assert_eq!(after.misses, before.misses);
+    }
+
+    #[test]
+    fn more_held_layouts_than_entries_are_all_found() {
+        let fonts = FontRegistry::new();
+        let all_found = |system: &TextSystem, entries: usize, rows: usize| {
+            let held: Vec<_> = (0..rows)
+                .map(|row| hold(system, &fonts, format!("Row {row}")))
+                .collect();
+            let filled = system.layout_cache_snapshot();
+            assert_eq!(filled.entries, entries);
+            assert_eq!(held_keys(system).0, rows - entries);
+            for (row, layout) in held.iter().enumerate() {
+                assert!(
+                    hold(system, &fonts, format!("Row {row}")).shares_storage_with(layout),
+                    "row {row} of {rows}"
+                );
+            }
+            let found = system.layout_cache_snapshot();
+            assert_eq!(found.hits, filled.hits + rows);
+            assert_eq!(found.misses, filled.misses);
+        };
+
+        // Under the default limits, in a text system that is told of no
+        // frame.
+        let entries = TextLayoutCacheLimits::default().max_entries;
+        all_found(&TextSystem::new(), entries, entries + 200);
+
+        // Many times more held layouts than the cache has places.
+        all_found(&system_with(limits(4, usize::MAX)), 4, 64);
+    }
+
+    #[test]
+    fn held_layouts_do_not_count_against_the_byte_budget() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        let limits = system.layout_cache_limits();
+        let paragraph = |index: usize| {
+            let words = "words that fill a paragraph of some length. ".repeat(48);
+            format!("Paragraph {index}: {words}")
+        };
+        // Paragraphs, all held, until the cache has given one up for its
+        // bytes, and a few more.
+        let mut held = Vec::new();
+        while system.layout_cache_snapshot().entries == held.len() {
+            assert!(held.len() < limits.max_entries, "bytes run out first");
+            held.push(hold(&system, &fonts, paragraph(held.len())));
+        }
+        for _ in 0..8 {
+            held.push(hold(&system, &fonts, paragraph(held.len())));
+        }
+        let filled = system.layout_cache_snapshot();
+        assert!(filled.entries < held.len() - 8);
+        assert_eq!(held_keys(&system).0, held.len() - filled.entries);
+
+        for (index, layout) in held.iter().enumerate() {
+            assert!(
+                hold(&system, &fonts, paragraph(index)).shares_storage_with(layout),
+                "paragraph {index} of {}",
+                held.len()
+            );
+        }
+        let found = system.layout_cache_snapshot();
+        assert_eq!(found.hits, filled.hits + held.len());
+        assert_eq!(found.misses, filled.misses);
+    }
+
+    #[test]
+    fn a_dropped_layout_is_freed_and_its_key_forgotten() {
+        let system = system_with(limits(1, usize::MAX));
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+
+        let held = hold(&system, &fonts, "held");
+        shape(&system, &fonts, "next");
+        assert_eq!(held_keys(&system).0, 1);
+        // The cache has no reference of its own to a layout it gave up:
+        // with its last holder, its glyph data is gone at once.
+        let data = Arc::downgrade(&held.data);
+        drop(held);
+        assert!(data.upgrade().is_none());
+        // Its key goes with the next frame.
+        assert_eq!(held_keys(&system).0, 1);
+        system.begin_frame(window);
+        assert_eq!(held_keys(&system), (0, 0));
+
+        // Asked for again, it is shaped and cached like any other layout,
+        // and evicted like any other once nobody holds it.
+        let before = system.layout_cache_snapshot();
+        let again = hold(&system, &fonts, "held");
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 1);
+        assert_eq!(system.layout_cache_snapshot().entries, 1);
+        drop(again);
+        shape(&system, &fonts, "other");
+        assert_eq!(held_keys(&system), (0, 0));
+        shape(&system, &fonts, "held");
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 3);
+
+        // Without a frame, the key goes when the cache next takes a layout
+        // in.
+        let held = hold(&system, &fonts, "held once more");
+        shape(&system, &fonts, "next");
+        drop(held);
+        assert_eq!(held_keys(&system).0, 1);
+        shape(&system, &fonts, "another");
+        assert_eq!(held_keys(&system), (0, 0));
+    }
+
+    #[test]
+    fn an_unheld_layout_is_evicted_as_before() {
+        let system = system_with(limits(2, usize::MAX));
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        system.begin_frame(window);
+        for text in ["first", "second", "third"] {
+            shape(&system, &fonts, text);
+        }
+        // The least recently used one is gone, and no key of it is kept.
+        let filled = system.layout_cache_snapshot();
+        assert_eq!(filled.entries, 2);
+        assert_eq!(held_keys(&system), (0, 0));
+        shape(&system, &fonts, "second");
+        shape(&system, &fonts, "third");
+        assert_eq!(system.layout_cache_snapshot().hits, filled.hits + 2);
+        shape(&system, &fonts, "first");
+        assert_eq!(system.layout_cache_snapshot().misses, filled.misses + 1);
+        assert_eq!(system.layout_cache_snapshot().entries, 2);
+        assert_eq!(held_keys(&system), (0, 0));
+
+        // The same under the byte limit.
+        let system = system_with(limits(100, 16 * 1024));
+        system.begin_frame(window);
+        for index in 0..100 {
+            shape(&system, &fonts, format!("temporary status {index}"));
+        }
+        let filled = system.layout_cache_snapshot();
+        assert!(filled.entries > 0 && filled.entries < 100);
+        assert_eq!(filled.misses, 100);
+        assert_eq!(held_keys(&system), (0, 0));
+    }
+
+    #[test]
+    fn the_idle_rule_drops_what_nobody_holds_and_keeps_what_is_held() {
+        let system = TextSystem {
+            layout_cache: Mutex::new(
+                TextLayoutCache::with_limits(limits(8, usize::MAX)).with_idle_limit(0),
+            ),
+            ..TextSystem::default()
+        };
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        let idle = crate::cache::IDLE_LAYOUT_FRAMES;
+        system.begin_frame(window);
+        let held = hold(&system, &fonts, "held");
+        shape(&system, &fonts, "left behind");
+        for _ in 0..2 * idle {
+            system.begin_frame(window);
+        }
+        // What no frame used and nobody holds is gone without a key. What is
+        // held stays the cache's own.
+        let swept = system.layout_cache_snapshot();
+        assert_eq!(swept.entries, 1);
+        assert_eq!(held_keys(&system), (0, 0));
+        assert!(hold(&system, &fonts, "held").shares_storage_with(&held));
+        assert_eq!(system.layout_cache_snapshot().hits, swept.hits + 1);
+
+        // No longer held, it goes the same way.
+        drop(held);
+        for _ in 0..idle {
+            system.begin_frame(window);
+        }
+        assert_eq!(system.layout_cache_snapshot().entries, 0);
+        assert_eq!(held_keys(&system), (0, 0));
+        shape(&system, &fonts, "left behind");
+        shape(&system, &fonts, "held");
+        assert_eq!(system.layout_cache_snapshot().misses, swept.misses + 2);
+    }
+
+    #[test]
+    fn held_keys_beyond_their_limit_are_forgotten_least_recently_used_first() {
+        let fonts = FontRegistry::new();
+        // What the key of one of these rows weighs.
+        let probe = system_with(limits(1, usize::MAX));
+        let _rows = [hold(&probe, &fonts, "Row 0"), hold(&probe, &fonts, "Row 1")];
+        let (_, key_bytes) = held_keys(&probe);
+        assert!(key_bytes > 0);
+
+        // One place in the cache, and room for the keys of three rows.
+        let mut limits = limits(1, usize::MAX);
+        limits.max_held_key_bytes = 3 * key_bytes;
+        let system = system_with(limits);
+        let rows: Vec<_> = (0..4)
+            .map(|row| hold(&system, &fonts, format!("Row {row}")))
+            .collect();
+        assert_eq!(held_keys(&system), (3, 3 * key_bytes));
+
+        // Row 0 is asked for, which leaves row 1 the one used least
+        // recently. A fifth row then makes the keys one too many.
+        assert!(hold(&system, &fonts, "Row 0").shares_storage_with(&rows[0]));
+        let fifth = hold(&system, &fonts, "Row 4");
+        assert_eq!(held_keys(&system), (3, 3 * key_bytes));
+        let before = system.layout_cache_snapshot();
+        for row in [0, 2, 3, 4] {
+            let found = hold(&system, &fonts, format!("Row {row}"));
+            let held = rows.get(row).unwrap_or(&fifth);
+            assert!(found.shares_storage_with(held), "row {row}");
+        }
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses);
+
+        // The row whose key was forgotten is shaped again when asked for.
+        // Nothing that is held was freed or changed.
+        let shaped = hold(&system, &fonts, "Row 1");
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 1);
+        assert!(!shaped.shares_storage_with(&rows[1]));
+        assert_eq!(shaped, rows[1]);
+        for (row, layout) in rows.iter().enumerate() {
+            assert_eq!(layout.text(), format!("Row {row}"));
+            assert!(layout.measurement().width > 0.0);
+        }
+    }
+
+    #[test]
+    fn the_keys_of_held_layouts_have_a_byte_limit_of_their_own() {
+        let fonts = FontRegistry::new();
+        // What a row weighs in the cache, and what its key weighs.
+        let probe = system_with(limits(1, usize::MAX));
+        let first = hold(&probe, &fonts, "Row 0");
+        let entry_bytes = probe.layout_cache.lock().unwrap().owned_bytes();
+        let _second = hold(&probe, &fonts, "Row 1");
+        let (_, key_bytes) = held_keys(&probe);
+        assert!(key_bytes > 0 && key_bytes < entry_bytes);
+        drop(first);
+
+        // Room for two rows and less than a key more. Three held rows leave
+        // two in the cache and the key of one beside them: the key does not
+        // take the room of a row.
+        let mut limits = limits(100, 2 * entry_bytes + key_bytes / 2);
+        limits.max_held_key_bytes = key_bytes;
+        let system = system_with(limits);
+        let rows: Vec<_> = (0..3)
+            .map(|row| hold(&system, &fonts, format!("Row {row}")))
+            .collect();
+        assert_eq!(system.layout_cache_snapshot().entries, 2);
+        assert_eq!(held_keys(&system), (1, key_bytes));
+        let filled = system.layout_cache_snapshot();
+        for (row, layout) in rows.iter().enumerate() {
+            assert!(hold(&system, &fonts, format!("Row {row}")).shares_storage_with(layout));
+        }
+        assert_eq!(system.layout_cache_snapshot().misses, filled.misses);
     }
 
     #[test]
@@ -1267,6 +1585,23 @@ mod cache_tests {
         assert_eq!(system.layout_cache_snapshot().entries, 3);
         shape(&system, &fonts, "Row 9");
         assert_eq!(system.layout_cache_snapshot().entries, 0);
+
+        // And the limit of the keys of held layouts. Two rows are held
+        // beyond the cache's one place, which a layout nobody holds has.
+        let system = system_with(self::limits(1, usize::MAX));
+        let _rows = [
+            hold(&system, &fonts, "Row 0"),
+            hold(&system, &fonts, "Row 1"),
+        ];
+        shape(&system, &fonts, "Row 2");
+        let (keys, bytes) = held_keys(&system);
+        assert_eq!(keys, 2);
+        let mut limits = system.layout_cache_limits();
+        limits.max_held_key_bytes = bytes / 2;
+        system.set_layout_cache_limits(limits);
+        assert_eq!(held_keys(&system), (2, bytes));
+        shape(&system, &fonts, "Row 3");
+        assert_eq!(held_keys(&system), (1, bytes / 2));
     }
 
     #[test]

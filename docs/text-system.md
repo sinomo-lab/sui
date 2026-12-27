@@ -128,8 +128,11 @@ are available through `TextSystem::layout_cache_snapshot`.
 
 `TextLayoutCacheLimits` holds the cache's limits: `max_entries` and
 `max_bytes` for the layouts it keeps alive on its own, 4,096 and 32 MiB by
-default, and `max_held_key_bytes`, 4 MiB by default, for the keys of layouts
-it gave up while a widget or a frame still held them. Set them with
+default, and `max_held_key_bytes`, 4 MiB by default and on top of
+`max_bytes`, for the keys of layouts it gave up while a widget or a frame
+still held them. When those keys take more than their limit, the cache
+forgets the least recently used ones, and their layouts are shaped again when
+they are asked for. Set the limits with
 `TextSystem::set_layout_cache_limits`, or with
 `Runtime::set_text_layout_cache_limits` for the text system that the widgets
 of a runtime measure and paint with. New limits take effect at the next
@@ -147,6 +150,13 @@ A `TextSystem` used outside the runtime has no frames of its own and keeps
 layouts up to its entry and byte limits; call `TextSystem::begin_frame` once
 for each frame of each window to have it drop the layouts that changing text
 leaves behind.
+
+A layout that a widget or a frame still holds when the cache gives it up for
+those limits stays findable, however many such layouts there are, however
+large they are together and however long nothing asks for them. The cache
+keeps the layout's key and no reference of its own, so the memory of the
+layout is its holders' alone and is freed with the last of them. A request
+for the same text then gets the held layout without shaping.
 
 Shaping is retained separately from final layout. Each font context owns an LRU
 of prepared paragraphs with exact typed text/style keys, plus an LRU of intrinsic
