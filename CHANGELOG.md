@@ -82,8 +82,8 @@ Each is the median of three runs of 400 and of 60 layouts. Timing starts with
 the request for the layout and includes accessibility output. GPU rendering
 and presentation are excluded. The change to the layout cache alone brings
 the second workload to 19.99 ms. In the `held_lookup` workload of the
-`text_layout` bench, asking for one of 6,000 held layouts again takes 0.28
-microseconds where it took 46.40.
+`text_layout` bench, asking for one of 6,000 held layouts again takes 0.3 to
+0.4 microseconds where it took 46.
 
 ### Custom widgets
 
