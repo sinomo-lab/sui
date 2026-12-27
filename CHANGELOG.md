@@ -12,6 +12,12 @@ Versioning, with the usual expectation that the API may change during the
   only, with one "…" for those that do not fit. It activates the nearest item
   left out. Trails still scroll by default.
 
+### Custom widgets
+
+- `ElidedLine::with_elision` can leave out the start of a text up to a
+  separator you choose. A shortened line now keeps the direction of the
+  whole text.
+
 ### Fixed
 
 - `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer

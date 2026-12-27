@@ -221,7 +221,7 @@ pub use sui_widgets::{
     resolve_widget_hdr_style, text_line_baseline, wrap_text_lines,
 };
 pub use sui_widgets::{
-    ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
+    ElidedLine, Elision, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
 };
 pub use sui_widgets::{KeyedStack, Presence, PresenceTransition};
 pub use sui_widgets::{Provide, ThemeContext, ThemeScope, WidgetTheme};
@@ -695,7 +695,8 @@ pub mod prelude {
         paint_text_line_elided, text_line_baseline,
     };
     pub use crate::{
-        ElidedLine, Paragraph, TextAlign, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
+        ElidedLine, Elision, Paragraph, TextAlign, TextOverflow, TextPlacement, TextShaper,
+        VerticalAlign,
     };
 }
 

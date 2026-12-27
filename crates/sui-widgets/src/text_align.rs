@@ -5,7 +5,8 @@ use sui_core::{Color, Point, Rect, Size, WindowId};
 use sui_layout::LayoutContext;
 use sui_runtime::{MeasureCtx, PaintCtx, window_render_options};
 use sui_text::{
-    TextAlign, TextDocument, TextLayout, TextLayoutRequest, TextMeasurement, TextStyle, TextWrap,
+    TextAlign, TextDirection, TextDocument, TextFlowDirection, TextLayout, TextLayoutRequest,
+    TextMeasurement, TextStyle, TextWrap,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -602,8 +603,9 @@ pub enum TextOverflow {
     /// space.
     #[default]
     Clip,
-    /// Paint the label on one line, ending in "…" where it is cut, as an
-    /// [`ElidedLine`] does.
+    /// Paint the label on one line, with "…" where text is left out, as an
+    /// [`ElidedLine`] does: at its end, unless the widget takes an
+    /// [`Elision`] that says otherwise.
     Ellipsis,
 }
 
@@ -613,16 +615,47 @@ pub(crate) const ELLIPSIS: &str = "\u{2026}";
 /// rounding doesn't elide text that fits.
 pub(crate) const FIT_TOLERANCE: f32 = 0.01;
 
-/// One line of text fitted to a width, ending in "…" when it is cut.
+/// Which part of a text too wide for its space is left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Elision {
+    /// The characters the kept end of the text may start at, or `None` to
+    /// leave out the end.
+    separators: Option<&'static [char]>,
+}
+
+impl Elision {
+    /// "/services/web…": leave out the end. The default.
+    pub const END: Self = Self { separators: None };
+    /// "…/assets/images": leave out the start of a path, up to a `/` or `\`.
+    pub const PATH: Self = Self::before(&['/', '\\']);
+
+    /// Leave out the start, up to one of `separators`, and keep as many whole
+    /// parts after it as fit. Neighbouring separators count as one. Text with
+    /// nothing to leave out this way is cut at its end. Of text with line
+    /// breaks this fits the first line, and a "…" at its end stands for the
+    /// other lines, as with [`END`](Self::END).
+    pub const fn before(separators: &'static [char]) -> Self {
+        Self {
+            separators: Some(separators),
+        }
+    }
+}
+
+/// One line of text fitted to a width, with "…" where text is left out: at
+/// its end by default.
 ///
 /// Text that fits is kept whole. Longer text keeps as much of its start as
 /// fits, cut between characters, followed by "…", so it never ends in a
-/// glyph cut in half. A width too narrow even for "…" keeps the first
-/// character, which [`paint`](Self::paint) clips, so the text never
-/// disappears without a trace. Of text with line breaks, the first line is
-/// shown, followed by "…".
+/// glyph cut in half. With an [`Elision`] such as [`Elision::PATH`] it keeps
+/// its end instead, from a separator on, after a "…". A width too narrow
+/// even for "…" keeps the first character, which [`paint`](Self::paint)
+/// clips, so the text never disappears without a trace. Of text with line
+/// breaks, the first line is shown, followed by "…".
 ///
-/// Fit the line in `measure` or `arrange` and keep it, or fit and paint it in
+/// A shortened line runs in the direction of the whole line, so leaving out
+/// its start does not turn the rest around.
+///
+/// Fit the line in `measure` or `paint` and keep it, or fit and paint it in
 /// one go with [`paint_text_line_elided`]. Give accessibility the full text,
 /// not the shown one.
 #[derive(Debug, Clone, Default)]
@@ -631,6 +664,11 @@ pub struct ElidedLine {
     style: TextStyle,
     elided: bool,
     width: f32,
+    /// The shown text as the fitting laid it out. It has the direction of
+    /// the whole line where the shown text alone would run the other way.
+    layout: Option<TextLayout>,
+    /// Whether `layout` was given the direction of the whole line.
+    directed: bool,
 }
 
 impl ElidedLine {
@@ -642,82 +680,52 @@ impl ElidedLine {
         style: &TextStyle,
         max_width: f32,
     ) -> Self {
+        Self::with_elision(shaper, text, style, max_width, Elision::END)
+    }
+
+    /// Fit `text` on one line `max_width` wide, leaving out what `elision`
+    /// says. [`new`](Self::new) is this with [`Elision::END`].
+    pub fn with_elision(
+        shaper: &(impl TextShaper + ?Sized),
+        text: &str,
+        style: &TextStyle,
+        max_width: f32,
+        elision: Elision,
+    ) -> Self {
         let line_end = text.find(['\n', '\r']);
         let line = &text[..line_end.unwrap_or(text.len())];
         let more_lines = line_end.is_some();
-        let fitted = |text: String, elided: bool, width: f32| Self {
-            text,
-            style: style.clone(),
-            elided,
-            width,
-        };
-        let fits = |width: f32| width <= max_width + FIT_TOLERANCE;
-        let Some(full) = single_line_layout(shaper, line, style) else {
+        let Some(full) = single_line_layout(shaper, line, style, TextDirection::Auto) else {
             // Without a layout nothing can be measured, so show the line.
-            return fitted(line.to_string(), more_lines, 0.0);
+            return Self {
+                text: line.to_string(),
+                style: style.clone(),
+                elided: more_lines,
+                width: 0.0,
+                layout: None,
+                directed: false,
+            };
         };
         let full_width = full.measurement().width;
-        if !more_lines && (!max_width.is_finite() || fits(full_width)) {
-            return fitted(line.to_string(), false, full_width);
+        if !more_lines && (!max_width.is_finite() || full_width <= max_width + FIT_TOLERANCE) {
+            return Self {
+                text: line.to_string(),
+                style: style.clone(),
+                elided: false,
+                width: full_width,
+                layout: Some(full),
+                directed: false,
+            };
         }
-        let width_of = |text: &str| {
-            single_line_layout(shaper, text, style).map(|layout| layout.measurement().width)
-        };
-        let ellipsis_width = width_of(ELLIPSIS).unwrap_or(0.0);
-
-        // The width of each character, from the clusters of the whole line,
-        // to guess how many fit before the "…".
-        let boundaries = line
-            .grapheme_indices(true)
-            .map(|(start, _)| start)
-            .chain([line.len()])
-            .collect::<Vec<_>>();
-        let mut widths = vec![0.0_f32; boundaries.len() - 1];
-        for cluster in full.clusters() {
-            let index = boundaries
-                .partition_point(|&boundary| boundary <= cluster.byte_range.start)
-                .saturating_sub(1);
-            if let Some(width) = widths.get_mut(index) {
-                *width += cluster.rect.width();
-            }
+        let fitting = LineFitting::new(shaper, style, max_width, line, more_lines, &full);
+        match elision.separators {
+            None => fitting.cut_end("", 0, 0),
+            Some(separators) => fitting.cut_start(separators),
         }
-        let budget = max_width - ellipsis_width;
-        let mut kept = 0;
-        let mut kept_width = 0.0;
-        for width in &widths {
-            if kept_width + width > budget + FIT_TOLERANCE {
-                break;
-            }
-            kept_width += width;
-            kept += 1;
-        }
-        if !more_lines {
-            // The whole line didn't fit, so at least its last character goes.
-            kept = kept.min(widths.len().saturating_sub(1));
-        }
-
-        // Kerning and shaping across the cut can make the guess too wide, so
-        // measure it and give up characters until it fits.
-        while kept > 0 {
-            let start = line[..boundaries[kept]].trim_end();
-            if start.is_empty() {
-                break;
-            }
-            let shown = format!("{start}{ELLIPSIS}");
-            match width_of(&shown) {
-                Some(width) if fits(width) => return fitted(shown, true, width),
-                Some(_) => kept -= 1,
-                None => return fitted(shown, true, 0.0),
-            }
-        }
-        if fits(ellipsis_width) || line.is_empty() {
-            return fitted(ELLIPSIS.to_string(), true, ellipsis_width);
-        }
-        let first = line.graphemes(true).next().unwrap_or(line);
-        fitted(first.to_string(), true, width_of(first).unwrap_or(0.0))
     }
 
-    /// The text shown: all of it, or its start followed by "…".
+    /// The text shown: all of it, or the part kept, with "…" where text is
+    /// left out.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -763,9 +771,281 @@ impl ElidedLine {
                 rect.height() + slack * 2.0,
             ));
         }
-        paint_text_line(ctx, rect, &self.text, &style, align);
+        match &self.layout {
+            // Laid out again on its own, this line would run the other way
+            // than the whole text, so the layout that was fitted is drawn.
+            Some(layout) if self.directed => {
+                let origin = single_line_origin(
+                    ctx,
+                    rect,
+                    layout,
+                    style.line_height,
+                    alignment_fraction(align),
+                );
+                ctx.draw_text_layout_with_color(origin, layout, color);
+            }
+            _ => paint_text_line(ctx, rect, &self.text, &style, align),
+        }
         if overflows {
             ctx.pop_clip();
+        }
+    }
+}
+
+/// One line being fitted to a width: what [`ElidedLine`] measures with, and
+/// the ways it cuts a line that is too wide.
+struct LineFitting<'a, S: TextShaper + ?Sized> {
+    shaper: &'a S,
+    style: &'a TextStyle,
+    max_width: f32,
+    /// The first line of the text.
+    line: &'a str,
+    /// Whether the text has more lines, which a "…" at the end stands for.
+    more_lines: bool,
+    /// Where each character of the line starts, and where the line ends.
+    boundaries: Vec<usize>,
+    /// The width of each character, from the clusters of the whole line, to
+    /// guess what fits before measuring it.
+    widths: Vec<f32>,
+    ellipsis: Option<TextLayout>,
+    ellipsis_width: f32,
+    /// The direction the whole line runs in.
+    direction: Option<TextFlowDirection>,
+}
+
+impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
+    fn new(
+        shaper: &'a S,
+        style: &'a TextStyle,
+        max_width: f32,
+        line: &'a str,
+        more_lines: bool,
+        full: &TextLayout,
+    ) -> Self {
+        let boundaries = line
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .chain([line.len()])
+            .collect::<Vec<_>>();
+        let mut widths = vec![0.0_f32; boundaries.len() - 1];
+        for cluster in full.clusters() {
+            let index = boundaries
+                .partition_point(|&boundary| boundary <= cluster.byte_range.start)
+                .saturating_sub(1);
+            if let Some(width) = widths.get_mut(index) {
+                *width += cluster.rect.width();
+            }
+        }
+        let ellipsis = single_line_layout(shaper, ELLIPSIS, style, TextDirection::Auto);
+        let ellipsis_width = ellipsis
+            .as_ref()
+            .map_or(0.0, |layout| layout.measurement().width);
+        Self {
+            shaper,
+            style,
+            max_width,
+            line,
+            more_lines,
+            boundaries,
+            widths,
+            ellipsis,
+            ellipsis_width,
+            direction: full.lines().first().map(|line| line.direction),
+        }
+    }
+
+    fn fits(&self, width: f32) -> bool {
+        width <= self.max_width + FIT_TOLERANCE
+    }
+
+    fn layout(&self, text: &str) -> Option<TextLayout> {
+        single_line_layout(self.shaper, text, self.style, TextDirection::Auto)
+    }
+
+    /// The index in `boundaries` of the character that starts at `offset`.
+    fn character_at(&self, offset: usize) -> usize {
+        self.boundaries
+            .partition_point(|&boundary| boundary < offset)
+    }
+
+    /// The line that shows `text` in place of the whole line, laid out as
+    /// `layout`.
+    fn shown(&self, text: String, layout: Option<TextLayout>) -> ElidedLine {
+        // What is left of a line can start with other letters than the whole
+        // line does, and would then run the other way on its own.
+        let whole = self.direction.and_then(|direction| match direction {
+            TextFlowDirection::LeftToRight => Some(TextDirection::LeftToRight),
+            TextFlowDirection::RightToLeft => Some(TextDirection::RightToLeft),
+            TextFlowDirection::TopToBottom | TextFlowDirection::BottomToTop => None,
+        });
+        let turned = layout.as_ref().is_some_and(|layout| {
+            layout
+                .lines()
+                .first()
+                .is_some_and(|line| Some(line.direction) != self.direction)
+        });
+        let directed = whole
+            .filter(|_| turned)
+            .and_then(|direction| single_line_layout(self.shaper, &text, self.style, direction));
+        let (layout, directed) = match directed {
+            Some(directed) => (Some(directed), true),
+            None => (layout, false),
+        };
+        ElidedLine {
+            width: layout
+                .as_ref()
+                .map_or(0.0, |layout| layout.measurement().width),
+            text,
+            style: self.style.clone(),
+            elided: true,
+            layout,
+            directed,
+        }
+    }
+
+    /// Cut the line at its end: after `lead`, keep as much of the line from
+    /// `from` on as fits before a "…". Unless more than `min_kept` bytes of
+    /// it fit, the line shows nothing of its text.
+    fn cut_end(&self, lead: &str, from: usize, min_kept: usize) -> ElidedLine {
+        let first = self.character_at(from);
+        let widths = &self.widths[first..];
+        let lead_width = if lead.is_empty() {
+            0.0
+        } else {
+            self.ellipsis_width
+        };
+        let budget = self.max_width - self.ellipsis_width - lead_width;
+        let mut kept = 0;
+        let mut kept_width = 0.0;
+        for width in widths {
+            if kept_width + width > budget + FIT_TOLERANCE {
+                break;
+            }
+            kept_width += width;
+            kept += 1;
+        }
+        if !lead.is_empty() {
+            // The widths are those the characters have in the whole line,
+            // not after `lead`, so the guess may be a character short.
+            kept += 1;
+        }
+        if !self.more_lines {
+            // The whole line didn't fit, so at least its last character goes.
+            kept = kept.min(widths.len().saturating_sub(1));
+        }
+        kept = kept.min(widths.len());
+
+        // Kerning and shaping across the cut can make the guess too wide, so
+        // measure it and give up characters until it fits.
+        while kept > 0 {
+            let start = self.line[from..self.boundaries[first + kept]].trim_end();
+            if start.len() <= min_kept {
+                break;
+            }
+            let shown = format!("{lead}{start}{ELLIPSIS}");
+            match self.layout(&shown) {
+                Some(layout) if self.fits(layout.measurement().width) => {
+                    return self.shown(shown, Some(layout));
+                }
+                Some(_) => kept -= 1,
+                None => return self.shown(shown, None),
+            }
+        }
+        self.ellipsis_alone()
+    }
+
+    /// Nothing of the line's text fits: "…" stands for all of it, or the
+    /// first character where not even that fits.
+    fn ellipsis_alone(&self) -> ElidedLine {
+        if self.fits(self.ellipsis_width) || self.line.is_empty() {
+            return self.shown(ELLIPSIS.to_string(), self.ellipsis.clone());
+        }
+        let first = self.line.graphemes(true).next().unwrap_or(self.line);
+        self.shown(first.to_string(), self.layout(first))
+    }
+
+    /// Cut the line at its start: after a "…", keep the longest end that
+    /// fits and starts at one of `separators`.
+    fn cut_start(&self, separators: &[char]) -> ElidedLine {
+        let line = self.line;
+        let is_separator = |character: char| separators.contains(&character);
+        // The separators a line starts with belong to its first part, and
+        // those it ends with to its last.
+        let first_part = line.len() - line.trim_start_matches(is_separator).len();
+        let last_part_end = line.trim_end_matches(is_separator).len();
+        // Where each later part starts: at its separator, or at the first of
+        // several.
+        let mut cuts = Vec::new();
+        let mut after_separator = false;
+        for (offset, character) in line
+            .get(first_part..last_part_end)
+            .unwrap_or_default()
+            .char_indices()
+        {
+            let separator = is_separator(character);
+            let cut = first_part + offset;
+            if separator && !after_separator && self.boundaries.binary_search(&cut).is_ok() {
+                cuts.push(cut);
+            }
+            after_separator = separator;
+        }
+
+        // The "…" that stands for the other lines of the text.
+        let tail = if self.more_lines { ELLIPSIS } else { "" };
+        if self.more_lines {
+            // Where the first line fits, only the other lines are left out.
+            let start = line.trim_end();
+            let shown = format!("{start}{ELLIPSIS}");
+            if !start.is_empty()
+                && let Some(layout) = self.layout(&shown)
+                && self.fits(layout.measurement().width)
+            {
+                return self.shown(shown, Some(layout));
+            }
+        }
+
+        // The widths the characters have in the whole line give the first
+        // guess. An end that is wider than the room by more than a "…" is
+        // not worth measuring.
+        let mut end_width = 0.0;
+        let mut end_widths = vec![0.0; self.widths.len() + 1];
+        for (index, width) in self.widths.iter().enumerate().rev() {
+            end_width += width;
+            end_widths[index] = end_width;
+        }
+        let tail_width = if self.more_lines {
+            self.ellipsis_width
+        } else {
+            0.0
+        };
+        let too_wide = |cut: usize| {
+            let guess = self.ellipsis_width + end_widths[self.character_at(cut)] + tail_width;
+            guess > self.max_width + self.ellipsis_width
+        };
+        for &cut in cuts.iter().skip_while(|&&cut| too_wide(cut)) {
+            let end = if self.more_lines {
+                line[cut..].trim_end()
+            } else {
+                &line[cut..]
+            };
+            let shown = format!("{ELLIPSIS}{end}{tail}");
+            if let Some(layout) = self.layout(&shown)
+                && self.fits(layout.measurement().width)
+            {
+                return self.shown(shown, Some(layout));
+            }
+        }
+
+        match cuts.last() {
+            // Not even the last part fits after the "…", so it is cut at its
+            // end as well. The separators before its name are not part of
+            // the name: without a character of the name, "…" says it all.
+            Some(&cut) => {
+                let name = line[cut..].trim_start_matches(is_separator);
+                self.cut_end(ELLIPSIS, cut, line.len() - cut - name.len())
+            }
+            // One part has nothing before it to leave out.
+            None => self.cut_end("", 0, first_part),
         }
     }
 }
@@ -783,11 +1063,13 @@ pub fn paint_text_line_elided(
     ElidedLine::new(ctx, text, style, rect.width()).paint(ctx, rect, align);
 }
 
-/// `text` laid out on one unwrapped line, to measure.
+/// `text` laid out on one unwrapped line that runs in `direction`, to
+/// measure.
 fn single_line_layout(
     shaper: &(impl TextShaper + ?Sized),
     text: &str,
     style: &TextStyle,
+    direction: TextDirection,
 ) -> Option<TextLayout> {
     let mut layout_style = style.clone();
     layout_style.color = Color::WHITE;
@@ -795,8 +1077,25 @@ fn single_line_layout(
     for paragraph in &mut document.paragraphs {
         paragraph.style.align = TextAlign::Left;
         paragraph.style.wrap = TextWrap::NoWrap;
+        paragraph.style.direction = direction;
     }
     shaper.shape_document(TextLayoutRequest::new(document)).ok()
+}
+
+/// Where `layout`, one unwrapped line, goes in `rect`, as
+/// [`paint_text_line`] places the line it lays out.
+fn single_line_origin(
+    ctx: &PaintCtx,
+    rect: Rect,
+    layout: &TextLayout,
+    line_height: f32,
+    horizontal: f32,
+) -> Point {
+    let mode = HorizontalTextAlignmentMode::Optical;
+    let placement = horizontal_placement(rect, layout.measurement(), horizontal, mode);
+    let aligned =
+        aligned_text_rect_for_layout_with_mode(ctx, rect, layout, line_height, horizontal, mode);
+    Point::new(placement.origin_x, aligned.y())
 }
 
 pub(crate) fn paint_aligned_text_contained(
@@ -1038,7 +1337,10 @@ fn visual_center_in(window_id: WindowId, measurement: TextMeasurement) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::wrap_text_lines;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use sui_core::{Color, Point, Rect, Size};
     use sui_layout::Constraints;
@@ -1047,8 +1349,8 @@ mod tests {
     use sui_text::{TextAlign, TextStyle};
 
     use super::{
-        ELLIPSIS, ElidedLine, HorizontalTextAlignmentMode, Paragraph, TextPlacement, VerticalAlign,
-        aligned_text_layout_for_text_with_mode, paint_text, paint_text_line,
+        ELLIPSIS, ElidedLine, Elision, HorizontalTextAlignmentMode, Paragraph, TextPlacement,
+        VerticalAlign, aligned_text_layout_for_text_with_mode, paint_text, paint_text_line,
         paint_text_line_elided, text_line_baseline,
     };
     use unicode_segmentation::UnicodeSegmentation;
@@ -1494,6 +1796,338 @@ mod tests {
             clip.y() < rect.y() && clip.max_y() > rect.max_y(),
             "{clip:?}"
         );
+    }
+
+    /// Run `check` with a context that shapes text.
+    fn with_shaper(check: impl Fn(&MeasureCtx) + 'static) {
+        let ran = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&ran);
+        render(Probe {
+            measure: Some(Box::new(move |ctx| {
+                check(ctx);
+                seen.set(true);
+            })),
+            paint: Box::new(|_| {}),
+        });
+        assert!(ran.get(), "the check ran");
+    }
+
+    /// The width `text` takes on one line.
+    fn line_width(ctx: &MeasureCtx, text: &str) -> f32 {
+        ElidedLine::new(ctx, text, &style(), f32::INFINITY).width()
+    }
+
+    /// Check that `text` is shown whole in its own width, and as each of
+    /// `shorter` in turn as its room gets smaller: in the least room for it,
+    /// and in the most room that the one before it does not fit.
+    fn assert_shortens_to(ctx: &MeasureCtx, elision: Elision, text: &str, shorter: &[&str]) {
+        let fit = |room: f32| ElidedLine::with_elision(ctx, text, &style(), room, elision);
+        for room in [line_width(ctx, text), f32::INFINITY] {
+            let line = fit(room);
+            assert_eq!(line.text(), text, "in {room}");
+            assert!(!line.is_elided(), "{text:?} in {room}");
+        }
+        let mut wider = text;
+        for short in shorter {
+            for room in [line_width(ctx, short), line_width(ctx, wider) - 0.5] {
+                let line = fit(room);
+                assert_eq!(line.text(), *short, "{text:?} in {room}");
+                assert!(line.is_elided(), "{text:?} in {room}");
+                assert!(line.width() <= room + 0.01, "{text:?} in {room}: {line:?}");
+            }
+            wider = short;
+        }
+    }
+
+    #[test]
+    fn a_path_keeps_whole_parts_from_its_end() {
+        with_shaper(|ctx| {
+            // Each path with all it is shortened to as its room gets smaller.
+            let cases: [(&str, &[&str]); 15] = [
+                (
+                    "/services/website/assets/images",
+                    &["…/website/assets/images", "…/assets/images", "…/images"],
+                ),
+                (
+                    "C:\\Users\\Someone\\project",
+                    &[
+                        "…\\Users\\Someone\\project",
+                        "…\\Someone\\project",
+                        "…\\project",
+                    ],
+                ),
+                // Both separators in one path.
+                (
+                    "C:/work\\web/assets",
+                    &["…/work\\web/assets", "…\\web/assets", "…/assets"],
+                ),
+                // The separators a path starts with belong to its first part.
+                ("\\\\server\\share\\web", &["…\\share\\web", "…\\web"]),
+                ("//server/share/web", &["…/share/web", "…/web"]),
+                // And those it ends with to its last.
+                ("/services/website/", &["…/website/"]),
+                ("C:\\", &[]),
+                // Neighbouring separators count as one.
+                ("/services//website", &["…//website"]),
+                (
+                    "/services/my web site/two words",
+                    &["…/my web site/two words", "…/two words"],
+                ),
+                (
+                    "/B\u{fc}cher/\u{dc}bergr\u{f6}\u{df}en/\u{e7}\u{e0}",
+                    &["…/\u{dc}bergr\u{f6}\u{df}en/\u{e7}\u{e0}", "…/\u{e7}\u{e0}"],
+                ),
+                (
+                    "/\u{8cc7}\u{6599}/\u{5199}\u{771f}/\u{6771}\u{4eac}",
+                    &["…/\u{5199}\u{771f}/\u{6771}\u{4eac}", "…/\u{6771}\u{4eac}"],
+                ),
+                ("services/website", &["…/website"]),
+                // One part has nothing before it to leave out.
+                ("/website", &[]),
+                ("/", &[]),
+                ("", &[]),
+            ];
+            for (path, shorter) in cases {
+                assert_shortens_to(ctx, Elision::PATH, path, shorter);
+            }
+
+            // Where not even the last part fits, it is cut between characters
+            // too. What stands before the name, and the name by its
+            // characters: two of them are written with an accent of their own.
+            let ellipsis = line_width(ctx, ELLIPSIS);
+            let fit = |path: &str, room: f32| {
+                ElidedLine::with_elision(ctx, path, &style(), room, Elision::PATH)
+            };
+            for (path, before, name) in [
+                (
+                    "/services/website-project",
+                    "…/",
+                    vec!["w", "e", "b", "s", "i", "t"],
+                ),
+                (
+                    "C:\\Users\\website-project",
+                    "…\\",
+                    vec!["w", "e", "b", "s", "i", "t"],
+                ),
+                // The separators before a name do not count as part of it.
+                ("/services//website-project", "…//", vec!["w", "e", "b"]),
+                // A single part gets no "…" in front.
+                ("/website-project", "/", vec!["w", "e", "b", "s", "i", "t"]),
+                ("website-project", "", vec!["w", "e", "b", "s", "i", "t"]),
+                (
+                    "/a/e\u{301}te\u{301}-project/",
+                    "…/",
+                    vec!["e\u{301}", "t", "e\u{301}"],
+                ),
+                (
+                    "/a/\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{540d}\u{524d}\u{3067}\u{3059}",
+                    "…/",
+                    vec!["\u{65e5}", "\u{672c}", "\u{8a9e}"],
+                ),
+            ] {
+                for kept in 1..=name.len() {
+                    let cut = format!("{before}{}{ELLIPSIS}", name[..kept].concat());
+                    let line = fit(path, line_width(ctx, &cut));
+                    assert_eq!(line.text(), cut, "{path:?}");
+                    assert!(line.is_elided());
+                }
+                // With room for "…/…" and for "……" but for no character of
+                // the name, one "…" says it all.
+                let first = format!("{before}{}{ELLIPSIS}", name[0]);
+                let room = line_width(ctx, &first) - 0.5;
+                assert!(room > line_width(ctx, &format!("{before}{ELLIPSIS}")));
+                assert!(!before.starts_with(ELLIPSIS) || room > ellipsis * 2.0);
+                for room in [room, ellipsis] {
+                    let line = fit(path, room);
+                    assert_eq!(line.text(), ELLIPSIS, "{path:?} in {room}");
+                    assert!(line.is_elided());
+                }
+                // Below the width of "…" it is the first character of the
+                // whole path, which painting clips.
+                let start = path.graphemes(true).next().unwrap();
+                for room in [ellipsis - 0.5, 0.0] {
+                    assert_eq!(fit(path, room).text(), start, "{path:?} in {room}");
+                }
+            }
+            // Separators alone are no name to show a part of.
+            for path in ["C:\\", "///"] {
+                assert_eq!(fit(path, ellipsis).text(), ELLIPSIS, "{path:?}");
+            }
+            assert_eq!(fit("/", 1.0).text(), "/");
+        });
+    }
+
+    #[test]
+    fn a_path_with_line_breaks_shows_its_first_line() {
+        with_shaper(|ctx| {
+            let fit = |text: &str, room: f32| {
+                ElidedLine::with_elision(ctx, text, &style(), room, Elision::PATH)
+            };
+            let width = |text: &str| line_width(ctx, text);
+            for text in [
+                "/alpha/beta/gamma\nsecond line",
+                "/alpha/beta/gamma\r\nsecond line",
+            ] {
+                // A "…" behind the line stands for the other lines.
+                for room in [f32::INFINITY, width("/alpha/beta/gamma…")] {
+                    let line = fit(text, room);
+                    assert_eq!(line.text(), "/alpha/beta/gamma…", "in {room}");
+                    assert!(line.is_elided());
+                }
+                // And one in front for the start that is left out.
+                let mut wider = "/alpha/beta/gamma…";
+                for short in ["…/beta/gamma…", "…/gamma…", "…/gamm…"] {
+                    for room in [width(short), width(wider) - 0.5] {
+                        assert_eq!(fit(text, room).text(), short, "{text:?} in {room}");
+                    }
+                    wider = short;
+                }
+                assert_eq!(fit(text, width("…/g…") - 0.5).text(), ELLIPSIS);
+            }
+            // A first line without text.
+            assert_eq!(fit("\nsecond line", 200.0).text(), ELLIPSIS);
+            assert_eq!(fit("/\nsecond line", 200.0).text(), "/…");
+        });
+    }
+
+    #[test]
+    fn a_line_can_be_cut_at_other_separators() {
+        assert_eq!(Elision::default(), Elision::END);
+        assert_eq!(Elision::PATH, Elision::before(&['/', '\\']));
+        with_shaper(|ctx| {
+            let colons = Elision::before(&[':']);
+            let dots = Elision::before(&['.']);
+            assert_shortens_to(
+                ctx,
+                colons,
+                "alpha::beta::gamma",
+                &["…::beta::gamma", "…::gamma"],
+            );
+            assert_shortens_to(ctx, dots, "alpha.beta.gamma", &["….beta.gamma", "….gamma"]);
+
+            // The last part is cut at its end where it does not fit.
+            let text = "alpha::beta::gamma";
+            let room = line_width(ctx, "…::ga…");
+            assert_eq!(
+                ElidedLine::with_elision(ctx, text, &style(), room, colons).text(),
+                "…::ga…"
+            );
+
+            // Text with none of the separators is cut at its end, as it is
+            // without an elision.
+            for room in [line_width(ctx, "alpha::be…"), 40.0, 4.0, 0.0] {
+                let plain = ElidedLine::new(ctx, text, &style(), room);
+                for elision in [dots, Elision::before(&[]), Elision::PATH, Elision::END] {
+                    let line = ElidedLine::with_elision(ctx, text, &style(), room, elision);
+                    assert_eq!(line.text(), plain.text(), "{elision:?} in {room}");
+                    assert_eq!(line.is_elided(), plain.is_elided());
+                    assert_eq!(line.width(), plain.width());
+                }
+            }
+            let room = line_width(ctx, "alpha::be…");
+            assert_eq!(
+                ElidedLine::with_elision(ctx, text, &style(), room, dots).text(),
+                "alpha::be…"
+            );
+        });
+    }
+
+    #[test]
+    fn an_elided_line_keeps_the_direction_of_the_whole_text() {
+        const HEBREW: &str = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+        let rect = Rect::new(20.0, 30.0, 360.0, 24.0);
+        // What a line shows of `text` in the room `fitting` takes, where it
+        // is drawn, and how.
+        let drawn = |text: String, fitting: String, elision: Elision| {
+            let shown = Rc::new(RefCell::new(String::new()));
+            let seen = Rc::clone(&shown);
+            let mut runtime = Application::new()
+                .window(WindowBuilder::new().title("Text").root(Probe {
+                    measure: None,
+                    paint: Box::new(move |ctx| {
+                        let room = ElidedLine::new(ctx, &fitting, &style(), f32::INFINITY).width();
+                        let line = ElidedLine::with_elision(ctx, &text, &style(), room, elision);
+                        assert!(line.is_elided(), "{line:?}");
+                        *seen.borrow_mut() = line.text().to_string();
+                        line.paint(ctx, rect, TextAlign::Start);
+                    }),
+                }))
+                .build()
+                .unwrap();
+            let window_id = runtime.window_ids()[0];
+            let output = runtime.render(window_id).unwrap();
+            let registry = output.frame.text_layout_registry.as_ref();
+            let mut layouts = Vec::new();
+            output.frame.scene.visit_commands(&mut |command| {
+                if let SceneCommand::DrawShapedText(text) = command
+                    && let Some(layout) = text.resolve(registry)
+                {
+                    layouts.push((text.origin, layout.clone()));
+                }
+            });
+            let [(origin, layout)] = &layouts[..] else {
+                panic!("one text is drawn: {layouts:?}");
+            };
+            assert_eq!(layout.text(), shown.borrow().as_str());
+            (origin.x, layout.clone())
+        };
+        // Where the character at `offset` of the shown text is drawn.
+        let x_of = |layout: &sui_text::TextLayout, offset: usize| {
+            layout
+                .clusters()
+                .iter()
+                .find(|cluster| cluster.byte_range.contains(&offset))
+                .unwrap_or_else(|| panic!("a character at {offset}"))
+                .rect
+                .x()
+        };
+
+        // Left to right, like its first letters, although what is left of it
+        // starts with a Hebrew name: "…" stays in front and "images" last.
+        let shown = format!("…/{HEBREW}/images");
+        let (_, layout) = drawn(
+            format!("/home/{HEBREW}/images"),
+            shown.clone(),
+            Elision::PATH,
+        );
+        assert_eq!(layout.text(), shown);
+        let images = x_of(&layout, shown.find("images").unwrap());
+        let name = x_of(&layout, shown.find(HEBREW).unwrap());
+        assert!(
+            x_of(&layout, 0) < name && name < images,
+            "{shown:?} runs left to right"
+        );
+
+        // Right to left, like the Hebrew name it starts with, although what
+        // is left of it has Latin letters only: "…" is the first thing from
+        // the right.
+        let shown = "…/home/images".to_string();
+        let (_, layout) = drawn(
+            format!("{HEBREW}/home/images"),
+            shown.clone(),
+            Elision::PATH,
+        );
+        assert_eq!(layout.text(), shown);
+        assert!(
+            x_of(&layout, 0) > x_of(&layout, shown.find("images").unwrap()),
+            "{shown:?} runs right to left"
+        );
+
+        // A line that runs as the whole text does is painted as any line is.
+        let (x, layout) = drawn(
+            "/services/website/assets/images".to_string(),
+            "…/assets/images".to_string(),
+            Elision::PATH,
+        );
+        let plain = render(Probe {
+            measure: None,
+            paint: Box::new(move |ctx| {
+                paint_text_line(ctx, rect, "…/assets/images", &style(), TextAlign::Start);
+            }),
+        })
+        .remove(0);
+        assert_eq!(plain.text, layout.text());
+        assert_eq!(plain.origin.x, x);
     }
 
     #[test]

@@ -535,6 +535,14 @@ by hand:
   line in `measure` and know whether it was cut, build an
   `ElidedLine::new(ctx, text, &style, max_width)` and call its `paint`. Give
   accessibility the full text, not `ElidedLine::text`.
+- `ElidedLine::with_elision(ctx, text, &style, max_width, Elision::PATH)`
+  keeps the end of a path instead of its start: "…" and the longest end that
+  fits and starts at a `/` or `\`, as in "…/assets/images". Where not even
+  the last part fits, it is cut at its end too, and a line with no room for a
+  character of that part shows "…" alone. `Elision::before(&[':'])` takes
+  separators of your own, and `Elision::END` is what `ElidedLine::new` does.
+  A shortened line runs in the direction of the whole text, so leaving out
+  its start does not turn the rest around.
 - `Paragraph::new(ctx, text, &style, align, max_width)` lays text out once, in
   `measure`, so `paint` draws exactly the lines whose size was reported:
 

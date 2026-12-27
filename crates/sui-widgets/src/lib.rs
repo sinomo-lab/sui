@@ -241,8 +241,8 @@ pub use selection::{
 };
 pub use shader_effect::ShaderEffect;
 pub use text_align::{
-    ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign, paint_text,
-    paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,
+    ElidedLine, Elision, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
+    paint_text, paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,
 };
 pub use text_command::{TEXT_COMMAND, TextCommand};
 pub use text_surface::{
