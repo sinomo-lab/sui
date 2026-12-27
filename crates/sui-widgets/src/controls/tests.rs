@@ -6651,6 +6651,79 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     Ok(())
 }
 
+const CUT_AT_START_KIND: &str = "cut-at-start";
+
+/// A widget that owns a text input and, when told to, tells it to leave out
+/// the start of its value: what an application does that keeps the field as
+/// a part of its own widget and builds it anew.
+struct OwnsField {
+    field: TextInput,
+}
+
+impl Widget for OwnsField {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let Event::Custom(custom) = event
+            && custom.kind == CUT_AT_START_KIND
+        {
+            let field = std::mem::replace(&mut self.field, TextInput::new(""));
+            self.field = field.elision(Elision::PATH);
+            ctx.request_paint();
+            ctx.set_handled();
+        }
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let width = constraints.max.width.min(160.0);
+        self.field.measure(
+            ctx,
+            Constraints::new(
+                Size::new(width, constraints.min.height),
+                Size::new(width, constraints.max.height),
+            ),
+        )
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.field.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.field.paint(ctx);
+    }
+}
+
+#[test]
+fn a_shortened_value_follows_a_changed_elision() -> Result<()> {
+    // The line a field keeps from one paint to the next was fitted with an
+    // elision. Told another, the field has to fit its value again, though
+    // the value, its layout and the width are what they were.
+    let (mut runtime, window_id) = build_runtime(OwnsField {
+        field: TextInput::new("Folder")
+            .value(LONG_PATH)
+            .text_overflow(TextOverflow::Ellipsis),
+    });
+    let before = shown_text(&runtime.render(window_id)?);
+    let start = before.strip_suffix(ELLIPSIS).expect("cut at its end");
+    assert!(
+        !start.is_empty() && LONG_PATH.starts_with(start),
+        "{before:?}"
+    );
+
+    runtime.handle_event(
+        window_id,
+        Event::Custom(CustomEvent::new(CUT_AT_START_KIND)),
+    )?;
+    let after = shown_text(&runtime.render(window_id)?);
+    let end = after
+        .strip_prefix(ELLIPSIS)
+        .unwrap_or_else(|| panic!("{after:?} leaves out its start"));
+    assert!(
+        end.starts_with('/') && LONG_PATH.ends_with(end),
+        "{after:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_long_placeholder_ends_in_an_ellipsis() -> Result<()> {
     const HINT: &str = "Search every folder of the workspace by its name";

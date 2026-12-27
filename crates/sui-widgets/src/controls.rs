@@ -8053,6 +8053,8 @@ struct ShortenedValue {
     whole: TextLayoutMetadata,
     /// The width of the text area `line` was fitted to.
     width: f32,
+    /// Which part of the value `line` leaves out.
+    elision: Elision,
 }
 
 /// A single-line text field. Text wider than the field scrolls sideways
@@ -9140,20 +9142,24 @@ impl Widget for TextInput {
         {
             let whole = layout.metadata();
             let width = content_rect.width();
+            let elision = self.elision.unwrap_or_default();
             shortened = self
                 .shortened
                 .take()
                 .filter(|shown| {
-                    shown.text == display_text && shown.whole == whole && shown.width == width
+                    shown.text == display_text
+                        && shown.whole == whole
+                        && shown.width == width
+                        && shown.elision == elision
                 })
                 .or_else(|| {
                     let style = layout.style();
-                    let elision = self.elision.unwrap_or_default();
                     Some(ShortenedValue {
                         line: ElidedLine::with_elision(ctx, &display_text, style, width, elision),
                         text: display_text.clone(),
                         whole,
                         width,
+                        elision,
                     })
                 })
                 .filter(|shown| shown.line.layout().is_some());
