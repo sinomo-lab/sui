@@ -9622,6 +9622,111 @@ mod tests {
     }
 
     #[test]
+    fn a_resize_under_a_held_press_activates_nothing() -> Result<()> {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let on_activate = Rc::clone(&activated);
+        let (mut runtime, window_id) = build_runtime(
+            collapsing_trail(3).on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+        );
+        let narrow = trail_row_width(2) + 1.0;
+        let wide = trail_row_width(0) + 20.0;
+        // Where the label of each item is, by the index of the item. The
+        // "…" is where the item it stands for would be.
+        let labels = |output: &RenderOutput, shown: &[(usize, &str)]| {
+            shown
+                .iter()
+                .map(|(index, label)| (*index, text_rects_for(output, label)[0]))
+                .collect::<Vec<_>>()
+        };
+        resize(&mut runtime, window_id, narrow)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+        let collapsed = labels(&output, &[(1, ELLIPSIS), (2, "assets"), (3, "images")]);
+        resize(&mut runtime, window_id, wide)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), TRAIL);
+        let whole = labels(
+            &output,
+            &[(0, "sinomo"), (1, "website"), (2, "assets"), (3, "images")],
+        );
+
+        // A point on one item of the wide trail that is on another item of
+        // the narrow one.
+        let (pressed, released, at) = whole
+            .iter()
+            .flat_map(|(pressed, before)| {
+                collapsed.iter().filter_map(move |(released, after)| {
+                    let left = before.x().max(after.x()) + 1.0;
+                    let right = before.max_x().min(after.max_x()) - 1.0;
+                    (pressed != released && left < right).then(|| {
+                        let at = Point::new((left + right) * 0.5, rect_center(*before).y);
+                        (*pressed, *released, at)
+                    })
+                })
+            })
+            .next()
+            .expect("the two trails have different items at some point");
+
+        // Press there, hold, and let the trail get narrower.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+        resize(&mut runtime, window_id, narrow)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+
+        // The release is on another item than the press, so it opens none.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+        assert_eq!(
+            activated.borrow().as_slice(),
+            [] as [usize; 0],
+            "pressed on item {pressed}, released on item {released}"
+        );
+
+        // A press and release on what is there now opens it.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+        assert_eq!(activated.borrow().as_slice(), [released]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_drag_that_ends_on_its_item_activates_it_in_a_collapsed_breadcrumb() -> Result<()> {
+        // What a press on "assets", a movement of 10 px and back, and a
+        // release at the place of the press activate, in a trail too narrow
+        // for its items.
+        let activated_by_drag = |overflow: BreadcrumbOverflow| -> Result<Vec<usize>> {
+            let activated = Rc::new(RefCell::new(Vec::new()));
+            let on_activate = Rc::clone(&activated);
+            let (mut runtime, window_id) = build_runtime(
+                collapsing_trail(3)
+                    .overflow(overflow)
+                    .on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+            );
+            resize(&mut runtime, window_id, trail_row_width(2) + 1.0)?;
+            let output = runtime.render(window_id)?;
+            let at = rect_center(text_rects_for(&output, "assets")[0]);
+            let away = Point::new(at.x + 10.0, at.y);
+            for (kind, position, pressed) in [
+                (PointerEventKind::Down, at, true),
+                (PointerEventKind::Move, away, true),
+                (PointerEventKind::Move, at, true),
+                (PointerEventKind::Up, at, false),
+            ] {
+                runtime.handle_event(window_id, primary_pointer(kind, position, pressed))?;
+            }
+            let activated = activated.borrow().clone();
+            Ok(activated)
+        };
+
+        // Nothing scrolls in a collapsed trail, so a drag is no scroll: the
+        // release on the pressed item activates it.
+        assert_eq!(activated_by_drag(BreadcrumbOverflow::CollapseStart)?, [2]);
+        // A trail that scrolls takes such a drag for a scroll, as it always
+        // has, and activates nothing.
+        assert!(activated_by_drag(BreadcrumbOverflow::Scroll)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn collapsed_breadcrumb_leaves_the_wheel_to_its_container() -> Result<()> {
         // How far the container is scrolled after a wheel step over a trail
         // that does not fit. The container starts 10 down, so it can follow

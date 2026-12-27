@@ -6133,6 +6133,58 @@ fn a_drag_from_a_shortened_value_ends_under_the_pointer() -> Result<()> {
 }
 
 #[test]
+fn a_drag_that_is_cancelled_or_ends_in_a_disabled_field_ends() -> Result<()> {
+    // A field shows its whole value while a selection is dragged in it. A
+    // drag that never gets its release must not leave the field that way.
+    let shown = format!("{ELLIPSIS}/assets/images");
+    let press_at = |output: &RenderOutput| {
+        Point::new(
+            drawn_x(output, &shown, shown.len() - 3),
+            super::rect_center(text_input_content(output)).y,
+        )
+    };
+
+    // The pointer is taken away from the field, as it is when the window
+    // loses the focus.
+    let (mut runtime, window_id) = field_and_button(160.0, path_input());
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), shown);
+    let at = press_at(&output);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    assert_eq!(field_text(&runtime.render(window_id)?), LONG_PATH);
+    runtime.handle_event(
+        window_id,
+        primary_pointer(PointerEventKind::Cancel, at, false),
+    )?;
+    press_button(&mut runtime, window_id)?;
+    let output = runtime.render(window_id)?;
+    assert!(!text_input_semantics(&output).state.focused);
+    assert_eq!(field_text(&output), shown, "after a cancelled drag");
+
+    // The field is disabled while the button is down.
+    let enabled = Signal::new(true);
+    let (mut runtime, window_id) =
+        field_and_button(160.0, path_input().enabled_from(enabled.clone()));
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), shown);
+    let at = press_at(&output);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    assert_eq!(field_text(&runtime.render(window_id)?), LONG_PATH);
+    enabled.set(false);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+    press_button(&mut runtime, window_id)?;
+    let output = runtime.render(window_id)?;
+    let field = text_input_semantics(&output);
+    assert!(field.state.disabled && !field.state.focused);
+    assert_eq!(
+        field_text(&output),
+        shown,
+        "after a drag in a disabled field"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_shortened_text_input_reports_its_whole_value() -> Result<()> {
     let (mut runtime, window_id) = field_and_button(160.0, path_input());
     // Scroll the whole value to its end, then leave the field.
