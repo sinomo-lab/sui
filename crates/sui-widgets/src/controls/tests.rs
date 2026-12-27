@@ -6268,6 +6268,120 @@ fn a_shortened_value_follows_its_signal_width_and_theme() -> Result<()> {
     Ok(())
 }
 
+const FLOOD_TEXT_LAYOUT_CACHE_KIND: &str = "flood-text-layout-cache";
+
+/// A root that, when told to, lays out more texts than the text layout cache
+/// keeps, so that the cache drops what it held before.
+struct TextLayoutCacheFlood {
+    child: SingleChild,
+    pending: bool,
+}
+
+impl Widget for TextLayoutCacheFlood {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let Event::Custom(custom) = event
+            && custom.kind == FLOOD_TEXT_LAYOUT_CACHE_KIND
+        {
+            self.pending = true;
+            ctx.request_measure();
+            ctx.set_handled();
+        }
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if std::mem::take(&mut self.pending) {
+            for index in 0..6_000 {
+                let document = sui_text::TextDocument::from_plain_text(
+                    index.to_string(),
+                    TextStyle::default(),
+                );
+                let request = sui_text::TextLayoutRequest::new(document);
+                ctx.layout().layout_document(request).unwrap();
+            }
+        }
+        self.child.measure(ctx, constraints)
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.child.paint(ctx);
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.child.visit_children(visitor);
+    }
+
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.child.visit_children_mut(visitor);
+    }
+}
+
+#[test]
+fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
+    // The field asks for a family that an application registers later. Until
+    // then its text is shaped with another font. Where the machine has the
+    // family installed, the two are the same and this checks nothing.
+    let mut theme = DefaultTheme::default();
+    theme.fonts.sans = crate::ThemeFontStack {
+        primary: "Noto Sans",
+        fallbacks: &[],
+    };
+    let font = include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf").as_slice();
+    let field = |value: Signal<String>| TextLayoutCacheFlood {
+        child: SingleChild::new(
+            SizedBox::new().width(160.0).child(
+                TextInput::new("Folder")
+                    .theme(theme)
+                    .bind_value(value)
+                    .elision(Elision::PATH),
+            ),
+        ),
+        pending: false,
+    };
+    // What a frame shows of the value: the text, and the glyphs it is drawn
+    // with.
+    let drawn = |output: &RenderOutput| {
+        let shown = shown_text(output);
+        let layout = shaped_text_layout_for(output, &shown);
+        (shown, layout.measurement(), layout.glyphs().to_vec())
+    };
+
+    let value = Signal::new(LONG_PATH.to_string());
+    let (mut runtime, window_id) = build_runtime(field(value.clone()));
+    let before = runtime.render(window_id)?;
+    assert!(shown_text(&before).starts_with(ELLIPSIS));
+
+    // The font arrives. The text system goes on handing out the layouts it
+    // made without it, until others have taken their place and a few frames
+    // have passed in which nobody asked for them.
+    runtime.register_font_bytes(font)?;
+    runtime.handle_event(
+        window_id,
+        Event::Custom(CustomEvent::new(FLOOD_TEXT_LAYOUT_CACHE_KIND)),
+    )?;
+    for _ in 0..4 {
+        runtime.render(window_id)?;
+    }
+    // The value is laid out again, in the same width and with the same text.
+    value.mark_changed();
+    let after = runtime.render(window_id)?;
+
+    // A field that had the font from its first frame on.
+    let (mut fresh_runtime, fresh_window) =
+        build_runtime(field(Signal::new(LONG_PATH.to_string())));
+    fresh_runtime.register_font_bytes(font)?;
+    let fresh = fresh_runtime.render(fresh_window)?;
+    assert_eq!(drawn(&after), drawn(&fresh));
+    Ok(())
+}
+
 #[test]
 fn a_long_placeholder_ends_in_an_ellipsis() -> Result<()> {
     const HINT: &str = "Search every folder of the workspace by its name";

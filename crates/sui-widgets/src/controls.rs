@@ -46,8 +46,8 @@ use sui_runtime::{
 };
 use sui_scene::{LayerCompositionMode, LayerProperties, StrokeStyle};
 use sui_text::{
-    FontFeature, PersistentTextLayout, TextAlign, TextCursor, TextLayout, TextMeasurement,
-    TextSelection, TextStyle,
+    FontFeature, PersistentTextLayout, TextAlign, TextCursor, TextLayout, TextLayoutMetadata,
+    TextMeasurement, TextSelection, TextStyle,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -8033,10 +8033,12 @@ const SHORTENED_PRESS_SLOP: f32 = 3.0;
 /// fitted from.
 struct ShortenedValue {
     line: ElidedLine,
-    /// The value as it is rendered, the style and the width of the text area
-    /// that `line` was fitted for.
+    /// The value as it is rendered, which `line` was fitted for.
     text: String,
-    style: TextStyle,
+    /// Which layout of the whole value `line` was fitted from. Laid out
+    /// again with another font or style, the value has another one.
+    whole: TextLayoutMetadata,
+    /// The width of the text area `line` was fitted to.
     width: f32,
 }
 
@@ -9122,20 +9124,21 @@ impl Widget for TextInput {
         if let Some(layout) = &self.display_layout
             && self.shows_shortened_value(ctx.bounds())
         {
-            let style = layout.style();
+            let whole = layout.metadata();
             let width = content_rect.width();
             shortened = self
                 .shortened
                 .take()
                 .filter(|shown| {
-                    shown.text == display_text && shown.style == *style && shown.width == width
+                    shown.text == display_text && shown.whole == whole && shown.width == width
                 })
                 .or_else(|| {
+                    let style = layout.style();
                     let elision = self.elision.unwrap_or_default();
                     Some(ShortenedValue {
                         line: ElidedLine::with_elision(ctx, &display_text, style, width, elision),
                         text: display_text.clone(),
-                        style: style.clone(),
+                        whole,
                         width,
                     })
                 })
