@@ -664,6 +664,41 @@ pub enum TextOverflow {
 
 pub(crate) const ELLIPSIS: &str = "\u{2026}";
 
+/// Where in `layout` the character at `offset` starts and which way it
+/// reads: at its left edge where it reads left to right, at its right edge
+/// where it reads right to left. A character inside a cluster of several,
+/// such as a ligature, starts at its share of the cluster.
+fn character_start(layout: &TextLayout, offset: usize) -> Option<(f32, TextFlowDirection)> {
+    let cluster = layout
+        .clusters()
+        .iter()
+        .find(|cluster| cluster.byte_range.contains(&offset))?;
+    let direction = layout
+        .runs()
+        .get(cluster.run_range.clone())
+        .and_then(|runs| runs.first())
+        .or_else(|| {
+            layout
+                .runs()
+                .iter()
+                .find(|run| run.byte_range.contains(&offset))
+        })
+        .map(|run| run.direction)
+        .or_else(|| {
+            layout
+                .lines()
+                .get(cluster.line_index)
+                .map(|line| line.direction)
+        })?;
+    let share = (offset - cluster.byte_range.start) as f32 / cluster.byte_range.len() as f32;
+    let x = if direction == TextFlowDirection::RightToLeft {
+        cluster.rect.max_x() - cluster.rect.width() * share
+    } else {
+        cluster.rect.x() + cluster.rect.width() * share
+    };
+    Some((x, direction))
+}
+
 /// How far past its width a line may measure and still count as fitting, so
 /// rounding doesn't elide text that fits.
 pub(crate) const FIT_TOLERANCE: f32 = 0.01;
@@ -828,29 +863,53 @@ impl ElidedLine {
         self.kept.start + shown.saturating_sub(self.lead).min(self.kept.len())
     }
 
-    /// A character the shown line and the whole text both have, to line the
-    /// two up by: its offset in the whole text and where the shown line has
-    /// it, counted as in [`source_offset_at`](Self::source_offset_at).
+    /// How far the whole text, laid out as `whole`, has to be scrolled so
+    /// that it shows a character where this line shows it. Both lines count
+    /// from where their layouts start, as in
+    /// [`source_offset_at`](Self::source_offset_at).
     ///
-    /// It is the character at `offset`, or the last one shown where `offset`
-    /// lies behind them. A character starts at the same place whatever
-    /// follows it. Its end does not: what follows the last one shown is a
-    /// "…" here and another character in the whole text, and the two need
-    /// not kern alike.
-    pub(crate) fn anchor_for(&self, offset: usize) -> Option<(usize, f32)> {
+    /// The character is the one at `offset`, or the last one shown where
+    /// `offset` lies behind them, and the lines are lined up by the edge it
+    /// starts at. A character starts at the same place whatever follows it.
+    /// Its end does not: what follows the last one shown is a "…" here and
+    /// another character in the whole text, and the two need not kern alike.
+    /// The caret before it does not stand there either where the direction
+    /// changes: it stands at the end of the character before, which can lie
+    /// on the far side of the next name.
+    ///
+    /// A character can read the other way in the whole text, as the "/"
+    /// between two Hebrew names does that this line shows after a "…". It
+    /// then stands on the other side of its neighbours and cannot stay
+    /// where it was. The nearest character that reads the same way in both
+    /// lines takes its place, first among those after it.
+    pub(crate) fn scroll_to_keep(&self, whole: &TextLayout, offset: usize) -> Option<f32> {
         let layout = self.layout.as_ref()?;
         let kept = self.text.get(self.lead..self.lead + self.kept.len())?;
         let within = offset.clamp(self.kept.start, self.kept.end) - self.kept.start;
-        let start = kept
+        let starts = kept
             .grapheme_indices(true)
             .map(|(start, _)| start)
-            .take_while(|start| *start <= within)
-            .last()
-            .unwrap_or(0);
-        Some((
-            self.kept.start + start,
-            layout.caret_rect(self.lead + start).x(),
-        ))
+            .collect::<Vec<_>>();
+        let Some(at) = starts.iter().rposition(|start| *start <= within) else {
+            // Only "…" is shown. It stands where the text it stands for
+            // starts.
+            return Some(whole.caret_rect(self.kept.start).x() - layout.caret_rect(self.lead).x());
+        };
+        let mut turned = None;
+        for start in starts[at..].iter().chain(starts[..at].iter().rev()) {
+            let shown = character_start(layout, self.lead + start);
+            let in_whole = character_start(whole, self.kept.start + start);
+            let (Some((shown_x, shown_direction)), Some((whole_x, whole_direction))) =
+                (shown, in_whole)
+            else {
+                continue;
+            };
+            if shown_direction == whole_direction {
+                return Some(whole_x - shown_x);
+            }
+            turned.get_or_insert(whole_x - shown_x);
+        }
+        turned
     }
 
     /// How far below the top of a rect `height` tall the line's baseline

@@ -6087,6 +6087,111 @@ fn a_press_inside_a_letter_of_a_shortened_value_keeps_the_text_still() -> Result
     Ok(())
 }
 
+/// Where a frame draws the character at the byte `offset` of `text`.
+fn drawn_character(output: &RenderOutput, text: &str, offset: usize) -> Rect {
+    let origin = shaped_text_origin_for(output, text);
+    let layout = shaped_text_layout_for(output, text);
+    let cluster = layout
+        .clusters()
+        .iter()
+        .find(|cluster| cluster.byte_range.contains(&offset))
+        .unwrap_or_else(|| panic!("{text:?} has a character at {offset}"));
+    cluster.rect.translate(Vector::new(origin.x, origin.y))
+}
+
+#[test]
+fn a_press_on_a_shortened_value_of_mixed_direction_keeps_the_text_still() -> Result<()> {
+    // Where the direction changes, the caret before a character stands at
+    // the end of the character before it, which can lie on the far side of
+    // the next name. The shortened and the whole value are lined up by where
+    // a character itself stands.
+    const HEBREW_FOLDER: &str = "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} \u{5de}\u{5d4}\u{5d7}\u{5d5}\u{5e4}\u{5e9}\u{5d4} \u{5d1}\u{5d0}\u{5d9}\u{5dc}\u{5ea}";
+    const HEBREW_NAME: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    // The value, what the field shows of it, the character that is pressed
+    // and the side of it, from 0 at its left edge to 1 at its right one,
+    // the character the caret then stands before, and the room the field
+    // has beside what it shows: enough for a caret at the right end of the
+    // name, or so little that the end of the whole value can stand where
+    // the end of the shortened one stood.
+    let cases = [
+        // A Hebrew name in a Hebrew folder, pressed on the right half of its
+        // first letter, which is its rightmost one. In the whole value the
+        // "/" before it reads right to left and stands right of the name.
+        (
+            format!("/home/{HEBREW_FOLDER}/{HEBREW_NAME}"),
+            format!("{ELLIPSIS}/{HEBREW_NAME}"),
+            HEBREW_NAME,
+            0.75,
+            HEBREW_NAME,
+            4.0,
+        ),
+        // The same field, pressed on the "…": the "/" the caret goes before
+        // cannot stay where it was, and the name still does.
+        (
+            format!("/home/{HEBREW_FOLDER}/{HEBREW_NAME}"),
+            format!("{ELLIPSIS}/{HEBREW_NAME}"),
+            ELLIPSIS,
+            0.5,
+            "/",
+            // The "/" goes to the right of the name, and the caret with it.
+            12.0,
+        ),
+        // A value that reads right to left, with Latin names at its end,
+        // pressed on the left half of the first letter of the last name.
+        (
+            format!("{HEBREW_FOLDER}/docs/readme"),
+            format!("{ELLIPSIS}/readme"),
+            "readme",
+            0.25,
+            "readme",
+            4.0,
+        ),
+    ];
+    for (value, shown, pressed, side, chosen, spare) in cases {
+        let padding = DefaultTheme::default().metrics.text_input_padding;
+        let width = padding.left + padding.right + body_text_width(&shown) + spare;
+        let (mut runtime, window_id) = field_and_button(
+            width,
+            TextInput::new("Folder")
+                .value(value.clone())
+                .elision(Elision::PATH),
+        );
+        let before = runtime.render(window_id)?;
+        assert_eq!(field_text(&before), shown);
+        let in_value = |offset: usize| value.len() - (shown.len() - offset);
+        // The name: what the field shows behind the separator.
+        let name = ELLIPSIS.len() + 1;
+        let letters = shown[name..]
+            .char_indices()
+            .map(|(start, _)| name + start)
+            .collect::<Vec<_>>();
+        let places = letters
+            .iter()
+            .map(|offset| drawn_character(&before, &shown, *offset))
+            .collect::<Vec<_>>();
+
+        let on = drawn_character(&before, &shown, shown.rfind(pressed).unwrap());
+        let at = Point::new(on.x() + on.width() * side, super::rect_center(on).y);
+        click(&mut runtime, window_id, at)?;
+        let after = runtime.render(window_id)?;
+        let case = format!("{shown:?} pressed on {pressed:?}");
+        assert_eq!(field_text(&after), value, "{case}");
+        assert_eq!(
+            editable(&after).caret_offset,
+            in_value(shown.rfind(chosen).unwrap()),
+            "{case}"
+        );
+        for (offset, place) in letters.iter().zip(places) {
+            let now = drawn_character(&after, &value, in_value(*offset));
+            assert!(
+                (now.x() - place.x()).abs() < 0.01 && (now.max_x() - place.max_x()).abs() < 0.01,
+                "{case}: the character at {offset} went from {place:?} to {now:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A field 160 wide for a path whose last part alone fits it, with room to
 /// spare, and the frame that shows "…/images" in it.
 fn field_with_room_to_spare() -> Result<(Runtime, sui_core::WindowId, RenderOutput)> {

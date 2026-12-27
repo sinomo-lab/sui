@@ -8664,14 +8664,15 @@ impl TextInput {
             // shortened value had it, as far as the scroll range allows.
             // The letters then stay still under the pointer, wherever in
             // one of them the press was.
-            let anchor = self
-                .shortened
-                .borrow()
-                .as_ref()
-                .and_then(|shown| shown.line.anchor_for(self.display_caret_offset()));
-            if let (Some(layout), Some((offset, shown_x))) = (&self.input_layout, anchor) {
-                self.editor
-                    .set_scroll(layout.caret_rect(offset).x() - shown_x, 0.0);
+            let scroll = self.input_layout.as_ref().and_then(|layout| {
+                self.shortened.borrow().as_ref().and_then(|shown| {
+                    shown
+                        .line
+                        .scroll_to_keep(layout.layout(), self.display_caret_offset())
+                })
+            });
+            if let Some(scroll) = scroll {
+                self.editor.set_scroll(scroll, 0.0);
             }
             self.update_scroll(bounds, ctx.dpi(), true);
         }
