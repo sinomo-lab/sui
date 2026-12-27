@@ -1068,9 +1068,14 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
         let line = self.line;
         let is_separator = |character: char| separators.contains(&character);
         // The separators a line starts with belong to its first part, and
-        // those it ends with to its last.
+        // those it ends with to its last. So does white space at its end,
+        // which is no name to keep a part for: a line never shows "…/…".
         let first_part = line.len() - line.trim_start_matches(is_separator).len();
-        let last_part_end = line.trim_end_matches(is_separator).len();
+        let last_part_end = line
+            .trim_end_matches(|character: char| {
+                is_separator(character) || character.is_whitespace()
+            })
+            .len();
         // Where each later part starts: at its separator, or at the first of
         // several.
         let mut cuts = Vec::new();
@@ -2590,6 +2595,52 @@ mod tests {
                 }
                 assert!(turned > 0, "{text:?} is turned at some width");
             }
+        });
+    }
+
+    #[test]
+    fn white_space_at_the_end_of_a_path_is_no_part_of_its_own() {
+        with_shaper(|ctx| {
+            let fit = |text: &str, room: f32| {
+                ElidedLine::with_elision(ctx, text, &style(), room, Elision::PATH)
+            };
+            let width = |text: &str| line_width(ctx, text);
+            // The room that "…/…" would take, with nothing of a name in it.
+            let empty = width("…/…");
+            for text in [
+                "/alpha/ \nsecond line",
+                "/alpha/\t\r\nsecond line",
+                "/alpha/ ",
+                "/alpha/beta/ \nsecond line",
+                "/alpha/beta//  \nsecond line",
+            ] {
+                let line = text.lines().next().unwrap();
+                for step in 0..=(width(line) * 4.0) as usize + 80 {
+                    let room = step as f32 * 0.25;
+                    let shown = fit(text, room);
+                    let between = shown
+                        .text()
+                        .strip_prefix(ELLIPSIS)
+                        .and_then(|rest| rest.strip_suffix(ELLIPSIS));
+                    assert!(
+                        between.is_none_or(|between| {
+                            between.contains(|character: char| character.is_alphanumeric())
+                        }),
+                        "{text:?} in {room} shows {:?}",
+                        shown.text()
+                    );
+                }
+            }
+            // The white space belongs to the last part, as the separators
+            // at the end of a line do. A line of one part is cut at its end.
+            for text in ["/alpha/ \nsecond line", "/alpha/ "] {
+                assert_eq!(fit(text, empty).text(), "/a…", "{text:?}");
+            }
+            let text = "/alpha/beta/ \nsecond line";
+            assert_eq!(fit(text, f32::INFINITY).text(), "/alpha/beta/…");
+            assert_eq!(fit(text, width("…/beta/…")).text(), "…/beta/…");
+            assert_eq!(fit(text, width("…/beta/…") - 0.5).text(), "…/beta…");
+            assert_eq!(fit(text, width("…/be…")).text(), "…/be…");
         });
     }
 
