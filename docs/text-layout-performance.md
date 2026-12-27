@@ -29,6 +29,7 @@ An unchanged-width control verifies that existing full-layout reuse stays cheap.
 | size_only_resize | Only natural width/height requested at new widths |
 | wrapped_label_passes | The natural-size, constrained-size and final-layout requests made by a wrapped label |
 | multilingual_resize | Longer Latin, Arabic, Hebrew/bidi, CJK, combining-mark and emoji paragraphs |
+| held_lookup | 6,000 layouts that their callers keep, more than the cache holds entries, asked for again after two frames that asked for no text |
 
 The size-only workload calls the public measurement API without materializing
 glyph geometry. The label workload follows the widget's measurement and final

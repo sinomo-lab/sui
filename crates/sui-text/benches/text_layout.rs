@@ -1,10 +1,10 @@
 //! Native CPU text workloads. See docs/text-layout-performance.md for methodology.
 use std::{hint::black_box, time::Instant};
 
-use sui_core::{Color, FontHandle, Size};
+use sui_core::{Color, FontHandle, Size, WindowId};
 use sui_text::{
-    BUNDLED_NOTO_SANS_REGULAR_FONT, FontRegistry, RegisteredFont, TextDocument, TextLayoutRequest,
-    TextStyle, TextSystem,
+    BUNDLED_NOTO_SANS_REGULAR_FONT, FontRegistry, RegisteredFont, TextDocument,
+    TextLayoutCacheSnapshot, TextLayoutRequest, TextStyle, TextSystem,
 };
 
 const SAMPLES: usize = 7;
@@ -113,7 +113,66 @@ fn run(name: &str, texts: &[String], style: &TextStyle, fonts: &FontRegistry) {
         }
         samples.push(started.elapsed().as_secs_f64() * 1e6 / (steps * texts.len()) as f64);
     }
-    let after = system.layout_cache_snapshot();
+    report(
+        name,
+        texts.len(),
+        steps,
+        samples,
+        before,
+        system.layout_cache_snapshot(),
+    );
+}
+
+/// More layouts than the cache holds entries, each kept by its caller as a
+/// widget keeps the layout it draws, and asked for again after two frames
+/// that asked for no text.
+fn held_lookup(style: &TextStyle, fonts: &FontRegistry) {
+    const TEXTS: usize = 6_000;
+    let system = TextSystem::new();
+    let window = WindowId::new(1);
+    let texts: Vec<_> = (0..TEXTS)
+        .map(|index| {
+            format!("Message {index}: a layout that its widget keeps while no frame asks for it.")
+        })
+        .collect();
+    let shape = |text: &String| {
+        system
+            .shape_text(text.clone(), Size::new(320.0, 1.0), style.clone(), fonts)
+            .unwrap()
+    };
+    system.begin_frame(window);
+    let mut held: Vec<_> = texts.iter().map(shape).collect();
+    let before = system.layout_cache_snapshot();
+    let mut samples = Vec::new();
+    for _ in 0..SAMPLES {
+        for _ in 0..3 {
+            system.begin_frame(window);
+        }
+        let started = Instant::now();
+        for (layout, text) in held.iter_mut().zip(&texts) {
+            *layout = shape(text);
+        }
+        samples.push(started.elapsed().as_secs_f64() * 1e6 / TEXTS as f64);
+    }
+    black_box(&held);
+    report(
+        "held_lookup",
+        TEXTS,
+        1,
+        samples,
+        before,
+        system.layout_cache_snapshot(),
+    );
+}
+
+fn report(
+    name: &str,
+    texts: usize,
+    steps: usize,
+    mut samples: Vec<f64>,
+    before: TextLayoutCacheSnapshot,
+    after: TextLayoutCacheSnapshot,
+) {
     let raw = samples
         .iter()
         .map(|value| format!("{value:.3}"))
@@ -121,9 +180,7 @@ fn run(name: &str, texts: &[String], style: &TextStyle, fonts: &FontRegistry) {
         .join(";");
     samples.sort_by(f64::total_cmp);
     println!(
-        "{name},{},{},{:.3},{:.3},{},{},{}",
-        texts.len(),
-        steps,
+        "{name},{texts},{steps},{:.3},{:.3},{},{},{}",
         samples[SAMPLES / 2],
         samples[SAMPLES - 1],
         after.hits - before.hits,
@@ -170,4 +227,5 @@ fn main() {
         run(name, &short, &style, &fonts);
     }
     run("multilingual_resize", &long, &style, &fonts);
+    held_lookup(&style, &fonts);
 }
