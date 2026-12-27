@@ -854,6 +854,14 @@ impl ElidedLine {
     }
 }
 
+/// A candidate for the line an [`ElidedLine`] shows, laid out as the line
+/// draws it.
+struct DrawnLine {
+    layout: TextLayout,
+    /// Whether the layout was given the direction of the whole line.
+    directed: bool,
+}
+
 /// One line being fitted to a width: what [`ElidedLine`] measures with, and
 /// the ways it cuts a line that is too wide.
 struct LineFitting<'a, S: TextShaper + ?Sized> {
@@ -869,7 +877,6 @@ struct LineFitting<'a, S: TextShaper + ?Sized> {
     /// The width of each character, from the clusters of the whole line, to
     /// guess what fits before measuring it.
     widths: Vec<f32>,
-    ellipsis: Option<TextLayout>,
     ellipsis_width: f32,
     /// The direction the whole line runs in.
     direction: Option<TextFlowDirection>,
@@ -898,9 +905,7 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
                 *width += cluster.rect.width();
             }
         }
-        let ellipsis = single_line_layout(shaper, ELLIPSIS, style, TextDirection::Auto);
-        let ellipsis_width = ellipsis
-            .as_ref()
+        let ellipsis_width = single_line_layout(shaper, ELLIPSIS, style, TextDirection::Auto)
             .map_or(0.0, |layout| layout.measurement().width);
         Self {
             shaper,
@@ -910,7 +915,6 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             more_lines,
             boundaries,
             widths,
-            ellipsis,
             ellipsis_width,
             direction: full.lines().first().map(|line| line.direction),
         }
@@ -920,8 +924,38 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
         width <= self.max_width + FIT_TOLERANCE
     }
 
-    fn layout(&self, text: &str) -> Option<TextLayout> {
-        single_line_layout(self.shaper, text, self.style, TextDirection::Auto)
+    /// `text` laid out as the line draws it: in the direction of the whole
+    /// line where it would run the other way on its own. What is left of a
+    /// line can start with other letters than the whole line does.
+    ///
+    /// A candidate is measured this way before it is taken, because the
+    /// same text can be wider in one direction than in the other: letters
+    /// that kern as neighbours are shaped apart where one of them takes the
+    /// direction of the line.
+    fn drawn(&self, text: &str) -> Option<DrawnLine> {
+        let layout = single_line_layout(self.shaper, text, self.style, TextDirection::Auto)?;
+        let whole = match self.direction {
+            Some(TextFlowDirection::LeftToRight) => TextDirection::LeftToRight,
+            Some(TextFlowDirection::RightToLeft) => TextDirection::RightToLeft,
+            _ => TextDirection::Auto,
+        };
+        let turned = layout
+            .lines()
+            .first()
+            .is_some_and(|line| Some(line.direction) != self.direction);
+        let directed = (turned && whole != TextDirection::Auto)
+            .then(|| single_line_layout(self.shaper, text, self.style, whole))
+            .flatten();
+        Some(match directed {
+            Some(layout) => DrawnLine {
+                layout,
+                directed: true,
+            },
+            None => DrawnLine {
+                layout,
+                directed: false,
+            },
+        })
     }
 
     /// The index in `boundaries` of the character that starts at `offset`.
@@ -930,35 +964,19 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             .partition_point(|&boundary| boundary < offset)
     }
 
-    /// The line that shows `text` in place of the whole line, laid out as
-    /// `layout`. After `lead` bytes of its own, `text` has the bytes `kept`
-    /// of the whole line.
+    /// The line that shows `text` in place of the whole line, drawn as
+    /// `line`. After `lead` bytes of its own, `text` has the bytes `kept` of
+    /// the whole line.
     fn shown(
         &self,
         text: String,
-        layout: Option<TextLayout>,
+        line: Option<DrawnLine>,
         kept: Range<usize>,
         lead: usize,
     ) -> ElidedLine {
-        // What is left of a line can start with other letters than the whole
-        // line does, and would then run the other way on its own.
-        let whole = self.direction.and_then(|direction| match direction {
-            TextFlowDirection::LeftToRight => Some(TextDirection::LeftToRight),
-            TextFlowDirection::RightToLeft => Some(TextDirection::RightToLeft),
-            TextFlowDirection::TopToBottom | TextFlowDirection::BottomToTop => None,
-        });
-        let turned = layout.as_ref().is_some_and(|layout| {
-            layout
-                .lines()
-                .first()
-                .is_some_and(|line| Some(line.direction) != self.direction)
-        });
-        let directed = whole
-            .filter(|_| turned)
-            .and_then(|direction| single_line_layout(self.shaper, &text, self.style, direction));
-        let (layout, directed) = match directed {
-            Some(directed) => (Some(directed), true),
-            None => (layout, false),
+        let (layout, directed) = match line {
+            Some(line) => (Some(line.layout), line.directed),
+            None => (None, false),
         };
         ElidedLine {
             width: layout
@@ -1022,9 +1040,9 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             }
             let shown = format!("{lead}{start}{ELLIPSIS}");
             let range = from..from + start.len();
-            match self.layout(&shown) {
-                Some(layout) if self.fits(layout.measurement().width) => {
-                    return self.shown(shown, Some(layout), range, lead.len());
+            match self.drawn(&shown) {
+                Some(line) if self.fits(line.layout.measurement().width) => {
+                    return self.shown(shown, Some(line), range, lead.len());
                 }
                 Some(_) => kept -= 1,
                 None => return self.shown(shown, None, range, lead.len()),
@@ -1038,10 +1056,10 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
     /// fits.
     fn ellipsis_alone(&self, at: usize) -> ElidedLine {
         if self.fits(self.ellipsis_width) || self.line.is_empty() {
-            return self.shown(ELLIPSIS.to_string(), self.ellipsis.clone(), at..at, 0);
+            return self.shown(ELLIPSIS.to_string(), self.drawn(ELLIPSIS), at..at, 0);
         }
         let first = self.line.graphemes(true).next().unwrap_or(self.line);
-        self.shown(first.to_string(), self.layout(first), 0..first.len(), 0)
+        self.shown(first.to_string(), self.drawn(first), 0..first.len(), 0)
     }
 
     /// Cut the line at its start: after a "…", keep the longest end that
@@ -1077,10 +1095,10 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             let start = line.trim_end();
             let shown = format!("{start}{ELLIPSIS}");
             if !start.is_empty()
-                && let Some(layout) = self.layout(&shown)
-                && self.fits(layout.measurement().width)
+                && let Some(line) = self.drawn(&shown)
+                && self.fits(line.layout.measurement().width)
             {
-                return self.shown(shown, Some(layout), 0..start.len(), 0);
+                return self.shown(shown, Some(line), 0..start.len(), 0);
             }
         }
 
@@ -1109,10 +1127,10 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
                 &line[cut..]
             };
             let shown = format!("{ELLIPSIS}{end}{tail}");
-            if let Some(layout) = self.layout(&shown)
-                && self.fits(layout.measurement().width)
+            if let Some(line) = self.drawn(&shown)
+                && self.fits(line.layout.measurement().width)
             {
-                return self.shown(shown, Some(layout), cut..cut + end.len(), ELLIPSIS.len());
+                return self.shown(shown, Some(line), cut..cut + end.len(), ELLIPSIS.len());
             }
         }
 
@@ -2532,6 +2550,45 @@ mod tests {
                         line.text()
                     );
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn a_line_turned_to_the_direction_of_the_whole_text_still_fits() {
+        with_bundled_font(|ctx, style| {
+            const HEBREW: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+            // What is left of each of these would run the other way than the
+            // whole of it does, and is turned.
+            for (text, elision) in [
+                (format!("{HEBREW}/reports"), Elision::PATH),
+                (format!("{HEBREW}/home/reports"), Elision::PATH),
+                (format!("/home/{HEBREW} {HEBREW}"), Elision::PATH),
+                (format!("12 345 {HEBREW} {HEBREW}"), Elision::END),
+            ] {
+                let whole = ElidedLine::new(ctx, &text, style, f32::INFINITY).width();
+                let mut turned = 0;
+                for step in 0..(whole * 4.0) as usize {
+                    let room = step as f32 * 0.25;
+                    let line = ElidedLine::with_elision(ctx, &text, style, room, elision);
+                    assert!(line.is_elided(), "{text:?} in {room}: {:?}", line.text());
+                    turned += usize::from(line.directed);
+                    // The width a line reports is that of what it draws.
+                    let layout = line.layout().expect("a fitted line has a layout");
+                    assert_eq!(line.width(), layout.measurement().width);
+                    // What has a "…" was measured to fit, in the direction
+                    // it is drawn in. A first character alone is there to be
+                    // clipped.
+                    if line.text().ends_with(ELLIPSIS) || line.text().starts_with(ELLIPSIS) {
+                        assert!(
+                            line.width() <= room + 0.01,
+                            "{:?} of {text:?} is {} wide in {room}",
+                            line.text(),
+                            line.width()
+                        );
+                    }
+                }
+                assert!(turned > 0, "{text:?} is turned at some width");
             }
         });
     }
