@@ -38,7 +38,7 @@ use crate::{
     },
     containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
-    text_align::{paint_text, vertically_centered_text_rect_y},
+    text_align::{paint_text, paint_text_line, vertically_centered_text_rect_y},
 };
 
 pub struct ListItem {
@@ -6246,14 +6246,21 @@ impl Widget for Breadcrumb {
                 );
             }
 
+            // The item is as wide as its label and its padding. Taking the
+            // padding off again can leave a rounding step less than the
+            // label needs, so the label is painted on a line that never
+            // wraps.
             let style = theme.body_text_style();
-            draw_aligned_text(
-                ctx,
-                horizontal_inset_rect(rect, 8.0),
-                &item.label,
-                &style,
-                TableColumnAlignment::Start,
+            let padding = theme.metrics.breadcrumb_item_padding;
+            let label_rect = Rect::new(
+                rect.x() + padding.left,
+                rect.y(),
+                (rect.width() - padding.left - padding.right).max(0.0),
+                rect.height(),
             );
+            ctx.push_clip_rect(label_rect);
+            paint_text_line(ctx, label_rect, &item.label, &style, TextAlign::Start);
+            ctx.pop_clip();
 
             if index + 1 < self.items.len() {
                 let separator = chevron_path(Rect::new(
@@ -7738,6 +7745,20 @@ mod tests {
         runs
     }
 
+    /// Each layout drawn for `text`, with the origin it is drawn at.
+    fn shaped_layouts_for(output: &RenderOutput, text: &str) -> Vec<(Point, sui_text::TextLayout)> {
+        let mut layouts = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(run) = command
+                && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+                && layout.text() == text
+            {
+                layouts.push((run.origin, layout.clone()));
+            }
+        });
+        layouts
+    }
+
     fn draw_clip_rects_for(output: &RenderOutput, text: &str) -> Vec<Rect> {
         let mut clips = Vec::new();
         let mut stack = Vec::new();
@@ -8632,6 +8653,79 @@ mod tests {
             rect_center(project_label),
             &theme,
         )
+    }
+
+    #[test]
+    fn breadcrumb_labels_stay_on_one_line_at_every_text_size() {
+        // An item is as wide as its label and its padding, and the label is
+        // painted in what is left when the padding comes off again. A
+        // rounding step can leave that narrower than the label, which must
+        // not send its last letter or word to a second line.
+        let labels = [
+            "node_modules",
+            "two words",
+            "sinomo",
+            "website",
+            "\u{dc}bergr\u{f6}\u{df}en",
+        ];
+        // Sizes off the eighths of a pixel, where label widths use every bit.
+        for step in 0..120 {
+            let mut theme = DefaultTheme::default();
+            let size = 9.0 + step as f32 * 0.13;
+            theme.typography.body_font_size = size;
+            let output = render(
+                Breadcrumb::new("Path")
+                    .theme(theme)
+                    .items(labels.map(BreadcrumbItem::new)),
+            );
+            for label in labels {
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once at {size} px: {layouts:?}");
+                };
+                assert_eq!(layout.lines().len(), 1, "{label:?} at {size} px");
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_labels_follow_the_item_padding() {
+        for (left, right) in [(4.0, 4.0), (8.0, 8.0), (10.0, 10.0), (4.0, 12.0)] {
+            let mut theme = DefaultTheme::default();
+            theme.metrics.breadcrumb_item_padding.left = left;
+            theme.metrics.breadcrumb_item_padding.right = right;
+            let gap = theme.metrics.breadcrumb_gap;
+            let output = render(Breadcrumb::new("Path").theme(theme).items([
+                BreadcrumbItem::new("Workspace"),
+                BreadcrumbItem::new("two words"),
+            ]));
+            let width_of = |label: &str| {
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once: {layouts:?}");
+                };
+                assert_eq!(
+                    layout.lines().len(),
+                    1,
+                    "{label:?} with padding {left} and {right}"
+                );
+                layout.measurement().width
+            };
+            let first_width = width_of("Workspace");
+            width_of("two words");
+
+            // The row starts one padding inside the control, and the ink of
+            // each label one padding inside its item.
+            let first_item = left;
+            let second_item = first_item + left + first_width + right + gap;
+            for (label, item) in [("Workspace", first_item), ("two words", second_item)] {
+                let ink = text_rects_for(&output, label)[0].x();
+                assert!(
+                    (ink - (item + left)).abs() < 0.01,
+                    "{label:?} with padding {left} and {right}: ink at {ink}, item at {item}"
+                );
+            }
+        }
     }
 
     #[test]

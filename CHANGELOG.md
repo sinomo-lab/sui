@@ -4,6 +4,15 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
+## Unreleased
+
+### Fixed
+
+- `Breadcrumb` no longer loses the last letter or word of a label at some
+  text sizes.
+- `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. In the
+  touch density they move 2 px to the right.
+
 ## [0.9.0] - 2026-12-26
 
 SUI 0.9.0 adds custom WGSL drawing, shader effects on live widgets and
