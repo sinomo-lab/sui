@@ -6539,14 +6539,17 @@ fn a_shortened_value_follows_its_signal_width_and_theme() -> Result<()> {
 
 const FLOOD_TEXT_LAYOUT_CACHE_KIND: &str = "flood-text-layout-cache";
 
-/// A root that, when told to, lays out more texts than the text layout cache
-/// keeps, so that the cache drops what it held before.
-struct TextLayoutCacheFlood {
-    child: SingleChild,
+/// A root with a text input that, when told to, lays out more texts than
+/// the text layout cache keeps, so that the cache drops what it held before.
+/// It notes which layout the field has of its whole value after each
+/// measure.
+struct FieldInCacheFlood {
+    field: TextInput,
     pending: bool,
+    whole: Rc<RefCell<Vec<Option<sui_text::TextLayoutMetadata>>>>,
 }
 
-impl Widget for TextLayoutCacheFlood {
+impl Widget for FieldInCacheFlood {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if let Event::Custom(custom) = event
             && custom.kind == FLOOD_TEXT_LAYOUT_CACHE_KIND
@@ -6568,51 +6571,86 @@ impl Widget for TextLayoutCacheFlood {
                 ctx.layout().layout_document(request).unwrap();
             }
         }
-        self.child.measure(ctx, constraints)
+        let width = constraints.max.width.min(160.0);
+        let size = self.field.measure(
+            ctx,
+            Constraints::new(
+                Size::new(width, constraints.min.height),
+                Size::new(width, constraints.max.height),
+            ),
+        );
+        self.whole.borrow_mut().push(
+            self.field
+                .display_layout
+                .as_ref()
+                .map(|layout| layout.metadata()),
+        );
+        size
     }
 
     fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
-        self.child.arrange(ctx, bounds);
+        self.field.arrange(ctx, bounds);
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
-        self.child.paint(ctx);
+        self.field.paint(ctx);
     }
+}
 
-    fn semantics(&self, ctx: &mut SemanticsCtx) {
-        self.child.semantics(ctx);
+/// The bundled Noto Sans under the name of a family that no machine has a
+/// font of. Text that asks for the family is shaped with another font until
+/// this one is registered, wherever the test runs.
+fn bundled_font_as(family: &str) -> Vec<u8> {
+    const BUNDLED: &str = "Noto Sans";
+    assert_eq!(family.len(), BUNDLED.len(), "a name of the same length");
+    let mut font = include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf").to_vec();
+    // The names of a font are text in two bytes a character, or in one.
+    let wide = |name: &str| {
+        name.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut renamed = 0;
+    for (from, to) in [
+        (wide(BUNDLED), wide(family)),
+        (BUNDLED.as_bytes().to_vec(), family.as_bytes().to_vec()),
+    ] {
+        let mut at = 0;
+        while let Some(found) = font[at..]
+            .windows(from.len())
+            .position(|bytes| bytes == from)
+        {
+            font[at + found..at + found + from.len()].copy_from_slice(&to);
+            at += found + from.len();
+            renamed += 1;
+        }
     }
-
-    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
-        self.child.visit_children(visitor);
-    }
-
-    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
-        self.child.visit_children_mut(visitor);
-    }
+    assert!(renamed > 0, "the font names its family");
+    font
 }
 
 #[test]
 fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     // The field asks for a family that an application registers later. Until
-    // then its text is shaped with another font. Where the machine has the
-    // family installed, the two are the same and this checks nothing.
+    // then its text is shaped with another font.
+    const FAMILY: &str = "Sui Probe";
     let mut theme = DefaultTheme::default();
     theme.fonts.sans = crate::ThemeFontStack {
-        primary: "Noto Sans",
+        primary: FAMILY,
         fallbacks: &[],
     };
-    let font = include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf").as_slice();
-    let field = |value: Signal<String>| TextLayoutCacheFlood {
-        child: SingleChild::new(
-            SizedBox::new().width(160.0).child(
-                TextInput::new("Folder")
-                    .theme(theme)
-                    .bind_value(value)
-                    .elision(Elision::PATH),
-            ),
-        ),
-        pending: false,
+    let font = bundled_font_as(FAMILY);
+    let field = |value: Signal<String>| {
+        let whole = Rc::new(RefCell::new(Vec::new()));
+        let root = FieldInCacheFlood {
+            field: TextInput::new("Folder")
+                .theme(theme)
+                .bind_value(value)
+                .elision(Elision::PATH),
+            pending: false,
+            whole: Rc::clone(&whole),
+        };
+        (root, whole)
     };
     // What a frame shows of the value: the text, and the glyphs it is drawn
     // with.
@@ -6623,14 +6661,15 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     };
 
     let value = Signal::new(LONG_PATH.to_string());
-    let (mut runtime, window_id) = build_runtime(field(value.clone()));
+    let (root, whole) = field(value.clone());
+    let (mut runtime, window_id) = build_runtime(root);
     let before = runtime.render(window_id)?;
     assert!(shown_text(&before).starts_with(ELLIPSIS));
 
     // The font arrives. The text system goes on handing out the layouts it
     // made without it, until others have taken their place and a few frames
     // have passed in which nobody asked for them.
-    runtime.register_font_bytes(font)?;
+    runtime.register_font_bytes(font.clone())?;
     runtime.handle_event(
         window_id,
         Event::Custom(CustomEvent::new(FLOOD_TEXT_LAYOUT_CACHE_KIND)),
@@ -6643,10 +6682,31 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     let after = runtime.render(window_id)?;
 
     // A field that had the font from its first frame on.
-    let (mut fresh_runtime, fresh_window) =
-        build_runtime(field(Signal::new(LONG_PATH.to_string())));
+    let (fresh_root, _) = field(Signal::new(LONG_PATH.to_string()));
+    let (mut fresh_runtime, fresh_window) = build_runtime(fresh_root);
     fresh_runtime.register_font_bytes(font)?;
     let fresh = fresh_runtime.render(fresh_window)?;
+
+    // What this test stands on: the first frame was drawn without the font,
+    // and the whole value was laid out again with it. Unless the layout made
+    // without the font had left the cache, the text system would have handed
+    // it out once more.
+    assert_ne!(
+        drawn(&before),
+        drawn(&fresh),
+        "the first frame was shaped without the font"
+    );
+    let whole = whole.borrow();
+    let (first, last) = (
+        whole.first().copied().flatten(),
+        whole.last().copied().flatten(),
+    );
+    assert!(first.is_some() && last.is_some(), "{whole:?}");
+    assert_ne!(
+        first, last,
+        "the whole value was laid out again with the font"
+    );
+
     assert_eq!(drawn(&after), drawn(&fresh));
     Ok(())
 }
