@@ -777,6 +777,31 @@ impl ElidedLine {
         self.kept.start + shown.saturating_sub(self.lead).min(self.kept.len())
     }
 
+    /// A character the shown line and the whole text both have, to line the
+    /// two up by: its offset in the whole text and where the shown line has
+    /// it, counted as in [`source_offset_at`](Self::source_offset_at).
+    ///
+    /// It is the character at `offset`, or the last one shown where `offset`
+    /// lies behind them. A character starts at the same place whatever
+    /// follows it. Its end does not: what follows the last one shown is a
+    /// "…" here and another character in the whole text, and the two need
+    /// not kern alike.
+    pub(crate) fn anchor_for(&self, offset: usize) -> Option<(usize, f32)> {
+        let layout = self.layout.as_ref()?;
+        let kept = self.text.get(self.lead..self.lead + self.kept.len())?;
+        let within = offset.clamp(self.kept.start, self.kept.end) - self.kept.start;
+        let start = kept
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .take_while(|start| *start <= within)
+            .last()
+            .unwrap_or(0);
+        Some((
+            self.kept.start + start,
+            layout.caret_rect(self.lead + start).x(),
+        ))
+    }
+
     /// How far below the top of a rect `height` tall the line's baseline
     /// lies where [`paint`](Self::paint) draws it, as
     /// [`text_line_baseline`] reports it.

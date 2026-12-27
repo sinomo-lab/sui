@@ -8645,12 +8645,18 @@ impl TextInput {
         self.apply_editor_result(ctx, result);
         if on_shortened_value {
             // The whole value shows next, in place of the shortened one.
-            // Scroll it so that the pressed character stays under the
-            // pointer, as far as the scroll range allows.
-            if let Some(layout) = &self.input_layout {
-                let caret_x = layout.caret_rect(self.display_caret_offset()).x();
-                let pressed_x = position.x - self.text_content_rect(bounds).x();
-                self.editor.set_scroll(caret_x - pressed_x, 0.0);
+            // Scroll it so that the character at the caret is where the
+            // shortened value had it, as far as the scroll range allows.
+            // The letters then stay still under the pointer, wherever in
+            // one of them the press was.
+            let anchor = self
+                .shortened
+                .borrow()
+                .as_ref()
+                .and_then(|shown| shown.line.anchor_for(self.display_caret_offset()));
+            if let (Some(layout), Some((offset, shown_x))) = (&self.input_layout, anchor) {
+                self.editor
+                    .set_scroll(layout.caret_rect(offset).x() - shown_x, 0.0);
             }
             self.update_scroll(bounds, ctx.dpi(), true);
         }

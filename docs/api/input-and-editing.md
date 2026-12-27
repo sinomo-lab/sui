@@ -141,11 +141,11 @@ Only the painted text changes:
   `text_overflow(TextOverflow::Clip)` for as long.
 - A press puts the caret at the character that was pressed, and a press on a
   "…" at the nearest end of the text beside it. The whole value then shows,
-  scrolled so that the character stays under the pointer as far as the scroll
-  range allows. Because that range can move the text, the pointer selects
-  nothing until it has moved more than 3 px to the side of the press. From
-  there it selects up to the character under it, as in any drag. Shift and a
-  press extend the selection to the pressed character.
+  scrolled so that the letters that were shown stay where they were, as far
+  as the scroll range allows. Because that range can move the text, the
+  pointer selects nothing until it has moved more than 3 px to the side of
+  the press. From there it selects up to the character under it, as in any
+  drag. Shift and a press extend the selection to the pressed character.
 - Focus by Tab or from code leaves the caret where it was and scrolls it into
   view.
 - A selection in a field without the focus is kept and can be copied, but it

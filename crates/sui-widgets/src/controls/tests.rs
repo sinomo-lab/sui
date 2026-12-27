@@ -5900,6 +5900,81 @@ fn a_press_on_a_shortened_value_puts_the_caret_where_it_was_pressed() -> Result<
     Ok(())
 }
 
+#[test]
+fn a_press_inside_a_letter_of_a_shortened_value_keeps_the_text_still() -> Result<()> {
+    // A press chooses the nearer edge of the letter it is on. The whole value
+    // that then shows has to stand where the shortened one stood, not with
+    // that edge under the pointer.
+
+    // Cut at its end, the value starts where the whole one does: it must not
+    // scroll at all, wherever the press is.
+    let field = || {
+        TextInput::new("Name")
+            .value(LONG_TEXT)
+            .text_overflow(TextOverflow::Ellipsis)
+    };
+    let (mut runtime, window_id) = narrow_text_input(field());
+    let output = runtime.render(window_id)?;
+    let shown = shown_text(&output);
+    let kept = shown.strip_suffix(ELLIPSIS).expect("cut at its end").len();
+    assert!(kept > 8, "{shown:?}");
+    let y = super::rect_center(text_input_content(&output)).y;
+    let edge = |offset: usize| drawn_x(&output, &shown, offset);
+    // The right half of a letter, the left half of the next one, and the "…".
+    for (at, chosen) in [
+        (edge(6) - (edge(6) - edge(5)) * 0.25, 6),
+        (edge(6) + (edge(7) - edge(6)) * 0.25, 6),
+        (edge(kept) + (edge(shown.len()) - edge(kept)) * 0.75, kept),
+    ] {
+        let (mut runtime, window_id) = narrow_text_input(field());
+        let before = runtime.render(window_id)?;
+        let origin = shaped_text_origin_for(&before, &shown);
+        click(&mut runtime, window_id, Point::new(at, y))?;
+        let after = runtime.render(window_id)?;
+        assert_eq!(shown_text(&after), LONG_TEXT);
+        assert_eq!(editable(&after).caret_offset, chosen, "a press at {at}");
+        assert_eq!(text_input_scroll_x(&after), 0.0, "a press at {at}");
+        assert_close(
+            shaped_text_origin_for(&after, LONG_TEXT).x,
+            origin.x,
+            "the first letter stays where it was",
+        );
+    }
+
+    // With its start left out, every letter that was shown stays where it
+    // was.
+    let shown = format!("{ELLIPSIS}/assets/images");
+    let in_path = |offset: usize| LONG_PATH.len() - (shown.len() - offset);
+    let pressed = shown.find("ages").unwrap();
+    let letters =
+        ["/assets", "ssets", "/images", "ages", "s"].map(|text| shown.rfind(text).unwrap());
+    for quarter in [-0.25, 0.25] {
+        let (mut runtime, window_id, before) = field_that_shows(&shown)?;
+        assert_eq!(field_text(&before), shown);
+        let y = super::rect_center(text_input_content(&before)).y;
+        let edge = |offset: usize| drawn_x(&before, &shown, offset);
+        // A quarter of a letter to one side of the edge between two letters.
+        let letter = if quarter < 0.0 {
+            edge(pressed) - edge(pressed - 1)
+        } else {
+            edge(pressed + 1) - edge(pressed)
+        };
+        let at = Point::new(edge(pressed) + letter * quarter, y);
+        click(&mut runtime, window_id, at)?;
+        let after = runtime.render(window_id)?;
+        assert_eq!(field_text(&after), LONG_PATH);
+        assert_eq!(editable(&after).caret_offset, in_path(pressed));
+        for offset in letters {
+            assert_close(
+                drawn_x(&after, LONG_PATH, in_path(offset)),
+                edge(offset),
+                "a letter of the shortened value stays where it was",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A field 160 wide for a path whose last part alone fits it, with room to
 /// spare, and the frame that shows "…/images" in it.
 fn field_with_room_to_spare() -> Result<(Runtime, sui_core::WindowId, RenderOutput)> {
