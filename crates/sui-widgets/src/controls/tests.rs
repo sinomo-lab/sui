@@ -6686,13 +6686,13 @@ impl Widget for FieldInCacheFlood {
     }
 }
 
-/// The bundled Noto Sans under the name of a family that no machine has a
-/// font of. Text that asks for the family is shaped with another font until
-/// this one is registered, wherever the test runs.
-fn bundled_font_as(family: &str) -> Vec<u8> {
-    const BUNDLED: &str = "Noto Sans";
-    assert_eq!(family.len(), BUNDLED.len(), "a name of the same length");
-    let mut font = include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf").to_vec();
+/// A font whose family `name` is renamed to `family`, a name of the same
+/// length that no machine has a font of. Text that asks for `family` is
+/// shaped with this font once it is registered, and with no other font
+/// before, wherever the test runs.
+fn renamed_font(font: &[u8], name: &str, family: &str) -> Vec<u8> {
+    assert_eq!(family.len(), name.len(), "a name of the same length");
+    let mut font = font.to_vec();
     // The names of a font are text in two bytes a character, or in one.
     let wide = |name: &str| {
         name.encode_utf16()
@@ -6701,8 +6701,8 @@ fn bundled_font_as(family: &str) -> Vec<u8> {
     };
     let mut renamed = 0;
     for (from, to) in [
-        (wide(BUNDLED), wide(family)),
-        (BUNDLED.as_bytes().to_vec(), family.as_bytes().to_vec()),
+        (wide(name), wide(family)),
+        (name.as_bytes().to_vec(), family.as_bytes().to_vec()),
     ] {
         let mut at = 0;
         while let Some(found) = font[at..]
@@ -6721,15 +6721,31 @@ fn bundled_font_as(family: &str) -> Vec<u8> {
 #[test]
 fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     // The field asks for a family that an application registers later. Until
-    // then its text is shaped with another font.
+    // then its text is shaped with the next family of its theme. Both are
+    // bundled fonts under names that no machine has, so that no frame of
+    // this test is drawn with a font of the machine.
     const FAMILY: &str = "Sui Probe";
-    let mut theme = DefaultTheme::default();
-    theme.fonts.sans = crate::ThemeFontStack {
-        primary: FAMILY,
-        fallbacks: &[],
+    const STAND_IN: &str = "Sui Before";
+    let font = renamed_font(
+        include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf"),
+        "Noto Sans",
+        FAMILY,
+    );
+    let stand_in = renamed_font(
+        include_bytes!("../../../sui-text/assets/NotoSerif-Variable.ttf"),
+        "Noto Serif",
+        STAND_IN,
+    );
+    let theme_with = |sans: crate::ThemeFontStack| {
+        let mut theme = DefaultTheme::default();
+        theme.fonts.sans = sans;
+        theme
     };
-    let font = bundled_font_as(FAMILY);
-    let field = |value: Signal<String>| {
+    let theme = theme_with(crate::ThemeFontStack {
+        primary: FAMILY,
+        fallbacks: &[STAND_IN],
+    });
+    let field = |theme: DefaultTheme, value: Signal<String>| {
         let whole = Rc::new(RefCell::new(Vec::new()));
         let root = FieldInCacheFlood {
             field: TextInput::new("Folder")
@@ -6750,8 +6766,9 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     };
 
     let value = Signal::new(LONG_PATH.to_string());
-    let (root, whole) = field(value.clone());
+    let (root, whole) = field(theme, value.clone());
     let (mut runtime, window_id) = build_runtime(root);
+    runtime.register_font_bytes(stand_in.clone())?;
     let before = runtime.render(window_id)?;
     assert!(shown_text(&before).starts_with(ELLIPSIS));
 
@@ -6771,15 +6788,34 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     let after = runtime.render(window_id)?;
 
     // A field that had the font from its first frame on.
-    let (fresh_root, _) = field(Signal::new(LONG_PATH.to_string()));
+    let (fresh_root, _) = field(theme, Signal::new(LONG_PATH.to_string()));
     let (mut fresh_runtime, fresh_window) = build_runtime(fresh_root);
+    fresh_runtime.register_font_bytes(stand_in.clone())?;
     fresh_runtime.register_font_bytes(font)?;
     let fresh = fresh_runtime.render(fresh_window)?;
 
-    // What this test stands on: the first frame was drawn without the font,
-    // and the whole value was laid out again with it. Unless the layout made
-    // without the font had left the cache, the text system would have handed
-    // it out once more.
+    // A field that asks for the font that stands in, and has no other.
+    let (stand_in_root, _) = field(
+        theme_with(crate::ThemeFontStack {
+            primary: STAND_IN,
+            fallbacks: &[],
+        }),
+        Signal::new(LONG_PATH.to_string()),
+    );
+    let (mut stand_in_runtime, stand_in_window) = build_runtime(stand_in_root);
+    stand_in_runtime.register_font_bytes(stand_in)?;
+    let with_stand_in = stand_in_runtime.render(stand_in_window)?;
+
+    // What this test stands on: the first frame was drawn with the font that
+    // stands in, which is another than the one that arrives, and the whole
+    // value was laid out again with that one. Unless the layout made without
+    // the font had left the cache, the text system would have handed it out
+    // once more.
+    assert_eq!(
+        drawn(&before),
+        drawn(&with_stand_in),
+        "the first frame was shaped with the font that stands in"
+    );
     assert_ne!(
         drawn(&before),
         drawn(&fresh),
