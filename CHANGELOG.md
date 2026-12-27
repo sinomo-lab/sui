@@ -11,6 +11,10 @@ Versioning, with the usual expectation that the API may change during the
 - `Breadcrumb::overflow(BreadcrumbOverflow::CollapseStart)` shows whole items
   only, with one "…" for those that do not fit. It activates the nearest item
   left out. Trails still scroll by default.
+- `TextInput::text_overflow(TextOverflow::Ellipsis)` shortens a long value
+  with "…" while the field is not focused. `TextInput::elision(Elision::PATH)`
+  keeps the end of a path, as in "…/assets/images". Editing and accessibility
+  keep the whole value.
 
 ### Custom widgets
 

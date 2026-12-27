@@ -565,6 +565,12 @@ Built-in widgets clip labels too wide for their space, as they always have.
 `SegmentedControl`, `BrowserTabBar`, and `ActionTilePaint` elide them instead
 with `.text_overflow(TextOverflow::Ellipsis)`; a `SegmentedControl` set that
 way also gives long labels the room short ones don't need before eliding any.
+A `TextInput` takes the same option for its value, and `.elision(Elision::PATH)`
+to keep the end of a path, while it does not have the focus; see
+[long values in a narrow field](input-and-editing.md#long-values-in-a-narrow-field).
+A `Breadcrumb` leaves out whole items with
+`.overflow(BreadcrumbOverflow::CollapseStart)`; see
+[a trail that fits its width](widgets-and-layout.md#a-trail-that-fits-its-width).
 To size an action tile or place a control in its trailing slot, build the
 `ActionTileGeometry` that `paint_action_tile` paints with:
 

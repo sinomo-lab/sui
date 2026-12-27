@@ -69,7 +69,10 @@ fn account_form() -> impl Widget {
 
 `TextInput` is single-line and owns its editing selection, caret, clipboard,
 and IME state. `TextArea` is the multiline editor. `PasswordInput` masks rendering, but its callback and stored
-value are the real string; masking is not secret-memory protection.
+value are the real string; masking is not secret-memory protection. A
+`TextInput` can show a value too wide for it shortened with "…" while it
+does not have the focus; see
+[long values in a narrow field](input-and-editing.md#long-values-in-a-narrow-field).
 
 `DateTimeInput` is deliberately a lightweight string field. Its suggested
 format is `YYYY-MM-DD HH:MM`; the application owns parsing, validation,

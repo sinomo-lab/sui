@@ -115,6 +115,21 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
             sized(FIELD_WIDTH, input)
         }
     };
+    // A value too wide for the field: cut at the edge, or shortened with an
+    // ellipsis until the field has the focus, which shows all of it.
+    let long = |text_overflow: TextOverflow, elision: Elision| {
+        move |preview, enabled: bool| {
+            sized(
+                FIELD_WIDTH,
+                TextInput::new("Folder path")
+                    .value("/services/website/assets/images")
+                    .text_overflow(text_overflow)
+                    .elision(elision)
+                    .interaction_preview(preview)
+                    .enabled(enabled),
+            )
+        }
+    };
     vec![
         grid(
             "Content and states",
@@ -124,6 +139,15 @@ fn text_input(ctx: &StoryCtx) -> Vec<Section> {
                 ("Value", make("Layer 08 / mask", "", false, false)),
                 ("Leading icon", make("", "Search", true, false)),
                 ("Read only", make("sui-build-042", "", false, true)),
+            ]),
+        ),
+        grid(
+            "Long values",
+            &field_columns(),
+            field_rows(vec![
+                ("Clip", long(TextOverflow::Clip, Elision::END)),
+                ("Ellipsis", long(TextOverflow::Ellipsis, Elision::END)),
+                ("Path elision", long(TextOverflow::Ellipsis, Elision::PATH)),
             ]),
         ),
         size_strip(ctx, || {

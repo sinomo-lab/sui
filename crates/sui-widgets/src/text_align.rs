@@ -1,6 +1,8 @@
 //! Painting text in a rect: one line, a wrapped paragraph, or a paragraph
 //! laid out during measurement.
 
+use std::ops::Range;
+
 use sui_core::{Color, Point, Rect, Size, WindowId};
 use sui_layout::LayoutContext;
 use sui_runtime::{MeasureCtx, PaintCtx, window_render_options};
@@ -669,6 +671,13 @@ pub struct ElidedLine {
     layout: Option<TextLayout>,
     /// Whether `layout` was given the direction of the whole line.
     directed: bool,
+    /// The bytes of the whole text that are shown. Where only "…" is shown,
+    /// an empty range at the place it stands at: the start of the last part
+    /// the elision kept nothing of, or the start of the text.
+    kept: Range<usize>,
+    /// How many bytes of the shown text come before the kept ones: those of
+    /// a "…" for a start that is left out.
+    lead: usize,
 }
 
 impl ElidedLine {
@@ -704,6 +713,8 @@ impl ElidedLine {
                 width: 0.0,
                 layout: None,
                 directed: false,
+                kept: 0..line.len(),
+                lead: 0,
             };
         };
         let full_width = full.measurement().width;
@@ -715,6 +726,8 @@ impl ElidedLine {
                 width: full_width,
                 layout: Some(full),
                 directed: false,
+                kept: 0..line.len(),
+                lead: 0,
             };
         }
         let fitting = LineFitting::new(shaper, style, max_width, line, more_lines, &full);
@@ -738,6 +751,30 @@ impl ElidedLine {
     /// The width the shown text takes.
     pub fn width(&self) -> f32 {
         self.width
+    }
+
+    /// The shown text as the fitting laid it out, for a widget that places
+    /// the line itself.
+    pub(crate) fn layout(&self) -> Option<&TextLayout> {
+        self.layout.as_ref()
+    }
+
+    /// The offset in the whole text of the place `x` along the shown line.
+    ///
+    /// `x` counts from where the line's layout starts, so by its advances
+    /// and not by its ink. A place on a "…" gives the nearest end of the
+    /// text shown beside it. Where only "…" is shown, that is the start of
+    /// the last part the elision kept nothing of, or the start of the text.
+    pub(crate) fn source_offset_at(&self, x: f32) -> usize {
+        let Some(layout) = &self.layout else {
+            return self.kept.start;
+        };
+        let y = layout
+            .lines()
+            .first()
+            .map_or(0.0, |line| line.rect.y() + line.rect.height() * 0.5);
+        let shown = layout.hit_test_point(Point::new(x, y)).utf8_offset;
+        self.kept.start + shown.saturating_sub(self.lead).min(self.kept.len())
     }
 
     /// How far below the top of a rect `height` tall the line's baseline
@@ -869,8 +906,15 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
     }
 
     /// The line that shows `text` in place of the whole line, laid out as
-    /// `layout`.
-    fn shown(&self, text: String, layout: Option<TextLayout>) -> ElidedLine {
+    /// `layout`. After `lead` bytes of its own, `text` has the bytes `kept`
+    /// of the whole line.
+    fn shown(
+        &self,
+        text: String,
+        layout: Option<TextLayout>,
+        kept: Range<usize>,
+        lead: usize,
+    ) -> ElidedLine {
         // What is left of a line can start with other letters than the whole
         // line does, and would then run the other way on its own.
         let whole = self.direction.and_then(|direction| match direction {
@@ -900,6 +944,8 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             elided: true,
             layout,
             directed,
+            kept,
+            lead,
         }
     }
 
@@ -943,25 +989,27 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
                 break;
             }
             let shown = format!("{lead}{start}{ELLIPSIS}");
+            let range = from..from + start.len();
             match self.layout(&shown) {
                 Some(layout) if self.fits(layout.measurement().width) => {
-                    return self.shown(shown, Some(layout));
+                    return self.shown(shown, Some(layout), range, lead.len());
                 }
                 Some(_) => kept -= 1,
-                None => return self.shown(shown, None),
+                None => return self.shown(shown, None, range, lead.len()),
             }
         }
-        self.ellipsis_alone()
+        self.ellipsis_alone(from)
     }
 
-    /// Nothing of the line's text fits: "…" stands for all of it, or the
-    /// first character where not even that fits.
-    fn ellipsis_alone(&self) -> ElidedLine {
+    /// Nothing of the line's text fits: "…" stands for all of it, at the
+    /// offset `at` of the line, or the first character where not even that
+    /// fits.
+    fn ellipsis_alone(&self, at: usize) -> ElidedLine {
         if self.fits(self.ellipsis_width) || self.line.is_empty() {
-            return self.shown(ELLIPSIS.to_string(), self.ellipsis.clone());
+            return self.shown(ELLIPSIS.to_string(), self.ellipsis.clone(), at..at, 0);
         }
         let first = self.line.graphemes(true).next().unwrap_or(self.line);
-        self.shown(first.to_string(), self.layout(first))
+        self.shown(first.to_string(), self.layout(first), 0..first.len(), 0)
     }
 
     /// Cut the line at its start: after a "…", keep the longest end that
@@ -1000,7 +1048,7 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
                 && let Some(layout) = self.layout(&shown)
                 && self.fits(layout.measurement().width)
             {
-                return self.shown(shown, Some(layout));
+                return self.shown(shown, Some(layout), 0..start.len(), 0);
             }
         }
 
@@ -1032,7 +1080,7 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             if let Some(layout) = self.layout(&shown)
                 && self.fits(layout.measurement().width)
             {
-                return self.shown(shown, Some(layout));
+                return self.shown(shown, Some(layout), cut..cut + end.len(), ELLIPSIS.len());
             }
         }
 
@@ -2128,6 +2176,113 @@ mod tests {
         .remove(0);
         assert_eq!(plain.text, layout.text());
         assert_eq!(plain.origin.x, x);
+    }
+
+    #[test]
+    fn a_place_in_an_elided_line_maps_to_the_whole_text() {
+        with_shaper(|ctx| {
+            const PATH: &str = "/services/website/assets/images";
+            let fit = |text: &str, shown: &str, elision: Elision| {
+                let line =
+                    ElidedLine::with_elision(ctx, text, &style(), line_width(ctx, shown), elision);
+                assert_eq!(line.text(), shown, "{text:?}");
+                line
+            };
+            // Where the shown line has the caret before its byte `offset`.
+            let x_at = |line: &ElidedLine, offset: usize| {
+                line.layout()
+                    .expect("a fitted line has a layout")
+                    .caret_rect(offset)
+                    .x()
+            };
+            // Every character boundary of the kept part maps to its place in
+            // the whole text, and a place on a "…" to the nearest end of
+            // what is kept.
+            let assert_maps = |line: &ElidedLine, text: &str, kept: std::ops::Range<usize>| {
+                let shown = line.text();
+                let lead = shown
+                    .find(&text[kept.clone()])
+                    .expect("the kept part is shown");
+                for (offset, _) in text[kept.clone()].char_indices() {
+                    assert_eq!(
+                        line.source_offset_at(x_at(line, lead + offset)),
+                        kept.start + offset,
+                        "{shown:?} at {offset}"
+                    );
+                }
+                let end = x_at(line, shown.len());
+                assert_eq!(
+                    line.source_offset_at(x_at(line, lead + kept.len())),
+                    kept.end
+                );
+                assert_eq!(line.source_offset_at(-40.0), kept.start, "{shown:?}");
+                assert_eq!(line.source_offset_at(0.0), kept.start, "{shown:?}");
+                assert_eq!(line.source_offset_at(end), kept.end, "{shown:?}");
+                assert_eq!(line.source_offset_at(end + 40.0), kept.end, "{shown:?}");
+                if lead > 0 {
+                    // Anywhere on the "…" in front.
+                    let ellipsis = x_at(line, lead);
+                    for part in [0.1, 0.5, 0.9] {
+                        assert_eq!(line.source_offset_at(ellipsis * part), kept.start);
+                    }
+                }
+                if lead + kept.len() < shown.len() {
+                    // Anywhere on the "…" behind.
+                    let start = x_at(line, lead + kept.len());
+                    for part in [0.1, 0.5, 0.9] {
+                        assert_eq!(
+                            line.source_offset_at(start + (end - start) * part),
+                            kept.end
+                        );
+                    }
+                }
+            };
+
+            // A line that fits maps to itself.
+            let whole = fit(PATH, PATH, Elision::PATH);
+            assert_maps(&whole, PATH, 0..PATH.len());
+            // The end of a path, after a "…".
+            let end = fit(PATH, "…/assets/images", Elision::PATH);
+            assert_maps(&end, PATH, PATH.find("/assets").unwrap()..PATH.len());
+            // A "…" on both sides.
+            let both = fit(PATH, "…/ima…", Elision::PATH);
+            let images = PATH.find("/images").unwrap();
+            assert_maps(&both, PATH, images..images + "/ima".len());
+            // The start of a line, before a "…".
+            let start = fit(PATH, "/services/web…", Elision::END);
+            assert_maps(&start, PATH, 0.."/services/web".len());
+            // Characters of more than one byte.
+            let accents = "/B\u{fc}cher/\u{dc}bergr\u{f6}\u{df}en/\u{e7}\u{e0}";
+            let accented = fit(
+                accents,
+                "…/\u{dc}bergr\u{f6}\u{df}en/\u{e7}\u{e0}",
+                Elision::PATH,
+            );
+            assert_maps(
+                &accented,
+                accents,
+                accents.find("/\u{dc}").unwrap()..accents.len(),
+            );
+            // The first line of several, before the "…" for the others.
+            let lines = "/alpha/beta\nsecond line";
+            let first = fit(lines, "/alpha/beta…", Elision::PATH);
+            assert_maps(&first, lines, 0.."/alpha/beta".len());
+            let cut = fit(lines, "…/beta…", Elision::PATH);
+            assert_maps(&cut, lines, "/alpha".len().."/alpha/beta".len());
+
+            // Only "…": the start of the last part, or of the text.
+            for (elision, place) in [(Elision::PATH, images), (Elision::END, 0)] {
+                let nothing = fit(PATH, ELLIPSIS, elision);
+                for x in [-5.0, 0.0, 3.0, 400.0] {
+                    assert_eq!(nothing.source_offset_at(x), place, "{elision:?} at {x}");
+                }
+            }
+            // Too narrow for "…": the first character, either side of it.
+            let narrow = ElidedLine::with_elision(ctx, PATH, &style(), 1.0, Elision::PATH);
+            assert_eq!(narrow.text(), "/");
+            assert_eq!(narrow.source_offset_at(0.0), 0);
+            assert_eq!(narrow.source_offset_at(400.0), 1);
+        });
     }
 
     #[test]

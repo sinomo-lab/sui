@@ -108,6 +108,54 @@ Single-line fields strip line breaks for display and keep externally supplied
 signal values intact until the next edit. `set_value` writes through an active
 binding. A subsequent `value(...)` builder selects a fixed initial value instead.
 
+## Long Values in a Narrow Field
+
+A `TextInput` cuts a value wider than itself at its edge and scrolls it with
+the caret. A field that mostly shows a value, such as a path, can shorten it
+with "…" instead while nobody edits it:
+
+```rust
+use sui::prelude::*;
+
+fn folder_field(path: &str) -> impl Widget {
+    TextInput::new("Folder path")
+        .value(path)
+        .elision(Elision::PATH)
+}
+```
+
+`elision(Elision::PATH)` keeps the end of a path, from a `/` or `\` on, as in
+"…/assets/images". `text_overflow(TextOverflow::Ellipsis)` on its own leaves
+out the end, as in "/services/web…", and `Elision::before(&[':'])` takes
+separators of your own. Setting an elision turns the ellipsis on. An explicit
+`text_overflow(TextOverflow::Clip)` keeps the value cut at the edge, whichever
+of the two is set first.
+
+Only the painted text changes:
+
+- The value, the selection, `on_change` and accessibility keep the whole
+  text. Size and baseline of the field stay the same.
+- A focused field shows and scrolls the whole value, as it does without the
+  option. The shortened value comes back when the focus leaves, also when the
+  window loses it. To show an unfinished edit whole during that time, set
+  `text_overflow(TextOverflow::Clip)` for as long.
+- A press puts the caret at the character that was pressed, and a press on a
+  "…" at the nearest end of the text beside it. The whole value then shows,
+  scrolled so that the character stays under the pointer as far as the scroll
+  range allows. Because that range can move the text, the pointer selects
+  nothing until it has moved more than 3 px to the side of the press. From
+  there it selects up to the character under it, as in any drag. Shift and a
+  press extend the selection to the pressed character.
+- Focus by Tab or from code leaves the caret where it was and scrolls it into
+  view.
+- A selection in a field without the focus is kept and can be copied, but it
+  is not painted over a shortened value. It shows again with the focus.
+- A read-only or disabled field shortens its value in its own colors.
+- A placeholder too wide for the field ends in "…", with or without the
+  focus, and never loses its start.
+
+`PasswordInput` and `DateTimeInput` do not take these options.
+
 ## Selection and Clipboard
 
 Focused text fields support ordinary platform editing gestures:
