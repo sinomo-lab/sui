@@ -39,8 +39,9 @@ Versioning, with the usual expectation that the API may change during the
   This changes a default. The keys of held layouts were part of the 32 MiB
   the cache may use and are now 4 MiB on top of it, so the cache is bounded
   by 36 MiB where it was by 32 MiB. When the keys take more than their
-  limit, the least recently used ones are forgotten and those layouts are
-  shaped again when asked for.
+  limit, the cache forgets the keys of layouts that are gone and then the
+  least recently used ones, and a layout whose key was forgotten is shaped
+  again when asked for.
 - `TextLayoutCacheLimits` sets how much the layout cache of a text system
   keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
   own, and `max_held_key_bytes` for the keys of layouts it gave up while a

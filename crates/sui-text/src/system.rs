@@ -1480,6 +1480,98 @@ mod cache_tests {
     }
 
     #[test]
+    fn the_keys_of_dropped_layouts_are_forgotten_before_those_of_held_ones() {
+        let fonts = FontRegistry::new();
+        let window = WindowId::new(1);
+        // What the key of one of these rows weighs.
+        let probe = system_with(limits(1, usize::MAX));
+        let _rows = [hold(&probe, &fonts, "Row 0"), hold(&probe, &fonts, "Row 1")];
+        let (_, key_bytes) = held_keys(&probe);
+
+        // One place in the cache, and room for the keys of four rows.
+        let mut limits = limits(1, usize::MAX);
+        limits.max_held_key_bytes = 4 * key_bytes;
+        let system = system_with(limits);
+        // Two rows that stay held have the oldest keys. Two rows whose
+        // holder drops them have the keys after those.
+        let kept = [
+            hold(&system, &fonts, "Row 0"),
+            hold(&system, &fonts, "Row 1"),
+        ];
+        let dropped = [
+            hold(&system, &fonts, "Row 2"),
+            hold(&system, &fonts, "Row 3"),
+        ];
+        let last = hold(&system, &fonts, "Row 4");
+        assert_eq!(held_keys(&system), (4, 4 * key_bytes));
+        drop(dropped);
+        // A frame forgets dropped keys from the least recently used end
+        // only, where the held ones stand.
+        system.begin_frame(window);
+        system.begin_frame(window);
+        assert_eq!(held_keys(&system), (4, 4 * key_bytes));
+
+        // One held row more is one key too many. The two dropped ones go,
+        // and every held row is still found.
+        let more = hold(&system, &fonts, "Row 5");
+        assert_eq!(held_keys(&system), (3, 3 * key_bytes));
+        let before = system.layout_cache_snapshot();
+        for (text, held) in [("Row 0", &kept[0]), ("Row 1", &kept[1]), ("Row 4", &last)] {
+            assert!(
+                hold(&system, &fonts, text).shares_storage_with(held),
+                "{text}"
+            );
+        }
+        assert!(hold(&system, &fonts, "Row 5").shares_storage_with(&more));
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses);
+
+        // A dropped row is shaped again when it is asked for.
+        shape(&system, &fonts, "Row 2");
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 1);
+    }
+
+    #[test]
+    fn taking_a_layout_in_does_not_look_at_every_held_key_each_time() {
+        let fonts = FontRegistry::new();
+        let row = |row: usize| format!("Row {row:03}");
+        let probe = system_with(limits(1, usize::MAX));
+        let _rows = [hold(&probe, &fonts, row(0)), hold(&probe, &fonts, row(1))];
+        let (_, key_bytes) = held_keys(&probe);
+        let sweeps = |system: &TextSystem| system.layout_cache.lock().unwrap().held_key_sweeps();
+
+        // One place in the cache, and room for the keys of 64 rows, which
+        // 65 held rows fill.
+        let keys = 64;
+        let mut limits = limits(1, usize::MAX);
+        limits.max_held_key_bytes = keys * key_bytes;
+        let system = system_with(limits);
+        let mut held: Vec<_> = (0..=keys)
+            .map(|index| hold(&system, &fonts, row(index)))
+            .collect();
+        assert_eq!(held_keys(&system), (keys, keys * key_bytes));
+        assert_eq!(sweeps(&system), 0);
+
+        // 32 more held rows, each one key too many. The cache looks at all
+        // of its keys for a dropped layout when one key in sixteen is new,
+        // not for each of them.
+        let more = 32;
+        for index in 0..more {
+            held.push(hold(&system, &fonts, row(keys + 1 + index)));
+        }
+        assert_eq!(held_keys(&system), (keys, keys * key_bytes));
+        let looked = sweeps(&system);
+        assert!(looked >= 2, "{looked}");
+        assert!(looked <= more * 16 / keys + 1, "{looked}");
+
+        // All of them are held, so the least recently used keys went.
+        let before = system.layout_cache_snapshot();
+        assert!(hold(&system, &fonts, row(more)).shares_storage_with(&held[more]));
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses);
+        shape(&system, &fonts, row(more - 1));
+        assert_eq!(system.layout_cache_snapshot().misses, before.misses + 1);
+    }
+
+    #[test]
     fn the_keys_of_held_layouts_have_a_byte_limit_of_their_own() {
         let fonts = FontRegistry::new();
         // What a row weighs in the cache, and what its key weighs.

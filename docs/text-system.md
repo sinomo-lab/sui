@@ -131,8 +131,12 @@ are available through `TextSystem::layout_cache_snapshot`.
 default, and `max_held_key_bytes`, 4 MiB by default and on top of
 `max_bytes`, for the keys of layouts it gave up while a widget or a frame
 still held them. When those keys take more than their limit, the cache
-forgets the least recently used ones, and their layouts are shaped again when
-they are asked for.
+forgets keys: first those of layouts that their holders have dropped, then the
+least recently used ones. A layout whose key was forgotten is shaped again
+when it is asked for. The cache looks through all of its keys for dropped
+layouts only when at least one key in sixteen is new since it last did, so
+that taking a layout in never costs a pass over every key; in between, the
+least recently used keys go, held or not.
 
 An application sets the limits on its builder, with
 `App::text_layout_cache_limits` or the same method of `Application`. Its

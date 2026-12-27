@@ -377,6 +377,12 @@ const MAX_LAYOUT_BYTES: usize = 32 * 1024 * 1024;
 // The keys of layouts that the cache gave up while a caller still held them.
 // They are an eighth of the byte budget on top of it.
 const MAX_HELD_KEY_BYTES: usize = MAX_LAYOUT_BYTES / 8;
+// When those keys are over their limit, the keys of layouts that are gone are
+// forgotten before any other. Finding them takes a look at every key, which
+// the cache takes only once this share of its keys is new since the last
+// look: one key in sixteen. So it looks at no more than sixteen keys for each
+// key it adds, however many it has.
+const HELD_KEY_SWEEP_SHARE: usize = 16;
 
 /// The limits of a text system's layout cache.
 ///
@@ -406,8 +412,15 @@ pub struct TextLayoutCacheLimits {
     /// widget or a frame still holds it stays findable: the cache keeps its
     /// key and no reference of its own, so the layout's memory is its
     /// holders' alone. Once these keys take more than this, the cache
-    /// forgets the least recently used ones, and those layouts are shaped
-    /// again when they are asked for.
+    /// forgets keys: first those of layouts that their holders have
+    /// dropped, then the least recently used ones. A layout whose key was
+    /// forgotten is shaped again when it is asked for.
+    ///
+    /// The cache looks through all of its keys for dropped layouts only
+    /// when at least one key in sixteen is new since it last did, so that
+    /// taking a layout in never costs a pass over every key. In between,
+    /// the least recently used keys go, whether their layouts are held or
+    /// not.
     pub max_held_key_bytes: usize,
 }
 
@@ -442,6 +455,10 @@ pub(crate) struct TextLayoutCache {
     // keeps none of them alive. Their keys have a byte limit of their own.
     pinned: lru::LruCache<u64, PinnedShape, FxBuildHasher>,
     pinned_bytes: usize,
+    // Keys added since every key was last looked at for a dropped layout.
+    pinned_unswept: usize,
+    #[cfg(test)]
+    pinned_sweeps: usize,
     entry_count: usize,
     retained_bytes: usize,
     limits: TextLayoutCacheLimits,
@@ -622,6 +639,9 @@ impl TextLayoutCache {
             entries: lru::LruCache::unbounded_with_hasher(FxBuildHasher),
             pinned: lru::LruCache::unbounded_with_hasher(FxBuildHasher),
             pinned_bytes: 0,
+            pinned_unswept: 0,
+            #[cfg(test)]
+            pinned_sweeps: 0,
             entry_count: 0,
             retained_bytes: 0,
             limits,
@@ -654,6 +674,12 @@ impl TextLayoutCache {
     #[cfg(test)]
     pub(crate) fn owned_bytes(&self) -> usize {
         self.retained_bytes
+    }
+
+    /// How often the cache has looked at every key of a held layout.
+    #[cfg(test)]
+    pub(crate) fn held_key_sweeps(&self) -> usize {
+        self.pinned_sweeps
     }
 
     /// Lower limits evict at the next insert.
@@ -716,6 +742,25 @@ impl TextLayoutCache {
         }
     }
 
+    /// Forgets every key whose layout its last holder has dropped, wherever
+    /// it stands among the keys.
+    fn sweep_dropped_pinned(&mut self) {
+        let mut dropped_bytes = 0;
+        self.pinned.retain(|_, entry| {
+            let held = entry.data.strong_count() > 0;
+            if !held {
+                dropped_bytes += entry.bytes;
+            }
+            held
+        });
+        self.pinned_bytes -= dropped_bytes;
+        self.pinned_unswept = 0;
+        #[cfg(test)]
+        {
+            self.pinned_sweeps += 1;
+        }
+    }
+
     fn evict_lru(&mut self) -> bool {
         let Some((hash, bucket)) = self.entries.pop_lru() else {
             return false;
@@ -745,6 +790,7 @@ impl TextLayoutCache {
                 self.pinned_bytes -= old.bytes;
             }
             self.pinned_bytes += bytes;
+            self.pinned_unswept += 1;
         }
         true
     }
@@ -767,9 +813,17 @@ impl TextLayoutCache {
             }
         }
         // Neither their number nor their age forgets the keys of held
-        // layouts, only their bytes: the least recently used ones first.
+        // layouts, only their bytes. The keys of layouts that are gone go
+        // first, when enough keys are new for a look at all of them, and
+        // then the least recently used ones.
         while self.pinned_bytes > self.limits.max_held_key_bytes {
-            self.forget_pinned_lru();
+            let sweep = self.pinned_unswept > 0
+                && self.pinned_unswept.saturating_mul(HELD_KEY_SWEEP_SHARE) >= self.pinned.len();
+            if sweep {
+                self.sweep_dropped_pinned();
+            } else {
+                self.forget_pinned_lru();
+            }
         }
     }
 
