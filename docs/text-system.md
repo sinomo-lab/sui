@@ -132,17 +132,26 @@ default, and `max_held_key_bytes`, 4 MiB by default and on top of
 `max_bytes`, for the keys of layouts it gave up while a widget or a frame
 still held them. When those keys take more than their limit, the cache
 forgets the least recently used ones, and their layouts are shaped again when
-they are asked for. Set the limits with
-`TextSystem::set_layout_cache_limits`, or with
-`Runtime::set_text_layout_cache_limits` for the text system that the widgets
-of a runtime measure and paint with. New limits take effect at the next
-layout the cache takes in; lower ones evict then. Each text system has its
-own limits, and a renderer's text system keeps the defaults.
+they are asked for.
+
+An application sets the limits on its builder, with
+`App::text_layout_cache_limits` or the same method of `Application`. Its
+runtime is built with them, so they hold from the first frame on, also when
+the builder runs the event loop itself. `Runtime::text_layout_cache_limits`
+reads the limits of the text system that the widgets of a runtime measure and
+paint with, and `Runtime::set_text_layout_cache_limits` changes them later.
+`TextSystem::layout_cache_limits` and `TextSystem::set_layout_cache_limits`
+do the same for a text system used on its own. New limits take effect at the
+next layout the cache takes in; lower ones evict then. Each text system has
+its own limits, and a renderer's text system keeps the defaults.
 
 ```rust
 let mut limits = TextLayoutCacheLimits::default();
-limits.max_bytes = 64 * 1024 * 1024;
-runtime.set_text_layout_cache_limits(limits);
+limits.max_held_key_bytes = 16 * 1024 * 1024;
+App::new()
+    .text_layout_cache_limits(limits)
+    .main_window("Reader", reader)
+    .run()?;
 ```
 
 The cache keeps what recent frames used and a few megabytes of older layouts.

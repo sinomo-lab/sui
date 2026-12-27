@@ -55,6 +55,35 @@ impl App {
         self
     }
 
+    /// Set the limits of the cache of text layouts that the application's
+    /// widgets measure and paint with, in place of the defaults.
+    ///
+    /// The cache keeps up to 4,096 layouts and 32 MiB of them alive on its
+    /// own, and up to 4 MiB of keys of layouts that widgets hold beyond
+    /// that. An application that shows long documents can raise the limits
+    /// here. The runtime is built with them, so they hold from the first
+    /// frame on, also when the application runs its event loop with
+    /// [`run`](Self::run). Start from the defaults and change what should
+    /// differ:
+    ///
+    /// ```
+    /// use sui::{App, TextLayoutCacheLimits};
+    ///
+    /// let mut limits = TextLayoutCacheLimits::default();
+    /// limits.max_held_key_bytes = 16 * 1024 * 1024;
+    /// let runtime = App::new().text_layout_cache_limits(limits).build()?;
+    /// assert_eq!(runtime.text_layout_cache_limits(), limits);
+    /// # Ok::<(), sui::Error>(())
+    /// ```
+    ///
+    /// [`Runtime::text_layout_cache_limits`] reads the limits of a built
+    /// runtime, and [`Runtime::set_text_layout_cache_limits`] changes them
+    /// later.
+    pub fn text_layout_cache_limits(mut self, limits: crate::TextLayoutCacheLimits) -> Self {
+        self.application = self.application.text_layout_cache_limits(limits);
+        self
+    }
+
     /// Install the icon set widgets draw their icons from. See
     /// [`IconSet`](crate::IconSet).
     pub fn icon_set(self, set: impl crate::IconSet) -> Self {
@@ -607,6 +636,36 @@ mod tests {
             .build()?;
 
         assert_eq!(runtime.window_ids().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn app_builds_its_runtime_with_the_text_layout_cache_limits_it_was_given() -> Result<()> {
+        let defaults = crate::TextLayoutCacheLimits::default();
+        let mut limits = defaults;
+        limits.max_entries = 8_192;
+        limits.max_held_key_bytes = 16 * 1024 * 1024;
+
+        let runtime = App::new()
+            .text_layout_cache_limits(limits)
+            .window(Window::new("Limits").root(TestWidget))
+            .build()?;
+        assert_eq!(runtime.text_layout_cache_limits(), limits);
+
+        // The builder that `App` wraps, and that runs the event loop, takes
+        // them the same way and from `App`.
+        let runtime = Application::new()
+            .text_layout_cache_limits(limits)
+            .build()?;
+        assert_eq!(runtime.text_layout_cache_limits(), limits);
+        let runtime = App::new()
+            .text_layout_cache_limits(limits)
+            .into_application()
+            .build()?;
+        assert_eq!(runtime.text_layout_cache_limits(), limits);
+
+        // An app that is given none builds its runtime with the defaults.
+        assert_eq!(App::new().build()?.text_layout_cache_limits(), defaults);
         Ok(())
     }
 

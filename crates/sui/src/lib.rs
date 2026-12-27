@@ -282,6 +282,14 @@ impl Application {
         self
     }
 
+    /// Set the limits of the cache of text layouts that the application's
+    /// widgets measure and paint with, in place of the defaults. See
+    /// [`App::text_layout_cache_limits`].
+    pub fn text_layout_cache_limits(mut self, limits: TextLayoutCacheLimits) -> Self {
+        self.inner = self.inner.text_layout_cache_limits(limits);
+        self
+    }
+
     /// Install the icon set widgets draw their icons from. See [`IconSet`].
     pub fn icon_set(self, set: impl IconSet) -> Self {
         install_icon_set(set);

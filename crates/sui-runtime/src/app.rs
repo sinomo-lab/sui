@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use sui_core::{Error, FontHandle, ImageHandle, Point, Result, Size, UrlPolicy, WindowId};
 use sui_scene::RegisteredImage;
-use sui_text::RegisteredFont;
+use sui_text::{RegisteredFont, TextLayoutCacheLimits};
 
 use sui_reactive::Observable;
 
@@ -279,6 +279,7 @@ pub struct Application {
     resources: crate::resources::ResourceStore,
     command_listeners: CommandListeners,
     url_policy: Option<UrlPolicy>,
+    text_layout_cache_limits: Option<TextLayoutCacheLimits>,
 }
 
 impl Application {
@@ -308,6 +309,15 @@ impl Application {
     /// Install the icon set widgets draw their icons from. See
     /// [`IconSet`](crate::IconSet). Without one, widgets draw simple shapes
     /// for their own chrome and nothing for other icons.
+    /// Sets the limits of the cache of text layouts that the widgets of
+    /// the application measure and paint with, in place of the defaults.
+    /// The runtime is built with them, so they hold from the first frame
+    /// on. See [`Runtime::set_text_layout_cache_limits`].
+    pub fn text_layout_cache_limits(mut self, limits: TextLayoutCacheLimits) -> Self {
+        self.text_layout_cache_limits = Some(limits);
+        self
+    }
+
     pub fn icon_set(self, set: impl crate::IconSet) -> Self {
         crate::install_icon_set(set);
         self
@@ -396,6 +406,9 @@ impl Application {
         runtime.command_listeners = self.command_listeners;
         if let Some(policy) = self.url_policy {
             runtime.url_opener().set_policy(policy);
+        }
+        if let Some(limits) = self.text_layout_cache_limits {
+            runtime.set_text_layout_cache_limits(limits);
         }
 
         for window in self.windows {

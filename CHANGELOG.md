@@ -44,12 +44,15 @@ Versioning, with the usual expectation that the API may change during the
 - `TextLayoutCacheLimits` sets how much the layout cache of a text system
   keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
   own, and `max_held_key_bytes` for the keys of layouts it gave up while a
-  widget or a frame still held them. Read and set the limits with
-  `TextSystem::layout_cache_limits` and `TextSystem::set_layout_cache_limits`,
-  or set them for the widgets of a runtime with
-  `Runtime::set_text_layout_cache_limits`. The defaults are the limits the
-  cache had: 4,096 layouts, 32 MiB and 4 MiB. New limits take effect at the
-  next layout the cache takes in, and lower ones evict then.
+  widget or a frame still held them. An application sets them on its builder
+  with `App::text_layout_cache_limits`, which `Application` has too, so that
+  they hold from the first frame on. `Runtime::text_layout_cache_limits`
+  reads them and `Runtime::set_text_layout_cache_limits` changes them for a
+  runtime that is built. `TextSystem::layout_cache_limits` and
+  `TextSystem::set_layout_cache_limits` do the same for a text system used on
+  its own. The defaults are the limits the cache had: 4,096 layouts, 32 MiB
+  and 4 MiB. New limits take effect at the next layout the cache takes in,
+  and lower ones evict then.
 
 ### Runtime measurements
 

@@ -47,6 +47,12 @@ is laid out without a width, so a code block keeps its layout at any width. A
 block renderer of your own is your widget and decides this for itself; see
 [Measurement and Arrangement](custom-widgets.md#measurement-and-arrangement).
 
+The text layouts of a long document are more than the text system's layout
+cache keeps alive on its own. The cache still finds those that blocks hold,
+while their keys fit in a limit of 4 MiB. An application that shows very long
+documents can raise that limit with `App::text_layout_cache_limits`; see
+[the layout cache](../text-system.md).
+
 ## Model and streaming contract
 
 `RichDocumentModel` supports three update paths:

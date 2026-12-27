@@ -493,9 +493,17 @@ impl Runtime {
         self.text_system.preparation_cache_snapshot()
     }
 
+    /// The limits of the cache of text layouts that the widgets of this
+    /// runtime's windows measure and paint with.
+    pub fn text_layout_cache_limits(&self) -> TextLayoutCacheLimits {
+        self.text_system.layout_cache_limits()
+    }
+
     /// Sets the limits of the cache of text layouts that the widgets of
     /// this runtime's windows measure and paint with. See
-    /// [`TextSystem::set_layout_cache_limits`].
+    /// [`TextSystem::set_layout_cache_limits`]. An application that runs
+    /// its event loop through its builder sets them there, with
+    /// [`Application::text_layout_cache_limits`].
     ///
     /// The limits are this runtime's alone. A renderer keeps layouts of its
     /// own under the default limits.
