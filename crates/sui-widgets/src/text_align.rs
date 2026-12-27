@@ -540,6 +540,36 @@ pub(crate) fn paint_measured_label(
     );
 }
 
+/// How far below the top of a slot of size `slot` the first baseline of a
+/// label lies where [`paint_measured_label`] draws it. `None` for a label
+/// that cannot be laid out.
+pub(crate) fn measured_label_baseline(
+    ctx: &MeasureCtx,
+    slot: Size,
+    text: &str,
+    style: &TextStyle,
+    placement: impl Into<TextPlacement>,
+) -> Option<f32> {
+    let placement = placement.into();
+    let white = TextStyle {
+        color: Color::WHITE,
+        ..style.clone()
+    };
+    let layout = shape_paragraph(
+        placement.horizontal,
+        slot.width + FIT_TOLERANCE,
+        |paragraph, size| {
+            let mut document = TextDocument::from_plain_text(text, white.clone());
+            for p in &mut document.paragraphs {
+                p.style = paragraph.clone();
+            }
+            ctx.shape_document(TextLayoutRequest::new(document).with_box_size(size))
+                .ok()
+        },
+    )?;
+    paragraph_first_baseline(ctx.window_id(), slot.height, &layout, placement.vertical)
+}
+
 /// Paint `text` in `rect`, wrapped at `wrap_width`.
 fn paint_wrapped(
     ctx: &mut PaintCtx,

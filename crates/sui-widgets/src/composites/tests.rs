@@ -10575,14 +10575,18 @@ fn labels_are_painted_as_0_9_0_painted_them() -> Result<(), String> {
     const TWO: &str = "Layers\n12 items";
     const LONG: &str = "Export all selected layers";
     const LONG_TWO: &str = "Export\nall selected layers";
+    // A line break at the end adds a line with no text on it.
+    const ENDS_IN_BREAK: &str = "Save\n";
     let theme = DefaultTheme::default();
     let mut labels = Vec::new();
 
-    // Button. An enabled one painted the line it had measured and never
-    // wrapped it, a disabled one painted with `paint_text`. The one picture
-    // that is meant to differ from 0.9.0: an enabled button whose label has
-    // a line break showed its first line in the middle and cut the last one
-    // off at the bottom edge. It now shows what a disabled button showed.
+    // Button. An enabled one painted the lines it had measured, placed by
+    // the first, and never wrapped them. A disabled one painted with
+    // `paint_text`. The one picture that is meant to differ from 0.9.0: an
+    // enabled button whose label has text on several lines showed its first
+    // line in the middle and cut the last one off at the bottom edge. It now
+    // shows what a disabled button showed. A label that only ends in a line
+    // break lost nothing that way, and is painted as it was.
     for icon in [false, true] {
         for enabled in [true, false] {
             for (slot, label, width, height) in [
@@ -10592,6 +10596,8 @@ fn labels_are_painted_as_0_9_0_painted_them() -> Result<(), String> {
                 ("a narrower slot", LONG_TWO, Some(110.0), None),
                 ("a taller slot", ONE, None, Some(96.0)),
                 ("a taller slot", TWO, None, Some(96.0)),
+                ("its own size", ENDS_IN_BREAK, None, None),
+                ("a taller slot", ENDS_IN_BREAK, None, Some(96.0)),
             ] {
                 let mut button = crate::Button::new(label).enabled(enabled);
                 if icon {
@@ -10613,7 +10619,7 @@ fn labels_are_painted_as_0_9_0_painted_them() -> Result<(), String> {
                     } else {
                         TextAlign::Center
                     },
-                    if enabled && !label.contains('\n') {
+                    if enabled && (!label.contains('\n') || label == ENDS_IN_BREAK) {
                         PaintedIn090::Unwrapped
                     } else {
                         PaintedIn090::Wrapped
@@ -10737,7 +10743,7 @@ fn labels_are_painted_as_0_9_0_painted_them() -> Result<(), String> {
         labels.push(label);
     }
 
-    assert_eq!(labels.len(), 2 * 2 * 6 + 2 * 2 * 5 + 2);
+    assert_eq!(labels.len(), 2 * 2 * 8 + 2 * 2 * 5 + 2);
     for painted in &labels {
         let case = &painted.case;
         let actual = LabelPicture::of(&painted.output, painted.label);

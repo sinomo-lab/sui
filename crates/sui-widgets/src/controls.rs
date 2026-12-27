@@ -22,8 +22,8 @@ use crate::{
         ElidedLine, Elision, FIT_TOLERANCE, HorizontalTextAlignmentMode, TextOverflow,
         VerticalAlign, aligned_text_rect_for_layout, aligned_text_rect_for_layout_with_mode,
         aligned_text_rect_for_text, alignment_fraction, centered_line_baseline,
-        paint_measured_label, paint_text, paint_text_line, paragraph_first_baseline,
-        paragraph_origin,
+        measured_label_baseline, paint_measured_label, paint_text, paint_text_line,
+        paragraph_first_baseline, paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -2071,6 +2071,16 @@ impl Button {
             }
         }
     }
+
+    /// Whether the label has text on a line after its first. A line break
+    /// at its end, or before nothing but white space, adds a line and no
+    /// text.
+    fn label_has_later_text(&self) -> bool {
+        self.label
+            .split('\n')
+            .skip(1)
+            .any(|line| !line.trim().is_empty())
+    }
 }
 
 impl Widget for Button {
@@ -2178,22 +2188,34 @@ impl Widget for Button {
         if self.label.is_empty() {
             return None;
         }
-        let (_, slot, _) = self.button_content_rects(
+        let (_, slot, label_alignment) = self.button_content_rects(
             Rect::from_origin_size(Point::ZERO, size),
             self.resolved_padding(),
         );
-        // The first line, where paint places the label's lines.
-        let placed = self.label_layout.as_ref().and_then(|layout| {
-            paragraph_first_baseline(
-                ctx.window_id(),
-                slot.height(),
-                layout.layout(),
-                VerticalAlign::Center,
+        // A label with text on several lines is wrapped in its slot, and its
+        // baseline is that of the first line paint draws there.
+        let wrapped = if self.label_has_later_text() {
+            measured_label_baseline(
+                ctx,
+                slot.size,
+                &self.label,
+                &self.resolved_text_style(),
+                label_alignment,
             )
-        });
-        let baseline = match placed {
+        } else {
+            None
+        };
+        // Any other label reports the baseline of one line, centered.
+        let baseline = match wrapped {
             Some(baseline) => baseline,
-            None => centered_line_baseline(ctx.window_id(), slot.height(), self.label_measurement?),
+            None => {
+                let measurement = self
+                    .label_layout
+                    .as_ref()
+                    .map(|layout| layout.layout().measurement())
+                    .or(self.label_measurement)?;
+                centered_line_baseline(ctx.window_id(), slot.height(), measurement)
+            }
         };
         Some(slot.y() + baseline)
     }
@@ -2232,11 +2254,11 @@ impl Widget for Button {
             draw_icon_glyph(ctx, icon, icon_rect, visuals.label_color);
         }
         ctx.push_clip_rect(label_slot);
-        // An enabled button draws a one-line label as `measure` laid it out,
-        // and never wraps it.
+        // An enabled button draws a label with text on one line as `measure`
+        // laid it out, placed by that line, and never wraps it.
         if self.is_enabled()
             && let Some(layout) = &self.label_layout
-            && layout.layout().lines().len() <= 1
+            && !self.label_has_later_text()
         {
             let layout_rect = aligned_text_rect_for_layout_with_mode(
                 ctx,
@@ -2256,8 +2278,8 @@ impl Widget for Button {
             return;
         }
         // A disabled button wraps its label in the slot. So does an enabled
-        // one whose label has a line break: placed by its first line, such a
-        // label lost its last line below the bottom edge.
+        // one whose label has text on several lines: placed by its first
+        // line, such a label lost its last line below the bottom edge.
         let paint_style = TextStyle {
             color: visuals.label_color,
             ..text_style

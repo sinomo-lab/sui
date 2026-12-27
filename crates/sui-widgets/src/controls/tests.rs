@@ -2850,6 +2850,95 @@ fn a_button_label_with_a_line_break_shows_all_its_lines_at_every_line_height() {
     }
 }
 
+/// A root that gives a button a size of its choice and notes the first
+/// baseline the button reports for it.
+struct BaselineOfButton {
+    button: Button,
+    width: Option<f32>,
+    height: Option<f32>,
+    reported: Rc<Cell<Option<f32>>>,
+}
+
+impl Widget for BaselineOfButton {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+        let size = self.button.measure(
+            ctx,
+            Constraints::new(
+                Size::new(self.width.unwrap_or(0.0), self.height.unwrap_or(0.0)),
+                Size::new(
+                    self.width.unwrap_or(f32::INFINITY),
+                    self.height.unwrap_or(f32::INFINITY),
+                ),
+            ),
+        );
+        self.reported.set(self.button.first_baseline(ctx, size));
+        size
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.button.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.button.paint(ctx);
+    }
+}
+
+#[test]
+fn a_button_reports_the_baseline_of_the_first_line_it_draws() {
+    const ONE: &str = "Export";
+    const TWO: &str = "Export\nall selected layers";
+    // A line break at the end adds a line with no text on it.
+    const ENDS_IN_BREAK: &str = "Save\n";
+    // The label, the width and height the button is given where they are not
+    // its own, and whether a disabled button is in the table as well.
+    let cases = [
+        (ONE, None, None, true),
+        (ONE, None, Some(96.0), true),
+        (TWO, None, None, true),
+        (TWO, None, Some(140.0), true),
+        // Narrower than its label, which wraps it to three lines.
+        (TWO, Some(110.0), None, true),
+        (TWO, Some(110.0), Some(140.0), true),
+        // An enabled button draws this label by its one line of text. A
+        // disabled one draws both lines as a block and reports the baseline
+        // of one centered line, as it did in 0.9.0.
+        (ENDS_IN_BREAK, None, None, false),
+        (ENDS_IN_BREAK, None, Some(96.0), false),
+    ];
+    for (label, width, height, disabled_too) in cases {
+        for icon in [false, true] {
+            for enabled in [true, false] {
+                if !enabled && !disabled_too {
+                    continue;
+                }
+                let mut button = Button::new(label).enabled(enabled);
+                if icon {
+                    button = button.icon(IconGlyph::Search);
+                }
+                let reported = Rc::new(Cell::new(None));
+                let output = render(BaselineOfButton {
+                    button,
+                    width,
+                    height,
+                    reported: Rc::clone(&reported),
+                });
+                let case = format!(
+                    "{label:?} in {width:?} by {height:?}, enabled: {enabled}, icon: {icon}"
+                );
+                let reported = reported
+                    .get()
+                    .unwrap_or_else(|| panic!("{case}: a baseline"));
+                let drawn = drawn_baseline(&output, label);
+                assert!(
+                    (reported - drawn).abs() < 0.01,
+                    "{case}: reports {reported} and draws its first line at {drawn}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_disabled_text_field_cannot_take_focus() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(TextInput::new("Name").enabled(false));
