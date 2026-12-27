@@ -39,8 +39,8 @@ use crate::{
     containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
     text_align::{
-        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_text, paint_text_line,
-        vertically_centered_text_rect_y,
+        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_label, paint_text,
+        paint_text_line, vertically_centered_text_rect_y,
     },
 };
 
@@ -6461,8 +6461,7 @@ impl Widget for Breadcrumb {
 
             // The item is as wide as its label and its padding. Taking the
             // padding off again can leave a rounding step less than the
-            // label needs, so the label is painted on a line that never
-            // wraps.
+            // label needs.
             let style = theme.body_text_style();
             let padding = theme.metrics.breadcrumb_item_padding;
             let label_rect = Rect::new(
@@ -6483,7 +6482,7 @@ impl Widget for Breadcrumb {
                     TextAlign::Start,
                 );
             } else {
-                paint_text_line(ctx, label_rect, &item.label, &style, TextAlign::Start);
+                paint_label(ctx, label_rect, &item.label, &style, TextAlign::Start);
             }
             ctx.pop_clip();
 

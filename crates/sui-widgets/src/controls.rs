@@ -19,10 +19,10 @@ use crate::{
     paint_theme_glow, paint_theme_shadow, resolve_luminance_role, resolve_widget_hdr_style,
     selection::{SelectionChange, SelectionClipboardBehavior, SelectionOwnerId, SelectionScope},
     text_align::{
-        ElidedLine, Elision, FIT_TOLERANCE, TextOverflow, VerticalAlign,
-        aligned_text_rect_for_layout, aligned_text_rect_for_text, alignment_fraction,
-        centered_line_baseline, paint_text, paint_text_line, paragraph_first_baseline,
-        paragraph_origin,
+        ElidedLine, Elision, FIT_TOLERANCE, HorizontalTextAlignmentMode, TextOverflow,
+        VerticalAlign, aligned_text_rect_for_layout, aligned_text_rect_for_layout_with_mode,
+        aligned_text_rect_for_text, alignment_fraction, centered_line_baseline, paint_label,
+        paint_text, paint_text_line, paragraph_first_baseline, paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -2231,30 +2231,37 @@ impl Widget for Button {
             draw_icon_glyph(ctx, icon, icon_rect, visuals.label_color);
         }
         ctx.push_clip_rect(label_slot);
-        // Enabled or not, the label is the layout `measure` sized the button
-        // with. Laying it out again in the slot would wrap it where a
-        // rounding step leaves the slot narrower than the label.
-        if let Some(layout) = &self.label_layout {
-            // One line sits where it always has, centered on its capitals.
-            // A label with line breaks is centered as a block, so that the
-            // button the label was measured for shows all its lines.
-            let origin = paragraph_origin(
+        // An enabled button draws a one-line label as `measure` laid it out,
+        // and never wraps it.
+        if self.is_enabled()
+            && let Some(layout) = &self.label_layout
+            && layout.layout().lines().len() <= 1
+        {
+            let layout_rect = aligned_text_rect_for_layout_with_mode(
                 ctx,
                 label_slot,
                 layout.layout(),
+                text_style.line_height,
                 alignment_fraction(label_alignment),
-                layout.layout().box_size().width,
-                VerticalAlign::Center,
+                HorizontalTextAlignmentMode::Optical,
             );
-            ctx.draw_persistent_text_layout_with_color(origin, layout, visuals.label_color);
+            let layout_bounds = layout.measurement().bounds;
+            ctx.draw_persistent_text_layout_with_color(
+                Point::new(layout_rect.x() - layout_bounds.x(), layout_rect.y()),
+                layout,
+                visuals.label_color,
+            );
             ctx.pop_clip();
             return;
         }
+        // A disabled button wraps its label in the slot. So does an enabled
+        // one whose label has a line break: placed by its first line, such a
+        // label lost its last line below the bottom edge.
         let paint_style = TextStyle {
             color: visuals.label_color,
             ..text_style
         };
-        paint_text(ctx, label_slot, &self.label, &paint_style, label_alignment);
+        paint_label(ctx, label_slot, &self.label, &paint_style, label_alignment);
         ctx.pop_clip();
     }
 

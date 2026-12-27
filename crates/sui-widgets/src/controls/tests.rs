@@ -2705,9 +2705,9 @@ fn draws_text_in(output: &RenderOutput, color: Color) -> bool {
 
 #[test]
 fn a_disabled_button_draws_its_label_as_an_enabled_one_does() {
-    // A button is as wide as its label and its padding. A disabled one used
-    // to lay the label out again in what is left when the padding comes
-    // off, where a rounding step could wrap it.
+    // A button is as wide as its label and its padding. A disabled one lays
+    // the label out again in what is left when the padding comes off, where
+    // a rounding step must not wrap it.
     const LABEL: &str = "Export all selected layers";
     for icon in [false, true] {
         // Sizes off the eighths of a pixel, where label widths use every bit.
@@ -2742,8 +2742,9 @@ fn a_disabled_button_draws_its_label_as_an_enabled_one_does() {
 fn a_button_label_with_a_line_break_shows_all_its_lines() {
     const LABEL: &str = "Export\nall selected layers";
     for icon in [false, true] {
-        // Where the label is drawn, the slot it is clipped to, and the top
-        // and bottom of each of its lines.
+        // Where the label is drawn, the slot it is clipped to, the top and
+        // bottom of each of its lines, and the middle of each from left to
+        // right.
         let drawn = |enabled: bool| {
             let mut button = Button::new(LABEL).enabled(enabled);
             if icon {
@@ -2751,14 +2752,28 @@ fn a_button_label_with_a_line_break_shows_all_its_lines() {
             }
             let output = render(button);
             let origin = shaped_text_origin_for(&output, LABEL);
-            let lines = shaped_text_layout_for(&output, LABEL)
+            let layout = shaped_text_layout_for(&output, LABEL);
+            let lines = layout
                 .lines()
                 .iter()
                 .map(|line| (origin.y + line.rect.y(), origin.y + line.rect.max_y()))
                 .collect::<Vec<_>>();
-            (origin, draw_clip_rect_for(&output, LABEL), lines)
+            let middles = layout
+                .lines()
+                .iter()
+                .map(|line| {
+                    let clusters = &layout.clusters()[line.cluster_range.clone()];
+                    let left = clusters.iter().map(|cluster| cluster.rect.x());
+                    let right = clusters.iter().map(|cluster| cluster.rect.max_x());
+                    origin.x
+                        + (left.fold(f32::INFINITY, f32::min)
+                            + right.fold(f32::NEG_INFINITY, f32::max))
+                            * 0.5
+                })
+                .collect::<Vec<_>>();
+            (origin, draw_clip_rect_for(&output, LABEL), lines, middles)
         };
-        let (origin, slot, lines) = drawn(true);
+        let (origin, slot, lines, middles) = drawn(true);
         let case = format!("icon: {icon}");
         assert_eq!(lines.len(), 2, "{case}");
         // The button is as tall as its two lines, and both are inside it.
@@ -2774,11 +2789,19 @@ fn a_button_label_with_a_line_break_shows_all_its_lines() {
             super::rect_center(slot).y,
             "the middle of the two lines",
         );
+        // Beside an icon the lines start at the same place. Without one,
+        // each line is centered in the button.
+        if !icon {
+            for middle in &middles {
+                assert_close(*middle, super::rect_center(slot).x, "the middle of a line");
+            }
+        }
         // A disabled button draws them where an enabled one does.
-        let (disabled_origin, disabled_slot, disabled_lines) = drawn(false);
+        let (disabled_origin, disabled_slot, disabled_lines, disabled_middles) = drawn(false);
         assert_eq!(disabled_origin, origin, "{case}");
         assert_eq!(disabled_slot, slot, "{case}");
         assert_eq!(disabled_lines, lines, "{case}");
+        assert_eq!(disabled_middles, middles, "{case}");
     }
 }
 

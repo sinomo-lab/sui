@@ -10393,3 +10393,388 @@ fn spinner_turns_on_a_timer_while_it_is_shown() {
     sui_runtime::reset_motion_settings();
     assert_eq!(before, after);
 }
+
+/// Where a frame draws each character of a label, and on how many lines.
+#[derive(Debug, Clone)]
+struct LabelPicture {
+    lines: usize,
+    characters: Vec<(std::ops::Range<usize>, Rect)>,
+}
+
+impl LabelPicture {
+    fn of(output: &RenderOutput, label: &str) -> Self {
+        let mut found = None;
+        output.frame.scene.visit_commands(&mut |command| {
+            if found.is_some() {
+                return;
+            }
+            if let SceneCommand::DrawShapedText(run) = command
+                && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+                && layout.text() == label
+            {
+                let origin = Vector::new(run.origin.x, run.origin.y);
+                found = Some(Self {
+                    lines: layout.lines().len(),
+                    characters: layout
+                        .clusters()
+                        .iter()
+                        .map(|cluster| (cluster.byte_range.clone(), cluster.rect.translate(origin)))
+                        .collect(),
+                });
+            }
+        });
+        found.unwrap_or_else(|| panic!("{label:?} is drawn"))
+    }
+
+    /// What differs from `other`, or `None` where the two show the same.
+    fn difference(&self, other: &Self) -> Option<String> {
+        if self.lines != other.lines {
+            return Some(format!("{} lines against {}", self.lines, other.lines));
+        }
+        if self.characters.len() != other.characters.len() {
+            return Some(format!(
+                "{} characters against {}",
+                self.characters.len(),
+                other.characters.len()
+            ));
+        }
+        self.characters.iter().zip(&other.characters).find_map(
+            |((bytes, rect), (other_bytes, other_rect))| {
+                let moved = [
+                    rect.x() - other_rect.x(),
+                    rect.y() - other_rect.y(),
+                    rect.width() - other_rect.width(),
+                    rect.height() - other_rect.height(),
+                ]
+                .iter()
+                .any(|distance| distance.abs() > 0.02);
+                (bytes != other_bytes || moved).then(|| {
+                    format!("bytes {bytes:?} at {rect:?} against {other_bytes:?} at {other_rect:?}")
+                })
+            },
+        )
+    }
+}
+
+/// How 0.9.0 painted a label.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PaintedIn090 {
+    /// With `paint_text`: wrapped in the slot.
+    Wrapped,
+    /// As an enabled button painted the line it had measured: never
+    /// wrapped, and placed by its first line.
+    Unwrapped,
+}
+
+/// Paints a label in a slot the way 0.9.0 painted it.
+struct LabelIn090 {
+    viewport: Size,
+    slot: Rect,
+    label: String,
+    style: sui_text::TextStyle,
+    align: sui_text::TextAlign,
+    painted: PaintedIn090,
+}
+
+impl Widget for LabelIn090 {
+    fn measure(&mut self, _ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        constraints.clamp(self.viewport)
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        ctx.push_clip_rect(self.slot);
+        match self.painted {
+            PaintedIn090::Wrapped => {
+                crate::paint_text(ctx, self.slot, &self.label, &self.style, self.align);
+            }
+            PaintedIn090::Unwrapped => {
+                crate::paint_text_line(ctx, self.slot, &self.label, &self.style, self.align);
+            }
+        }
+        ctx.pop_clip();
+    }
+}
+
+/// A label as a widget painted it, with what 0.9.0 painted it from.
+struct PaintedLabel {
+    case: String,
+    output: RenderOutput,
+    label: &'static str,
+    /// The rect 0.9.0 painted the label in.
+    slot: Rect,
+    align: sui_text::TextAlign,
+    painted: PaintedIn090,
+}
+
+impl PaintedLabel {
+    /// A label whose widget clips it to the rect it paints it in.
+    fn in_its_clip(
+        case: String,
+        output: RenderOutput,
+        label: &'static str,
+        align: sui_text::TextAlign,
+        painted: PaintedIn090,
+    ) -> Self {
+        let slot = clip_rect_for_text(&output, label);
+        Self {
+            case,
+            output,
+            label,
+            slot,
+            align,
+            painted,
+        }
+    }
+}
+
+/// The rect a `TabBar` paints a label in: the content of the tab, centered
+/// in the tab less its padding, less the icon. The label is clipped to the
+/// tab less its padding.
+fn tab_bar_label_slot(
+    output: &RenderOutput,
+    label: &str,
+    icon: bool,
+    theme: &DefaultTheme,
+) -> Rect {
+    let metrics = theme.metrics;
+    let padding = metrics.tab_padding;
+    let text_slot = clip_rect_for_text(output, label);
+    let label_width = text_layout_for(output, label).measurement().width;
+    let measured_icon = metrics
+        .icon_size
+        .min((metrics.tab_height - padding.top - padding.bottom).max(0.0));
+    let content_width = if icon {
+        label_width + measured_icon + metrics.icon_label_gap
+    } else {
+        label_width
+    };
+    let width = content_width.min(text_slot.width()).max(0.0);
+    let content = Rect::new(
+        text_slot.x() + ((text_slot.width() - width) * 0.5).max(0.0),
+        text_slot.y(),
+        width,
+        text_slot.height(),
+    );
+    if !icon {
+        return content;
+    }
+    let icon_end = content.x() + metrics.icon_size.min(content.height());
+    Rect::new(
+        icon_end + metrics.icon_label_gap,
+        content.y(),
+        (content.max_x() - icon_end - metrics.icon_label_gap).max(0.0),
+        content.height(),
+    )
+}
+
+#[test]
+fn labels_are_painted_as_0_9_0_painted_them() -> Result<(), String> {
+    use sui_text::TextAlign;
+
+    const ONE: &str = "Layers";
+    const TWO: &str = "Layers\n12 items";
+    const LONG: &str = "Export all selected layers";
+    const LONG_TWO: &str = "Export\nall selected layers";
+    let theme = DefaultTheme::default();
+    let mut labels = Vec::new();
+
+    // Button. An enabled one painted the line it had measured and never
+    // wrapped it, a disabled one painted with `paint_text`. The one picture
+    // that is meant to differ from 0.9.0: an enabled button whose label has
+    // a line break showed its first line in the middle and cut the last one
+    // off at the bottom edge. It now shows what a disabled button showed.
+    for icon in [false, true] {
+        for enabled in [true, false] {
+            for (slot, label, width, height) in [
+                ("its own size", ONE, None, None),
+                ("its own size", TWO, None, None),
+                ("a narrower slot", LONG, Some(110.0), None),
+                ("a narrower slot", LONG_TWO, Some(110.0), None),
+                ("a taller slot", ONE, None, Some(96.0)),
+                ("a taller slot", TWO, None, Some(96.0)),
+            ] {
+                let mut button = crate::Button::new(label).enabled(enabled);
+                if icon {
+                    button = button.icon(crate::IconGlyph::Search);
+                }
+                let mut sized = SizedBox::new();
+                if let Some(width) = width {
+                    sized = sized.width(width);
+                }
+                if let Some(height) = height {
+                    sized = sized.height(height);
+                }
+                labels.push(PaintedLabel::in_its_clip(
+                    format!("Button, enabled: {enabled}, icon: {icon}, {label:?} in {slot}"),
+                    render(sized.child(button)),
+                    label,
+                    if icon {
+                        TextAlign::Start
+                    } else {
+                        TextAlign::Center
+                    },
+                    if enabled && !label.contains('\n') {
+                        PaintedIn090::Unwrapped
+                    } else {
+                        PaintedIn090::Wrapped
+                    },
+                ));
+            }
+        }
+    }
+
+    // Tabs, TabBar and Breadcrumb give every label the width it measured,
+    // so none has a slot narrower than its label. A taller slot comes from
+    // the theme: one with room for two lines of a label, and for a tooltip
+    // one whose bubble is higher than its text, since a bubble is at least
+    // one line of body text high.
+    let mut tall = theme;
+    tall.metrics.tab_height = 60.0;
+    tall.metrics.breadcrumb_height = 56.0;
+    let mut tall_bubble = theme;
+    tall_bubble.typography.body_line_height = 48.0;
+    for (slot, theme, tooltip_theme) in [
+        ("its own size", theme, theme),
+        ("a taller slot", tall, tall_bubble),
+    ] {
+        for label in [ONE, TWO] {
+            labels.push(PaintedLabel::in_its_clip(
+                format!("Tabs, {label:?} in {slot}"),
+                render(
+                    Tabs::new("Inspector tabs")
+                        .theme(theme)
+                        .tab(label, SizedBox::new())
+                        .tab("Other", SizedBox::new()),
+                ),
+                label,
+                TextAlign::Center,
+                PaintedIn090::Wrapped,
+            ));
+
+            let image = ImageHandle::new(0x0054_4142_4c49_4e45);
+            for icon in [false, true] {
+                let bar = TabBar::new("Workspace tabs").theme(theme);
+                let output = if icon {
+                    render_isolated_with_image(
+                        bar.items([label, "Other"].map(|label| TabBarItem::new(label).icon(image))),
+                        image,
+                    )
+                } else {
+                    render(bar.tabs([label, "Other"]))
+                };
+                let slot_rect = tab_bar_label_slot(&output, label, icon, &theme);
+                labels.push(PaintedLabel {
+                    case: format!("TabBar, icon: {icon}, {label:?} in {slot}"),
+                    output,
+                    label,
+                    slot: slot_rect,
+                    align: TextAlign::Start,
+                    painted: PaintedIn090::Wrapped,
+                });
+            }
+
+            labels.push(PaintedLabel::in_its_clip(
+                format!("Breadcrumb, {label:?} in {slot}"),
+                render(
+                    crate::Breadcrumb::new("Path")
+                        .theme(theme)
+                        .items(["Home", label].map(crate::BreadcrumbItem::new)),
+                ),
+                label,
+                TextAlign::Start,
+                PaintedIn090::Wrapped,
+            ));
+
+            labels.push(PaintedLabel::in_its_clip(
+                format!("Tooltip, {label:?} in {slot}"),
+                render(
+                    crate::Tooltip::new(label, crate::Button::new("Trigger"))
+                        .theme(tooltip_theme)
+                        .show_inline(),
+                ),
+                label,
+                TextAlign::Start,
+                PaintedIn090::Wrapped,
+            ));
+        }
+    }
+
+    // A tooltip in a window narrower than each line of its text.
+    for text in [
+        "Sends the message to everyone in the channel and keeps a copy of it in the drafts",
+        "Sends the message to everyone in the channel and keeps a copy of it\nin the drafts of everyone who has written in the channel before",
+    ] {
+        let (mut runtime, window_id) = build_runtime(
+            SizedBox::new()
+                .size(Size::new(320.0, 200.0))
+                .child(Padding::all(
+                    16.0,
+                    crate::Tooltip::new(
+                        text,
+                        crate::Button::new("Hover for shortcuts").min_width(180.0),
+                    )
+                    .placement(super::TooltipPlacement::Below)
+                    .theme(theme),
+                )),
+        );
+        hover_tooltip_trigger(&mut runtime, window_id)?;
+        let output = runtime
+            .render(window_id)
+            .map_err(|error| error.to_string())?;
+        let label = PaintedLabel::in_its_clip(
+            format!("Tooltip, {text:?} in a narrower slot"),
+            output,
+            text,
+            TextAlign::Start,
+            PaintedIn090::Wrapped,
+        );
+        // Narrower than each line, so both wrap.
+        assert!(
+            text_layout_for(&label.output, text).lines().len() >= 2 * text.lines().count(),
+            "{}",
+            label.case
+        );
+        labels.push(label);
+    }
+
+    assert_eq!(labels.len(), 2 * 2 * 6 + 2 * 2 * 5 + 2);
+    for painted in &labels {
+        let case = &painted.case;
+        let actual = LabelPicture::of(&painted.output, painted.label);
+        let in_090 = |slot: Rect| {
+            LabelPicture::of(
+                &render(LabelIn090 {
+                    viewport: painted.output.frame.viewport,
+                    slot,
+                    label: painted.label.to_string(),
+                    style: text_layout_for(&painted.output, painted.label)
+                        .style()
+                        .clone(),
+                    align: painted.align,
+                    painted: painted.painted,
+                }),
+                painted.label,
+            )
+        };
+        let expected = in_090(painted.slot);
+        let Some(difference) = actual.difference(&expected) else {
+            continue;
+        };
+        // The one difference there may be: 0.9.0 broke a line that fits the
+        // slot but for a rounding step. A slot wider by less than anyone
+        // can see shows what it painted where it did not.
+        let slot = painted.slot;
+        let unbroken = in_090(Rect::new(
+            slot.x(),
+            slot.y(),
+            slot.width() + 0.01,
+            slot.height(),
+        ));
+        assert!(
+            unbroken.lines < expected.lines,
+            "{case}: {difference}, with no line that a rounding step broke"
+        );
+        assert_eq!(actual.difference(&unbroken), None, "{case}");
+    }
+    Ok(())
+}

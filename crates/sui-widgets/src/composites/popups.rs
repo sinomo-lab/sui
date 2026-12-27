@@ -20,7 +20,7 @@ use crate::composites::toolbars::{
     virtual_menu_item_path_id,
 };
 use crate::controls::cap_resolved_hdr_style;
-use crate::draw::{inset_rect, mix_color};
+use crate::draw::{inset_rect, measure_text, mix_color};
 use crate::frame::{
     draw_control_frame, draw_focus_ring, physical_pixels, snap_to_pixels, snap_width_to_pixels,
 };
@@ -31,7 +31,7 @@ use crate::overlay::OverlaySide;
 use crate::overlay::place_overlay;
 use crate::paint_theme_shadow;
 use crate::resolve_widget_hdr_style;
-use crate::text_align::{FIT_TOLERANCE, Paragraph, VerticalAlign, paint_text, paint_text_line};
+use crate::text_align::{paint_label, paint_text, paint_text_line};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -84,7 +84,7 @@ use sui_runtime::WidgetPodMutVisitor;
 use sui_runtime::WidgetPodVisitor;
 use sui_scene::LayerCompositionMode;
 use sui_scene::LayerProperties;
-use sui_text::TextAlign;
+use sui_text::{TextAlign, TextMeasurement};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TooltipPlacement {
@@ -661,28 +661,39 @@ fn settle_surfaces(
     settle_reveals(ctx, reveal, focus, surface_id, focus_surface_id);
 }
 
-/// The size of the bubble around text that takes `text_size`, or around
-/// a stand-in line before the text has been laid out.
-pub(super) fn tooltip_bubble_size(text_size: Option<Size>, theme: &DefaultTheme) -> Size {
-    let text_size =
-        text_size.unwrap_or_else(|| Size::new(120.0, theme.typography.body_line_height));
+pub(super) fn tooltip_fallback_measurement(theme: &DefaultTheme) -> TextMeasurement {
+    TextMeasurement {
+        width: 120.0,
+        height: theme.typography.body_line_height,
+        bounds: Rect::new(0.0, 0.0, 120.0, theme.typography.body_line_height),
+        ascent: theme.typography.body_font_size,
+        descent: 0.0,
+        cap_height: Some(theme.typography.body_font_size),
+    }
+}
+
+pub(super) fn tooltip_bubble_size(
+    measurement: Option<TextMeasurement>,
+    theme: &DefaultTheme,
+) -> Size {
+    let measurement = measurement.unwrap_or_else(|| tooltip_fallback_measurement(theme));
     let padding = theme.metrics.tooltip_padding;
     let width =
-        (text_size.width + padding.left + padding.right).max(theme.metrics.tooltip_min_width);
+        (measurement.width + padding.left + padding.right).max(theme.metrics.tooltip_min_width);
     let height =
-        text_size.height.max(theme.typography.body_line_height) + padding.top + padding.bottom;
+        measurement.height.max(theme.typography.body_line_height) + padding.top + padding.bottom;
     Size::new(width, height)
 }
 
 pub(super) fn tooltip_bubble_rect(
     trigger_bounds: Rect,
-    text_size: Option<Size>,
+    measurement: Option<TextMeasurement>,
     theme: &DefaultTheme,
     placement: TooltipPlacement,
     alignment: TooltipAlignment,
     viewport: Rect,
 ) -> (Rect, TooltipPlacement) {
-    let Size { width, height } = tooltip_bubble_size(text_size, theme);
+    let Size { width, height } = tooltip_bubble_size(measurement, theme);
     let side = match placement {
         TooltipPlacement::Above => OverlaySide::Top,
         TooltipPlacement::Below => OverlaySide::Bottom,
@@ -718,10 +729,7 @@ pub(super) struct TooltipPresentationState {
     pub(super) placement: TooltipPlacement,
     pub(super) resolved_placement: TooltipPlacement,
     pub(super) alignment: TooltipAlignment,
-    /// The text as `measure` laid it out, unwrapped. It gives the bubble
-    /// its size and is what the bubble paints, so the painted lines are the
-    /// measured ones.
-    pub(super) paragraph: Option<Paragraph>,
+    pub(super) measurement: Option<TextMeasurement>,
     pub(super) hovered: bool,
     pub(super) trigger_bounds: Rect,
     pub(super) bubble_bounds: Rect,
@@ -738,7 +746,7 @@ impl TooltipPresentationState {
             placement: TooltipPlacement::Above,
             resolved_placement: TooltipPlacement::Above,
             alignment: TooltipAlignment::Center,
-            paragraph: None,
+            measurement: None,
             hovered: false,
             trigger_bounds: Rect::ZERO,
             bubble_bounds: Rect::ZERO,
@@ -749,11 +757,6 @@ impl TooltipPresentationState {
 
     pub(super) fn is_presented(&self) -> bool {
         self.reveal.is_presented()
-    }
-
-    /// The size the laid-out text takes, once `measure` has run.
-    pub(super) fn text_size(&self) -> Option<Size> {
-        self.paragraph.as_ref().map(Paragraph::size)
     }
 
     pub(super) fn layer_properties_at(&self, time: f64) -> LayerProperties {
@@ -852,29 +855,13 @@ impl Widget for TooltipOverlay {
             0.0,
         );
         ctx.fill(tail, theme.surfaces.tooltip);
+        let text_style = text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
         let text_slot = inset_rect(bubble, metrics.tooltip_padding);
         ctx.push_clip_rect(text_slot);
-        match &state.paragraph {
-            // The bubble is as wide as its text and its padding. Wrapping
-            // the text again in what is left when the padding comes off
-            // could break a line that was measured whole.
-            Some(paragraph) if paragraph.size().width <= text_slot.width() + FIT_TOLERANCE => {
-                paragraph.paint_with_color(
-                    ctx,
-                    text_slot,
-                    VerticalAlign::Center,
-                    theme.surfaces.tooltip_text,
-                );
-            }
-            // A window narrower than the text made the bubble narrower too.
-            // The text wraps in what the bubble has, so that it ends at a
-            // word and not inside a letter.
-            _ => {
-                let text_style =
-                    text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
-                paint_text(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
-            }
-        }
+        // The bubble is as wide as its text and its padding, so the slot is
+        // the text's own width but for a rounding step. A window narrower
+        // than the text makes the bubble narrower, and the text wraps.
+        paint_label(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
         ctx.pop_clip();
     }
 
@@ -965,7 +952,7 @@ impl Tooltip {
     pub(super) fn inline_layout(&self, origin: Point, trigger_size: Size) -> (Rect, Rect, Size) {
         let state = self.state.borrow();
         let theme = state.theme.get();
-        let bubble_size = tooltip_bubble_size(state.text_size(), &theme);
+        let bubble_size = tooltip_bubble_size(state.measurement, &theme);
         let gap = theme.metrics.tooltip_gap;
         let width = trigger_size.width.max(bubble_size.width);
         let align = match state.alignment {
@@ -1061,14 +1048,7 @@ impl Widget for Tooltip {
         }
         let theme = state.theme.get();
         let text_style = text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
-        let paragraph = Paragraph::new(
-            ctx,
-            state.text.as_str(),
-            &text_style,
-            TextAlign::Start,
-            f32::INFINITY,
-        );
-        state.paragraph = Some(paragraph);
+        state.measurement = Some(measure_text(ctx, &state.text, &text_style));
         let inline = state.inline;
         drop(state);
         let trigger_size = self.child.measure(ctx, constraints);
@@ -1116,7 +1096,7 @@ impl Widget for Tooltip {
         let viewport = Rect::from_origin_size(Point::ZERO, ctx.dpi().viewport);
         let (bubble_bounds, resolved_placement) = tooltip_bubble_rect(
             trigger_bounds,
-            state.text_size(),
+            state.measurement,
             &state.theme.get(),
             state.placement,
             state.alignment,

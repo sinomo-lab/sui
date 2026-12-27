@@ -511,8 +511,45 @@ pub fn paint_text(
     style: &TextStyle,
     placement: impl Into<TextPlacement>,
 ) {
-    let placement = placement.into();
-    let layout = paint_text_layout(ctx, rect, text, style, placement.horizontal);
+    paint_wrapped(ctx, rect, rect.width(), text, style, placement.into());
+}
+
+/// Paint a label in the slot its widget has for it: as [`paint_text`]
+/// does, except that a label the slot was measured for is never broken.
+///
+/// A widget reports the size of its label and its padding, and at paint
+/// takes the padding off the size it was given. The slot that leaves can be
+/// a rounding step narrower than the label. Wrapped at exactly that width,
+/// the label would lose its last word, or its last letter, to a second
+/// line. So the label wraps at [`FIT_TOLERANCE`] more than the slot's
+/// width, which a label too wide for the slot still exceeds.
+pub(crate) fn paint_label(
+    ctx: &mut PaintCtx,
+    slot: Rect,
+    text: &str,
+    style: &TextStyle,
+    placement: impl Into<TextPlacement>,
+) {
+    paint_wrapped(
+        ctx,
+        slot,
+        slot.width() + FIT_TOLERANCE,
+        text,
+        style,
+        placement.into(),
+    );
+}
+
+/// Paint `text` in `rect`, wrapped at `wrap_width`.
+fn paint_wrapped(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    wrap_width: f32,
+    text: &str,
+    style: &TextStyle,
+    placement: TextPlacement,
+) {
+    let layout = wrapped_text_layout(ctx, wrap_width, text, style, placement.horizontal);
     if let Some(layout) = layout {
         let origin = paragraph_origin(
             ctx,
@@ -537,11 +574,21 @@ pub(crate) fn paint_text_layout(
     style: &TextStyle,
     align: TextAlign,
 ) -> Option<TextLayout> {
+    wrapped_text_layout(ctx, rect.width(), text, style, align)
+}
+
+fn wrapped_text_layout(
+    ctx: &PaintCtx,
+    wrap_width: f32,
+    text: &str,
+    style: &TextStyle,
+    align: TextAlign,
+) -> Option<TextLayout> {
     let white = TextStyle {
         color: Color::WHITE,
         ..style.clone()
     };
-    shape_paragraph(align, rect.width(), |paragraph, size| {
+    shape_paragraph(align, wrap_width, |paragraph, size| {
         ctx.layout_plain_text(text, &white, paragraph, Some(size))
             .ok()
     })
