@@ -2806,11 +2806,15 @@ mod tests {
 
     #[test]
     fn white_space_at_the_end_of_a_path_is_no_part_of_its_own() {
-        with_shaper(|ctx| {
+        // In the bundled font, because what fits beside a "…" follows from
+        // the widths of the letters: "…/…" has room for "/a…" where "a" and
+        // "l" are wider than "…", and for "/al…" in a font where they are
+        // not.
+        with_bundled_font(|ctx, style| {
             let fit = |text: &str, room: f32| {
-                ElidedLine::with_elision(ctx, text, &style(), room, Elision::PATH)
+                ElidedLine::with_elision(ctx, text, style, room, Elision::PATH)
             };
-            let width = |text: &str| line_width(ctx, text);
+            let width = |text: &str| ElidedLine::new(ctx, text, style, f32::INFINITY).width();
             // The room that "…/…" would take, with nothing of a name in it.
             let empty = width("…/…");
             for text in [
@@ -2839,6 +2843,10 @@ mod tests {
             }
             // The white space belongs to the last part, as the separators
             // at the end of a line do. A line of one part is cut at its end.
+            assert!(
+                width("/a…") <= empty && width("/al…") > empty,
+                "the bundled font has room for one letter in the width of \"…/…\""
+            );
             for text in ["/alpha/ \nsecond line", "/alpha/ "] {
                 assert_eq!(fit(text, empty).text(), "/a…", "{text:?}");
             }
