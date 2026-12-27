@@ -39,11 +39,10 @@ use crate::{
     containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
     text_align::{
-        ELLIPSIS, ElidedLine, FIT_TOLERANCE, paint_text, paint_text_line,
+        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_text, paint_text_line,
         vertically_centered_text_rect_y,
     },
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 pub struct ListItem {
     label: String,
@@ -5965,9 +5964,10 @@ pub struct Breadcrumb {
     measured_widths: Vec<f32>,
     /// The width of the text "…", measured while items collapse.
     ellipsis_width: f32,
-    /// The least text of the last label worth showing beside a "…" for the
-    /// items left out: its first character and "…", or the whole label if
-    /// that is narrower. Measured while items collapse.
+    /// The least room in which the last label shows a character of its own
+    /// beside a "…" for the items left out: that of its first character and
+    /// "…", or of the whole label if that is narrower. Measured while items
+    /// collapse.
     last_minimum: f32,
     content_width: f32,
     scroll_x: f32,
@@ -6395,11 +6395,11 @@ impl Widget for Breadcrumb {
         if self.overflow == BreadcrumbOverflow::CollapseStart {
             // Natural widths only: what is shown follows from the width the
             // widget is arranged with, which a parent settles after this.
-            let mut width = |text: &str| measure_text_or_estimate(ctx, text, &text_style).width;
-            self.ellipsis_width = width(ELLIPSIS);
+            self.ellipsis_width = measure_text_or_estimate(ctx, ELLIPSIS, &text_style).width;
+            // The line that paints a shortened label says what the least of
+            // it is, so that the two cannot disagree.
             self.last_minimum = self.items.last().map_or(0.0, |item| {
-                let first = item.label.graphemes(true).next().unwrap_or_default();
-                width(&format!("{first}{ELLIPSIS}")).min(width(&item.label))
+                least_elided_width(&*ctx, &item.label, &text_style)
             });
         }
         let desired_width = self.measured_widths.iter().sum::<f32>()
@@ -9292,20 +9292,97 @@ mod tests {
         }
     }
 
+    /// The default theme with the bundled Noto Sans for its text, so that
+    /// what fits does not depend on the fonts of the machine. Its letters
+    /// kern with "…", which the fonts of some platforms do not.
+    fn bundled_font_theme() -> DefaultTheme {
+        let mut theme = DefaultTheme::default();
+        theme.fonts.sans = crate::ThemeFontStack {
+            primary: "Noto Sans",
+            fallbacks: &[],
+        };
+        theme
+    }
+
+    /// A runtime that has the bundled Noto Sans to shape text with.
+    fn build_runtime_with_bundled_font<W>(root: W) -> (Runtime, sui_core::WindowId)
+    where
+        W: Widget + 'static,
+    {
+        let mut application = Application::new();
+        application
+            .register_font_bytes(
+                include_bytes!("../../sui-text/assets/NotoSans-Regular.ttf").as_slice(),
+            )
+            .expect("the bundled font registers");
+        let runtime = application
+            .window(WindowBuilder::new().title("Data widgets").root(root))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        (runtime, window_id)
+    }
+
     #[test]
     fn collapsed_breadcrumb_shows_whole_items_at_every_width() -> Result<()> {
-        let theme = DefaultTheme::default();
+        // Trails that differ in their last label: one whose first letter
+        // takes the room it has before "…", three whose first letter kerns
+        // with "…" and so takes less, and one that starts with a space.
+        for last in ["images", "Projects", "Videos", "Work", " drafts"] {
+            assert_whole_items_at_every_width(["sinomo", "website", "assets", last])?;
+        }
+        Ok(())
+    }
+
+    fn assert_whole_items_at_every_width(trail: [&str; 4]) -> Result<()> {
+        let theme = bundled_font_theme();
         let padding = theme.metrics.breadcrumb_item_padding;
-        let ellipsis_width = body_text_widths(&[ELLIPSIS])[0];
-        let rows = [0, 1, 2, 3].map(trail_row_width);
+        let item_padding = padding.left + padding.right;
+        let gap = theme.metrics.breadcrumb_gap;
+        // The width of each label and of "…", from a trail that shows all.
+        let texts = trail.into_iter().chain([ELLIPSIS]).collect::<Vec<_>>();
+        let (mut measuring, measuring_id) = build_runtime_with_bundled_font(
+            Breadcrumb::new("Widths")
+                .theme(theme)
+                .items(texts.iter().map(|text| BreadcrumbItem::new(*text))),
+        );
+        let measured = measuring.render(measuring_id)?;
+        let widths = texts
+            .iter()
+            .map(|text| shaped_layouts_for(&measured, text)[0].1.measurement().width)
+            .collect::<Vec<_>>();
+        let ellipsis_width = widths[trail.len()];
+        // The width the trail needs to show its items from `first` on, with
+        // a "…" before them unless `first` is 0.
+        let rows = [0, 1, 2, 3].map(|first: usize| {
+            let lead = if first > 0 {
+                ellipsis_width + item_padding + gap
+            } else {
+                0.0
+            };
+            item_padding
+                + lead
+                + widths[first..trail.len()]
+                    .iter()
+                    .map(|width| width + item_padding)
+                    .sum::<f32>()
+                + (trail.len() - first - 1) as f32 * gap
+        });
+
         // From the least width in which a shortened label still shows its
-        // "…" to one that shows every item.
-        let narrowest = (padding.left + padding.right) * 2.0 + ellipsis_width;
-        let steps = (rows[0] + 4.0 - narrowest).ceil() as usize;
+        // "…" to one that shows every item, in steps of half a pixel.
+        let narrowest = item_padding * 2.0 + ellipsis_width;
+        let steps = ((rows[0] + 4.0 - narrowest) * 2.0).ceil() as usize;
         let mut seen = std::collections::BTreeSet::new();
-        let (mut runtime, window_id) = build_runtime(collapsing_trail(3));
+        let (mut runtime, window_id) = build_runtime_with_bundled_font(
+            Breadcrumb::new("Path")
+                .theme(theme)
+                .items(trail.map(BreadcrumbItem::new))
+                .current(3)
+                .overflow(BreadcrumbOverflow::CollapseStart),
+        );
         for step in 0..=steps {
-            let width = narrowest + step as f32;
+            let width = narrowest + step as f32 * 0.5;
             resize(&mut runtime, window_id, width)?;
             let output = runtime.render(window_id)?;
             let bounds = semantic_bounds(&output, SemanticsRole::Breadcrumb, "Path");
@@ -9334,23 +9411,23 @@ mod tests {
                 !(collapsed && shown == [ELLIPSIS]),
                 "\"… > …\" in {width}: {labels:?}"
             );
-            let first = TRAIL.len() - shown.len();
+            let first = trail.len() - shown.len();
             // Items go without a "…" only where the last label takes its
             // room.
             assert!(
-                collapsed || first == 0 || first == TRAIL.len() - 1,
+                collapsed || first == 0 || first == trail.len() - 1,
                 "in {width}: {labels:?}"
             );
             let (last, whole) = shown.split_last().expect("the last item is always shown");
             assert_eq!(
                 whole,
-                &TRAIL[first..TRAIL.len() - 1],
+                &trail[first..trail.len() - 1],
                 "in {width}: {labels:?}"
             );
-            let shortened = last != TRAIL[TRAIL.len() - 1];
+            let shortened = last != trail[trail.len() - 1];
             if shortened {
                 assert!(last.ends_with(ELLIPSIS), "in {width}: {labels:?}");
-                assert_eq!(first, TRAIL.len() - 1, "in {width}: {labels:?}");
+                assert_eq!(first, trail.len() - 1, "in {width}: {labels:?}");
             } else if collapsed {
                 // The items shown fit, and one more would not have.
                 assert!(rows[first] <= width + 0.51, "in {width}: {labels:?}");
@@ -9388,7 +9465,8 @@ mod tests {
                 (3, false, true),
                 (3, true, false),
                 (3, true, true),
-            ]
+            ],
+            "{trail:?}"
         );
         Ok(())
     }

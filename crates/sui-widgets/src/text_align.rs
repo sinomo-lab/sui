@@ -975,6 +975,13 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             // not after `lead`, so the guess may be a character short.
             kept += 1;
         }
+        // The guess adds the width of "…" to that of the characters, which
+        // is more than the two take where they kern. The shortest start that
+        // shows a character is tried whatever the guess says, so that a line
+        // with room for it never shows "…" alone.
+        if let Some(least) = least_shown_characters(&self.line[from..], min_kept) {
+            kept = kept.max(least);
+        }
         if !self.more_lines {
             // The whole line didn't fit, so at least its last character goes.
             kept = kept.min(widths.len().saturating_sub(1));
@@ -1095,6 +1102,61 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             // One part has nothing before it to leave out.
             None => self.cut_end("", 0, first_part),
         }
+    }
+}
+
+/// How many characters of `line` its shortest start has that shows one of
+/// them before a "…": those up to the first that is not white space, after
+/// `min_kept` bytes that do not count. `None` for a line with no such
+/// character.
+fn least_shown_characters(line: &str, min_kept: usize) -> Option<usize> {
+    line.grapheme_indices(true)
+        .position(|(start, character)| line[..start + character.len()].trim_end().len() > min_kept)
+        .map(|index| index + 1)
+}
+
+/// The least width in which an [`ElidedLine`] shows a character of `text`
+/// and not "…" alone: that of the whole line, or of its start up to the
+/// first character that is not white space with "…" behind it, whichever is
+/// less.
+///
+/// A widget that gives a label less room than this has nothing of the label
+/// to show there, and can use the room for something else.
+pub(crate) fn least_elided_width(
+    shaper: &(impl TextShaper + ?Sized),
+    text: &str,
+    style: &TextStyle,
+) -> f32 {
+    let line_end = text.find(['\n', '\r']);
+    let line = &text[..line_end.unwrap_or(text.len())];
+    let more_lines = line_end.is_some();
+    let width_of = |text: &str| {
+        single_line_layout(shaper, text, style, TextDirection::Auto)
+            .map_or(0.0, |layout| layout.measurement().width)
+    };
+    // A line with more lines after it always ends in "…".
+    let whole = (!more_lines).then(|| width_of(line));
+    let characters = line.graphemes(true).count();
+    // Cut, a line of one line has lost its last character at least.
+    let most = if more_lines {
+        characters
+    } else {
+        characters.saturating_sub(1)
+    };
+    let cut = least_shown_characters(line, 0)
+        .filter(|least| *least <= most)
+        .map(|least| {
+            let end = line
+                .grapheme_indices(true)
+                .nth(least)
+                .map_or(line.len(), |(start, _)| start);
+            width_of(&format!("{}{ELLIPSIS}", &line[..end]))
+        });
+    match (whole, cut) {
+        (Some(whole), Some(cut)) => whole.min(cut),
+        (Some(width), None) | (None, Some(width)) => width,
+        // No character to show: the "…" for the other lines is all there is.
+        (None, None) => width_of(ELLIPSIS),
     }
 }
 
@@ -1398,8 +1460,8 @@ mod tests {
 
     use super::{
         ELLIPSIS, ElidedLine, Elision, HorizontalTextAlignmentMode, Paragraph, TextPlacement,
-        VerticalAlign, aligned_text_layout_for_text_with_mode, paint_text, paint_text_line,
-        paint_text_line_elided, text_line_baseline,
+        VerticalAlign, aligned_text_layout_for_text_with_mode, least_elided_width, paint_text,
+        paint_text_line, paint_text_line_elided, text_line_baseline,
     };
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -2354,6 +2416,99 @@ mod tests {
                 "{text:?} is drawn without some of it: {bytes:?}"
             );
         }
+    }
+
+    /// Run `check` with a context that shapes text and a style in the
+    /// bundled Noto Sans, so that what fits does not depend on the fonts of
+    /// the machine. Its letters kern with "…", which the fonts of some
+    /// platforms do not.
+    fn with_bundled_font(check: impl Fn(&MeasureCtx, &TextStyle) + 'static) {
+        let ran = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&ran);
+        let mut application = Application::new();
+        let font = application
+            .register_font_bytes(
+                include_bytes!("../../sui-text/assets/NotoSans-Regular.ttf").as_slice(),
+            )
+            .expect("the bundled font registers");
+        let style = TextStyle {
+            font: Some(font),
+            ..style()
+        };
+        let mut runtime = application
+            .window(WindowBuilder::new().title("Text").root(Probe {
+                measure: Some(Box::new(move |ctx| {
+                    check(ctx, &style);
+                    seen.set(true);
+                })),
+                paint: Box::new(|_| {}),
+            }))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        runtime.render(window_id).unwrap();
+        assert!(ran.get(), "the check ran");
+    }
+
+    #[test]
+    fn a_line_with_room_for_a_character_and_an_ellipsis_shows_both() {
+        with_bundled_font(|ctx, style| {
+            let width = |text: &str| ElidedLine::new(ctx, text, style, f32::INFINITY).width();
+            // "P" and "…" kern: together they take less room than the two
+            // take apart, which is what the fitting first guesses from.
+            let kerned = width("P…");
+            assert!(
+                kerned < width("P") + width(ELLIPSIS) - 0.5,
+                "the bundled font kerns \"P\" with \"…\""
+            );
+            assert_eq!(ElidedLine::new(ctx, "Projects", style, kerned).text(), "P…");
+            // White space at the start is no character to show on its own.
+            let spaced = width(" d…");
+            assert_eq!(ElidedLine::new(ctx, " drafts", style, spaced).text(), " d…");
+            assert_eq!(
+                ElidedLine::new(ctx, " drafts", style, spaced - 0.5).text(),
+                ELLIPSIS
+            );
+
+            // The least width a text is said to show a character in is the
+            // least width its line shows one in.
+            for text in [
+                "Projects",
+                "Videos",
+                "Work",
+                "Vault",
+                "images",
+                "r",
+                "a",
+                "ab",
+                " drafts",
+                "  x y",
+                " ",
+                "",
+                "one\ntwo",
+                "P\ntwo",
+                " \u{e9}t\u{e9}",
+            ] {
+                let least = least_elided_width(ctx, text, style);
+                for step in 0..=240 {
+                    let room = step as f32 * 0.25;
+                    if (room - least).abs() < 0.02 {
+                        continue;
+                    }
+                    let line = ElidedLine::new(ctx, text, style, room);
+                    // All of it, or some of it before a "…": not "…" alone,
+                    // and not a first character that is there to be clipped.
+                    let shows = !line.is_elided()
+                        || (line.text() != ELLIPSIS && line.text().ends_with(ELLIPSIS));
+                    assert_eq!(
+                        shows,
+                        room >= least,
+                        "{text:?} in {room} shows {:?}, and its least width is {least}",
+                        line.text()
+                    );
+                }
+            }
+        });
     }
 
     #[test]
