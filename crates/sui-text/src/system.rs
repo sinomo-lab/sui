@@ -10,7 +10,7 @@ use sui_core::{Error, Result, Size, WindowId};
 
 use crate::{
     FontRegistry,
-    cache::{TextLayoutCache, TextLayoutCacheSnapshot},
+    cache::{TextLayoutCache, TextLayoutCacheLimits, TextLayoutCacheSnapshot},
     flatten::FlattenedTextDocument,
     font::{FaceCacheKey, FontContext, ResolvedSpanInput, TextSystemState},
     layout::layout_document,
@@ -568,6 +568,26 @@ impl TextSystem {
             .unwrap_or_default()
     }
 
+    /// The limits of this text system's layout cache.
+    pub fn layout_cache_limits(&self) -> TextLayoutCacheLimits {
+        self.layout_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .limits()
+    }
+
+    /// Sets the limits of this text system's layout cache, which other
+    /// text systems do not share.
+    ///
+    /// Takes effect at the next insert, which is the next layout the cache
+    /// does not have. Lower limits evict then.
+    pub fn set_layout_cache_limits(&self, limits: TextLayoutCacheLimits) {
+        self.layout_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_limits(limits);
+    }
+
     /// Tells the text system that a window begins a frame.
     ///
     /// The layout cache counts frames to tell the layouts in use from those
@@ -821,6 +841,16 @@ mod preparation_tests;
 mod cache_tests {
     use super::*;
 
+    /// Limits as the tests below name them: entries and bytes, with an
+    /// eighth of the bytes for the keys of held layouts.
+    fn limits(max_entries: usize, max_bytes: usize) -> TextLayoutCacheLimits {
+        TextLayoutCacheLimits {
+            max_entries,
+            max_bytes,
+            max_held_key_bytes: max_bytes / 8,
+        }
+    }
+
     #[test]
     fn touching_a_layout_preserves_snapshots_and_restores_replaced_or_pruned_handles() {
         let system = TextSystem::new();
@@ -1016,7 +1046,7 @@ mod cache_tests {
     #[test]
     fn layout_cache_evicts_lru_entries_without_invalidating_pinned_layouts() {
         let system = TextSystem {
-            layout_cache: Mutex::new(TextLayoutCache::with_limits(2, usize::MAX)),
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(2, usize::MAX))),
             ..TextSystem::default()
         };
         let fonts = FontRegistry::new();
@@ -1045,7 +1075,7 @@ mod cache_tests {
     #[test]
     fn rebuilding_more_labels_than_the_cache_holds_reuses_live_shapes() {
         let system = TextSystem {
-            layout_cache: Mutex::new(TextLayoutCache::with_limits(3, 128 * 1024)),
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(3, 128 * 1024))),
             ..TextSystem::default()
         };
         let fonts = FontRegistry::new();
@@ -1092,7 +1122,7 @@ mod cache_tests {
     #[test]
     fn unused_pinned_keys_expire_even_if_an_old_frame_is_still_alive() {
         let system = TextSystem {
-            layout_cache: Mutex::new(TextLayoutCache::with_limits(1, usize::MAX)),
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(1, usize::MAX))),
             ..TextSystem::default()
         };
         let fonts = FontRegistry::new();
@@ -1112,7 +1142,7 @@ mod cache_tests {
     #[test]
     fn oversized_layouts_do_not_evict_small_reusable_layouts() {
         let system = TextSystem {
-            layout_cache: Mutex::new(TextLayoutCache::with_limits(10, 16 * 1024)),
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(10, 16 * 1024))),
             ..TextSystem::default()
         };
         let fonts = FontRegistry::new();
@@ -1137,7 +1167,7 @@ mod cache_tests {
     #[test]
     fn layout_byte_budget_bounds_changing_text_before_the_entry_limit() {
         let system = TextSystem {
-            layout_cache: Mutex::new(TextLayoutCache::with_limits(100, 16 * 1024)),
+            layout_cache: Mutex::new(TextLayoutCache::with_limits(limits(100, 16 * 1024))),
             ..TextSystem::default()
         };
         let fonts = FontRegistry::new();
@@ -1162,10 +1192,88 @@ mod cache_tests {
     }
 
     #[test]
+    fn the_default_limits_are_unchanged() {
+        let limits = TextLayoutCacheLimits::default();
+        assert_eq!(limits.max_entries, 4_096);
+        assert_eq!(limits.max_bytes, 32 * 1024 * 1024);
+        assert_eq!(limits.max_held_key_bytes, 4 * 1024 * 1024);
+        assert_eq!(TextSystem::new().layout_cache_limits(), limits);
+    }
+
+    #[test]
+    fn a_raised_limit_holds_more() {
+        let fonts = FontRegistry::new();
+        let rows = TextLayoutCacheLimits::default().max_entries + 8;
+        let fill = |system: &TextSystem| {
+            for row in 0..rows {
+                shape(system, &fonts, format!("Row {row}"));
+            }
+            system.layout_cache_snapshot()
+        };
+
+        // Under the default limits the first rows are gone again.
+        let system = TextSystem::new();
+        let filled = fill(&system);
+        assert_eq!(filled.entries, rows - 8);
+        shape(&system, &fonts, "Row 0");
+        assert_eq!(system.layout_cache_snapshot().misses, filled.misses + 1);
+
+        // With room for all of them, all of them stay.
+        let system = TextSystem::new();
+        let mut limits = system.layout_cache_limits();
+        limits.max_entries = rows;
+        system.set_layout_cache_limits(limits);
+        assert_eq!(system.layout_cache_limits(), limits);
+        let filled = fill(&system);
+        assert_eq!(filled.entries, rows);
+        let found = fill(&system);
+        assert_eq!(found.hits, filled.hits + rows);
+        assert_eq!(found.misses, filled.misses);
+    }
+
+    #[test]
+    fn a_lowered_limit_evicts_at_the_next_insert() {
+        let system = TextSystem::new();
+        let fonts = FontRegistry::new();
+        for row in 0..8 {
+            shape(&system, &fonts, format!("Row {row}"));
+        }
+        let mut limits = system.layout_cache_limits();
+        limits.max_entries = 3;
+        system.set_layout_cache_limits(limits);
+
+        // Nothing goes until the cache takes a layout in. A layout it has
+        // is no insert.
+        let lowered = system.layout_cache_snapshot();
+        assert_eq!(lowered.entries, 8);
+        shape(&system, &fonts, "Row 0");
+        assert_eq!(system.layout_cache_snapshot().entries, 8);
+        assert_eq!(system.layout_cache_snapshot().hits, lowered.hits + 1);
+
+        // The insert leaves the three that were used last.
+        shape(&system, &fonts, "Row 8");
+        let evicted = system.layout_cache_snapshot();
+        assert_eq!(evicted.entries, 3);
+        for row in [0, 7, 8] {
+            shape(&system, &fonts, format!("Row {row}"));
+        }
+        assert_eq!(system.layout_cache_snapshot().hits, evicted.hits + 3);
+        shape(&system, &fonts, "Row 1");
+        assert_eq!(system.layout_cache_snapshot().misses, evicted.misses + 1);
+
+        // So does a byte limit, here one that no layout fits in.
+        limits.max_bytes = 1;
+        system.set_layout_cache_limits(limits);
+        assert_eq!(system.layout_cache_snapshot().entries, 3);
+        shape(&system, &fonts, "Row 9");
+        assert_eq!(system.layout_cache_snapshot().entries, 0);
+    }
+
+    #[test]
     fn a_new_frame_drops_the_layouts_that_changing_text_left_behind() {
         let system = TextSystem {
             layout_cache: Mutex::new(
-                TextLayoutCache::with_limits(1_000, usize::MAX).with_idle_limit(0),
+                TextLayoutCache::with_limits(limits(1_000, usize::MAX)).with_idle_limit(0),
             ),
             ..TextSystem::default()
         };
@@ -1195,7 +1303,7 @@ mod cache_tests {
     fn retained_text_survives_idle_sweeps_until_its_last_snapshot_is_gone() {
         let system = TextSystem {
             layout_cache: Mutex::new(
-                TextLayoutCache::with_limits(8, usize::MAX).with_idle_limit(0),
+                TextLayoutCache::with_limits(limits(8, usize::MAX)).with_idle_limit(0),
             ),
             ..TextSystem::default()
         };
@@ -1251,7 +1359,7 @@ mod cache_tests {
     fn windows_that_draw_in_turn_count_as_one_frame() {
         let system = TextSystem {
             layout_cache: Mutex::new(
-                TextLayoutCache::with_limits(1_000, usize::MAX).with_idle_limit(0),
+                TextLayoutCache::with_limits(limits(1_000, usize::MAX)).with_idle_limit(0),
             ),
             ..TextSystem::default()
         };

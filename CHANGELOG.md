@@ -24,6 +24,18 @@ Versioning, with the usual expectation that the API may change during the
   the view. The default revision is `0`, which suits a highlighter that
   always answers the same for the same code.
 
+### Text
+
+- `TextLayoutCacheLimits` sets how much the layout cache of a text system
+  keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
+  own, and `max_held_key_bytes` for the keys of layouts it gave up while a
+  widget or a frame still held them. Read and set the limits with
+  `TextSystem::layout_cache_limits` and `TextSystem::set_layout_cache_limits`,
+  or set them for the widgets of a runtime with
+  `Runtime::set_text_layout_cache_limits`. The defaults are the limits the
+  cache had: 4,096 layouts, 32 MiB and 4 MiB. New limits take effect at the
+  next layout the cache takes in, and lower ones evict then.
+
 ### Custom widgets
 
 - `LayoutContext::font_registry` is new: it returns the fonts that a measure

@@ -44,7 +44,7 @@ use sui_scene::{
     ImageRegistry, LayerCompositionMode, LayerProperties, RegisteredImage, Scene, SceneCommand,
     SceneFrame, SceneLayer, SceneLayerDescriptor, SceneLayerUpdate, SceneLayerUpdateKind,
 };
-use sui_text::{FontRegistry, RegisteredFont, TextLayoutHandle, TextSystem};
+use sui_text::{FontRegistry, RegisteredFont, TextLayoutCacheLimits, TextLayoutHandle, TextSystem};
 use web_time::Instant;
 
 pub use app::{Application, EmbeddedSvgImageResource, WindowBuilder, WindowIcon};
@@ -491,6 +491,16 @@ impl Runtime {
     /// Read-only cache diagnostics for measurement/profiling tools.
     pub fn text_preparation_cache_snapshot(&self) -> sui_text::TextPreparationCacheSnapshot {
         self.text_system.preparation_cache_snapshot()
+    }
+
+    /// Sets the limits of the cache of text layouts that the widgets of
+    /// this runtime's windows measure and paint with. See
+    /// [`TextSystem::set_layout_cache_limits`].
+    ///
+    /// The limits are this runtime's alone. A renderer keeps layouts of its
+    /// own under the default limits.
+    pub fn set_text_layout_cache_limits(&mut self, limits: TextLayoutCacheLimits) {
+        self.text_system.set_layout_cache_limits(limits);
     }
 
     pub fn image_registry(&self) -> &Arc<ImageRegistry> {

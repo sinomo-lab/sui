@@ -126,6 +126,22 @@ text, layout-affecting span and paragraph styles, resolved faces, and optional
 box size. Paint-only color changes can reuse the same geometry. Cache counters
 are available through `TextSystem::layout_cache_snapshot`.
 
+`TextLayoutCacheLimits` holds the cache's limits: `max_entries` and
+`max_bytes` for the layouts it keeps alive on its own, 4,096 and 32 MiB by
+default, and `max_held_key_bytes`, 4 MiB by default, for the keys of layouts
+it gave up while a widget or a frame still held them. Set them with
+`TextSystem::set_layout_cache_limits`, or with
+`Runtime::set_text_layout_cache_limits` for the text system that the widgets
+of a runtime measure and paint with. New limits take effect at the next
+layout the cache takes in; lower ones evict then. Each text system has its
+own limits, and a renderer's text system keeps the defaults.
+
+```rust
+let mut limits = TextLayoutCacheLimits::default();
+limits.max_bytes = 64 * 1024 * 1024;
+runtime.set_text_layout_cache_limits(limits);
+```
+
 The cache keeps what recent frames used and a few megabytes of older layouts.
 A `TextSystem` used outside the runtime has no frames of its own and keeps
 layouts up to its entry and byte limits; call `TextSystem::begin_frame` once

@@ -155,8 +155,9 @@ There are two important caches today:
 - `TextSystem` caches shaped layouts by text and layout inputs.
 - the renderer caches glyph-related data for repeated draws.
 
-The shaped-layout cache uses LRU eviction with limits of 4,096 entries and
-32 MiB of estimated layout-owned allocations. Shared font data is excluded
+The shaped-layout cache uses LRU eviction with default limits of 4,096 entries
+and 32 MiB of estimated layout-owned allocations, which
+`TextSystem::set_layout_cache_limits` changes. Shared font data is excluded
 from this estimate. Oversized layouts bypass the cache; persistent handles
 and immutable frames keep their own references. Text that changes from frame
 to frame leaves layouts behind that nothing asks for again, so once the cache
