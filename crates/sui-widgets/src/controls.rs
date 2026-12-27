@@ -2223,9 +2223,10 @@ impl Widget for Button {
             draw_icon_glyph(ctx, icon, icon_rect, visuals.label_color);
         }
         ctx.push_clip_rect(label_slot);
-        if self.is_enabled()
-            && let Some(layout) = &self.label_layout
-        {
+        // Enabled or not, the label is the layout `measure` sized the button
+        // with. Laying it out again in the slot would wrap it where a
+        // rounding step leaves the slot narrower than the label.
+        if let Some(layout) = &self.label_layout {
             let layout_rect = aligned_text_rect_for_layout_with_mode(
                 ctx,
                 label_slot,

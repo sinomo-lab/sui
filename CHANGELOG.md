@@ -8,8 +8,8 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Fixed
 
-- `Breadcrumb` no longer loses the last letter or word of a label at some
-  text sizes.
+- `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer
+  lose the last letter or word of a label at some text sizes.
 - `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. In the
   touch density they move 2 px to the right.
 

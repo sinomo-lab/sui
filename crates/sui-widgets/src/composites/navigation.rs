@@ -18,7 +18,7 @@ use crate::controls::draw_icon_glyph;
 use crate::draw::{inset_rect, measure_text};
 use crate::frame::{draw_control_frame, draw_control_shape, draw_focus_ring, physical_pixels};
 use crate::paint_theme_shadow;
-use crate::text_align::{TextOverflow, paint_text, paint_text_line_elided};
+use crate::text_align::{TextOverflow, paint_text, paint_text_line, paint_text_line_elided};
 use std::sync::Arc;
 use sui_core::Event;
 use sui_core::ImageHandle;
@@ -769,7 +769,10 @@ impl Widget for TabBar {
             } else {
                 content
             };
-            paint_text(ctx, label_slot, &tab.label, &text_style, TextAlign::Start);
+            // The slot is the tab less its padding, which a rounding step
+            // can leave narrower than the label it was measured for, so the
+            // label goes on a line that never wraps.
+            paint_text_line(ctx, label_slot, &tab.label, &text_style, TextAlign::Start);
             ctx.pop_clip();
         }
 
@@ -3241,7 +3244,9 @@ impl Widget for Tabs {
             let text_slot = inset_rect(rect, tab_padding);
             let pressed_offset = press_amount * interaction.pressed_offset;
             ctx.push_clip_rect(text_slot);
-            paint_text(
+            // On a line that never wraps: a rounding step can leave the
+            // slot narrower than the label the tab was measured for.
+            paint_text_line(
                 ctx,
                 text_slot.translate(Vector::new(0.0, pressed_offset)),
                 label,

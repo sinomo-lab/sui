@@ -2703,6 +2703,41 @@ fn draws_text_in(output: &RenderOutput, color: Color) -> bool {
 }
 
 #[test]
+fn a_disabled_button_draws_its_label_as_an_enabled_one_does() {
+    // A button is as wide as its label and its padding. A disabled one used
+    // to lay the label out again in what is left when the padding comes
+    // off, where a rounding step could wrap it.
+    const LABEL: &str = "Export all selected layers";
+    for icon in [false, true] {
+        // Sizes off the eighths of a pixel, where label widths use every bit.
+        for step in 0..120 {
+            let mut theme = DefaultTheme::default();
+            let size = 9.0 + step as f32 * 0.13;
+            theme.typography.body_font_size = size;
+            let drawn = |enabled: bool| {
+                let mut button = Button::new(LABEL).theme(theme).enabled(enabled);
+                if icon {
+                    button = button.icon(IconGlyph::Search);
+                }
+                let output = render(button);
+                (
+                    shaped_text_origin_for(&output, LABEL),
+                    shaped_text_layout_for(&output, LABEL).lines().len(),
+                    text_run_for(&output, LABEL).style.color,
+                )
+            };
+            let (origin, lines, color) = drawn(true);
+            let (disabled_origin, disabled_lines, disabled_color) = drawn(false);
+            let case = format!("at {size} px, icon: {icon}");
+            assert_eq!(lines, 1, "{case}");
+            assert_eq!(disabled_lines, 1, "{case}");
+            assert_eq!(disabled_origin, origin, "{case}");
+            assert_ne!(disabled_color, color, "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_disabled_text_field_cannot_take_focus() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(TextInput::new("Name").enabled(false));
     let _ = runtime.render(window_id)?;

@@ -6725,6 +6725,76 @@ fn tab_bar_header_label_visual_center_matches_control_center() {
 }
 
 #[test]
+fn tab_labels_stay_on_one_line_at_every_text_size() {
+    // A tab is as wide as its label and its padding, and the label is
+    // painted in what is left when the padding comes off again. A rounding
+    // step can leave that narrower than the label, which must not send its
+    // last letter or word to a second line.
+    let labels = ["node_modules", "two words", "Inspector", "Export settings"];
+    let icon = ImageHandle::new(0x0054_4142_4c49_4e45);
+    // Sizes off the eighths of a pixel, where label widths use every bit.
+    for step in 0..120 {
+        let mut theme = DefaultTheme::default();
+        let size = 9.0 + step as f32 * 0.13;
+        theme.typography.body_font_size = size;
+        let bar = render(TabBar::new("Workspace tabs").theme(theme).tabs(labels));
+        let icons = render_isolated_with_image(
+            TabBar::new("Workspace tabs")
+                .theme(theme)
+                .items(labels.map(|label| TabBarItem::new(label).icon(icon))),
+            icon,
+        );
+        let tabs = render(
+            labels
+                .iter()
+                .fold(Tabs::new("Inspector tabs").theme(theme), |tabs, label| {
+                    tabs.tab(*label, SizedBox::new())
+                }),
+        );
+        for (widget, output) in [
+            ("TabBar", &bar),
+            ("TabBar with icons", &icons),
+            ("Tabs", &tabs),
+        ] {
+            for label in labels {
+                assert_eq!(
+                    text_layout_for(output, label).lines().len(),
+                    1,
+                    "{widget}: {label:?} at {size} px"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tooltip_text_keeps_its_measured_lines_at_every_text_size() {
+    // The bubble is as wide as its text and its padding. Text wrapped again
+    // in what is left when the padding comes off could gain a line.
+    for (text, lines) in [
+        ("Quick access to common commands", 1),
+        ("Enter sends the message\nShift+Enter starts a new line", 2),
+    ] {
+        // Sizes off the eighths of a pixel, where text widths use every bit.
+        for step in 0..120 {
+            let mut theme = DefaultTheme::default();
+            let size = 9.0 + step as f32 * 0.13;
+            theme.text.sm.size = size;
+            let output = render(
+                crate::Tooltip::new(text, crate::Button::new("Trigger"))
+                    .theme(theme)
+                    .show_inline(),
+            );
+            assert_eq!(
+                text_layout_for(&output, text).lines().len(),
+                lines,
+                "{text:?} at {size} px"
+            );
+        }
+    }
+}
+
+#[test]
 fn menu_row_label_visual_center_matches_row_center() {
     let output =
         render(Menu::new("App menu").items([MenuItem::new("New File"), MenuItem::new("Open...")]));
