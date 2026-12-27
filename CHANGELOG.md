@@ -24,13 +24,14 @@ Versioning, with the usual expectation that the API may change during the
 ### Fixed
 
 - `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer
-  lose the last letter or word of a label at some text sizes. Their labels
-  are otherwise drawn as in 0.9.0.
-- `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. In the
-  touch density they move 2 px to the right.
-- An enabled `Button` whose label has a line break shows all its lines, as a
-  disabled one does. It was placed by its first line, which cut the last one
-  off. A button with such a label reports the baseline of its first line.
+  lose the last letter or word of a label at some text sizes.
+- `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. A padding
+  under 8 px no longer cuts them short, and in the touch density they move
+  2 px to the right.
+- An enabled `Button` whose label has text on several lines shows all of
+  them, as a disabled one does. It was placed by its first line, which cut
+  the last one off. A button with such a label reports the baseline of its
+  first line.
 - Text of two lines keeps both in a rect that is a rounding step lower than
   the lines, as the label of a button is at some line heights. `paint_text`
   and `Paragraph` centered the first line there and cut the second off.
@@ -47,52 +48,6 @@ Versioning, with the usual expectation that the API may change during the
   does not wrap.
 - A `TextInput` that is disabled while a selection is dragged in it ends the
   drag when the button is released.
-
-### What looks different with no new method called
-
-An application that calls none of the new methods draws the following
-differently than with 0.9.0. Everything else is drawn as before, until it
-calls `Breadcrumb::overflow`, `TextInput::text_overflow`, `TextInput::elision`
-or `ElidedLine::with_elision`.
-
-- `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and a disabled `Button`, with a
-  label that fits its slot but for a rounding step, such as the tab "two
-  words" beside an icon at a text size of 9.13 px: the label stays on one
-  line. 0.9.0 put its last word or letter on a second line, out of sight.
-- `Breadcrumb` in the touch density, or with a theme whose
-  `breadcrumb_item_padding` is not 8 px on the left: every label stands 2 px
-  further right, or as far as that padding differs from 8 px.
-- An enabled `Button` with a line break in its label, such as "Export\nall
-  layers": both lines show, each centered where the button has no icon, as
-  in a disabled button. 0.9.0 centered the first line and cut the second off
-  at the bottom edge. Narrower than its label, such a button wraps it at a
-  word, where 0.9.0 cut it at the edge.
-- A `Button` with a line break in its label, enabled or not, in a row that
-  is aligned by first baselines: it reports the baseline of its first line,
-  and so stands about half a line lower for each further line. 0.9.0
-  reported the baseline of one centered line.
-- Text of two or more lines that `paint_text` or a `Paragraph` paints in a
-  rect a rounding step lower than the lines, such as the label "Export\nall
-  layers" of a disabled `Button` with 12 px text and lines 15.6 high in the
-  comfortable density, or a `Tooltip` with a line break and lines 25.2 high:
-  all lines show. 0.9.0 centered the first line and cut the second off.
-- `SegmentedControl`, `BrowserTabBar` and action tiles with
-  `TextOverflow::Ellipsis`, and text painted with `paint_text_line_elided` or
-  an `ElidedLine`, in the width of the first character and "…" where a font
-  kerns the two, such as "Projects" in the width of "P…" in Noto Sans: the
-  label reads "P…". 0.9.0 showed "…" alone.
-- The same widgets with a label that reads right to left and is cut before
-  its first Hebrew or Arabic letter, such as "12 - " before a Hebrew name:
-  what is left reads right to left, as the whole label does, and is measured
-  that way, so it can keep a character less. 0.9.0 drew it left to right.
-- `Menu`, `ContextMenu`, `Link`, a single-line `Label`, a `TextSurface` that
-  does not wrap, and text painted with `paint_text_line`, with
-  `paint_text_block` without wrapping or as an elided line, where digits
-  come before Hebrew or Arabic text, as in "2024 תמונות": the digits are
-  drawn, and the line is as wide as it is with them. 0.9.0 left them out.
-- A `TextInput` that is disabled while a selection is dragged in it: the
-  drag ends when the button is released. In 0.9.0 the field kept it and,
-  enabled again, went on selecting under a pointer with the button held.
 
 ## [0.9.0] - 2026-12-26
 
