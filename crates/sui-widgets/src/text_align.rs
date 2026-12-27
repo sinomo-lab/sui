@@ -2286,6 +2286,77 @@ mod tests {
     }
 
     #[test]
+    fn a_line_keeps_digits_before_hebrew_or_arabic() {
+        // Digits read left to right, also in a line that reads right to left
+        // because of the word after them. A line that is not wrapped used to
+        // lose such a first run.
+        const WORDS: &str =
+            "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} \u{5de}\u{5d4}\u{5e7}\u{5d9}\u{5e5}";
+        let whole = format!("2024 {WORDS}");
+        let arabic = "12 \u{635}\u{648}\u{631}".to_string();
+        let rect = Rect::new(20.0, 30.0, 360.0, 24.0);
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&shown);
+        let texts = [whole.clone(), arabic.clone()];
+        let mut runtime = Application::new()
+            .window(WindowBuilder::new().title("Text").root(Probe {
+                measure: None,
+                paint: Box::new(move |ctx| {
+                    let mut seen = seen.borrow_mut();
+                    seen.clear();
+                    for (row, text) in texts.iter().enumerate() {
+                        let rect = rect.translate(sui_core::Vector::new(0.0, row as f32 * 80.0));
+                        // Whole, on a line that never wraps.
+                        paint_text_line(ctx, rect, text, &style(), TextAlign::Start);
+                        seen.push(text.clone());
+                        // Cut at its end, to its digits and a few letters.
+                        let room =
+                            ElidedLine::new(ctx, text, &style(), f32::INFINITY).width() * 0.7;
+                        let line = ElidedLine::new(ctx, text, &style(), room);
+                        assert!(line.is_elided(), "{line:?}");
+                        assert!(line.text().starts_with(&text[..2]), "{line:?}");
+                        line.paint(
+                            ctx,
+                            rect.translate(sui_core::Vector::new(0.0, 30.0)),
+                            TextAlign::Start,
+                        );
+                        seen.push(line.text().to_string());
+                    }
+                }),
+            }))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        let output = runtime.render(window_id).unwrap();
+        let registry = output.frame.text_layout_registry.as_ref();
+        let mut drawn = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(text) = command
+                && let Some(layout) = text.resolve(registry)
+            {
+                drawn.push(layout.clone());
+            }
+        });
+        let shown = shown.borrow();
+        assert_eq!(
+            drawn.iter().map(|layout| layout.text()).collect::<Vec<_>>(),
+            shown.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        for layout in &drawn {
+            let text = layout.text();
+            assert_eq!(layout.lines().len(), 1, "{text:?}");
+            let mut bytes = vec![false; text.len()];
+            for cluster in layout.clusters() {
+                bytes[cluster.byte_range.clone()].fill(true);
+            }
+            assert!(
+                bytes.iter().all(|drawn| *drawn),
+                "{text:?} is drawn without some of it: {bytes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn wrap_text_lines_preserves_newlines_and_keeps_long_words() {
         let lines = wrap_text_lines("alpha beta\nsuperlongword gamma", 10.0, |text| {
             text.chars().count() as f32

@@ -6768,6 +6768,36 @@ fn tab_labels_stay_on_one_line_at_every_text_size() {
 }
 
 #[test]
+fn tab_labels_keep_digits_before_hebrew_or_arabic() {
+    // Digits read left to right, also in a label that reads right to left
+    // because of the word after them. A line that is not wrapped used to
+    // lose such a first run.
+    for label in [
+        "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
+        "12 \u{635}\u{648}\u{631}",
+    ] {
+        let bar = render(TabBar::new("Albums").tabs([label, "Other"]));
+        let tabs = render(
+            Tabs::new("Albums")
+                .tab(label, SizedBox::new())
+                .tab("Other", SizedBox::new()),
+        );
+        for (widget, output) in [("TabBar", &bar), ("Tabs", &tabs)] {
+            let layout = text_layout_for(output, label);
+            assert_eq!(layout.lines().len(), 1, "{widget}: {label:?}");
+            let mut drawn = vec![false; label.len()];
+            for cluster in layout.clusters() {
+                drawn[cluster.byte_range.clone()].fill(true);
+            }
+            assert!(
+                drawn.iter().all(|drawn| *drawn),
+                "{widget} draws {label:?} without some of it: {drawn:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tooltip_text_keeps_its_measured_lines_at_every_text_size() {
     // The bubble is as wide as its text and its padding. Text wrapped again
     // in what is left when the padding comes off could gain a line.

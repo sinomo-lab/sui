@@ -225,6 +225,121 @@ fn alignment_and_wrapping_reuse_shapes_but_recompute_line_geometry() {
 }
 
 #[test]
+fn an_unwrapped_paragraph_keeps_a_first_run_that_reads_against_it() {
+    // Digits read left to right, also before the Hebrew or Arabic word that
+    // makes the paragraph read right to left.
+    let system = TextSystem::with_bundled_fonts();
+    let fonts = FontRegistry::new();
+    for text in [
+        "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
+        "12 \u{635}\u{648}\u{631}",
+        "\u{662}\u{660}\u{662}\u{664} \u{635}\u{648}\u{631}",
+        // A paragraph that starts as it reads, for comparison.
+        "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} 2024",
+    ] {
+        let layout = |wrap: TextWrap, width: Option<f32>, align: TextAlign| {
+            let mut document = TextDocument::from_plain_text(text, TextStyle::default());
+            document.paragraphs[0].style.wrap = wrap;
+            document.paragraphs[0].style.align = align;
+            let mut request = TextLayoutRequest::new(document);
+            if let Some(width) = width {
+                request = request.with_box_size(Size::new(width, f32::INFINITY));
+            }
+            let size = system
+                .measure_document_size(request.clone(), &fonts)
+                .unwrap();
+            let layout = system.layout_document(request, &fonts).unwrap();
+            assert_eq!(
+                size,
+                Size::new(layout.measurement().width, layout.measurement().height),
+                "{text:?}"
+            );
+            layout
+        };
+        // Where each part of the text is drawn.
+        let clusters = |layout: &crate::TextLayout| {
+            layout
+                .clusters()
+                .iter()
+                .map(|cluster| (cluster.byte_range.clone(), cluster.rect))
+                .collect::<Vec<_>>()
+        };
+        let one_whole_line = |layout: &crate::TextLayout| {
+            assert_eq!(layout.lines().len(), 1, "{text:?}");
+            assert_eq!(layout.lines()[0].byte_range, 0..text.len(), "{text:?}");
+            assert_eq!(
+                layout.lines()[0].direction,
+                crate::TextFlowDirection::RightToLeft,
+                "{text:?}"
+            );
+            let mut shown = vec![false; text.len()];
+            for cluster in layout.clusters() {
+                shown[cluster.byte_range.clone()].fill(true);
+            }
+            assert!(shown.iter().all(|shown| *shown), "{text:?}: {shown:?}");
+        };
+
+        // Without a box the line is the one the line breaker makes when it
+        // has no width to break at.
+        let broken = layout(TextWrap::Word, None, TextAlign::Start);
+        let unwrapped = layout(TextWrap::NoWrap, None, TextAlign::Start);
+        one_whole_line(&broken);
+        one_whole_line(&unwrapped);
+        assert_eq!(clusters(&unwrapped), clusters(&broken), "{text:?}");
+        assert_eq!(unwrapped.measurement(), broken.measurement(), "{text:?}");
+        let natural = broken.measurement().width;
+
+        // In a box with room to spare it is that line too, wherever the box
+        // puts it.
+        for align in [
+            TextAlign::Start,
+            TextAlign::Left,
+            TextAlign::Center,
+            TextAlign::Right,
+            TextAlign::End,
+        ] {
+            let roomy = Some(natural + 40.0);
+            let unwrapped = layout(TextWrap::NoWrap, roomy, align);
+            one_whole_line(&unwrapped);
+            assert_eq!(
+                clusters(&unwrapped),
+                clusters(&layout(TextWrap::Word, roomy, align)),
+                "{text:?} aligned {align:?}"
+            );
+        }
+
+        // A box too narrow for it does not break it. The line starts at the
+        // right edge of the box and leaves the box on the left.
+        let narrow = natural - 30.0;
+        let overflowing = layout(TextWrap::NoWrap, Some(narrow), TextAlign::Start);
+        one_whole_line(&overflowing);
+        assert_eq!(overflowing.measurement().width, natural, "{text:?}");
+        let left = overflowing
+            .clusters()
+            .iter()
+            .map(|cluster| cluster.rect.x())
+            .fold(f32::INFINITY, f32::min);
+        let right = overflowing
+            .clusters()
+            .iter()
+            .map(|cluster| cluster.rect.max_x())
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (right - narrow).abs() < 0.01,
+            "{text:?}: {right} in {narrow}"
+        );
+        assert!((left + 30.0).abs() < 0.01, "{text:?}: {left} in {narrow}");
+        for (shifted, whole) in clusters(&overflowing).iter().zip(clusters(&unwrapped)) {
+            assert_eq!(shifted.0, whole.0, "{text:?}");
+            assert!(
+                (shifted.1.x() - (whole.1.x() - 30.0)).abs() < 0.01,
+                "{text:?}: {shifted:?} against {whole:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn size_and_materialized_reflow_agree_across_styles_breaks_bidi_and_empty_text() {
     let system = TextSystem::with_bundled_fonts();
     let fonts = FontRegistry::new();

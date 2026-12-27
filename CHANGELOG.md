@@ -28,6 +28,10 @@ Versioning, with the usual expectation that the API may change during the
   lose the last letter or word of a label at some text sizes.
 - `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. In the
   touch density they move 2 px to the right.
+- A line that is not wrapped keeps digits that come before Hebrew or Arabic
+  text, as in "2024 תמונות". In 0.9.0 menus, links, single-line labels and
+  other text painted on one line lost them, and so did a `TextSurface` that
+  does not wrap.
 
 ## [0.9.0] - 2026-12-26
 

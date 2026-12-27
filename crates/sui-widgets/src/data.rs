@@ -8953,6 +8953,54 @@ mod tests {
         }
     }
 
+    /// Check that `layout` draws every byte of its text, on one line.
+    fn assert_draws_all_of_its_text(layout: &sui_text::TextLayout) {
+        let text = layout.text();
+        assert_eq!(layout.lines().len(), 1, "{text:?}");
+        let mut drawn = vec![false; text.len()];
+        for cluster in layout.clusters() {
+            drawn[cluster.byte_range.clone()].fill(true);
+        }
+        let missing = drawn
+            .iter()
+            .enumerate()
+            .filter(|(_, drawn)| !**drawn)
+            .map(|(offset, _)| offset)
+            .collect::<Vec<_>>();
+        assert!(
+            missing.is_empty(),
+            "{text:?} is drawn without bytes {missing:?}"
+        );
+    }
+
+    #[test]
+    fn breadcrumb_labels_keep_digits_before_hebrew_or_arabic() {
+        // Digits read left to right, also in a label that reads right to
+        // left because of the word after them. A line that is not wrapped
+        // used to lose such a first run.
+        for label in [
+            "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
+            "12 \u{635}\u{648}\u{631}",
+        ] {
+            for overflow in [
+                BreadcrumbOverflow::Scroll,
+                BreadcrumbOverflow::CollapseStart,
+            ] {
+                let output = render(
+                    Breadcrumb::new("Path")
+                        .items([BreadcrumbItem::new("Home"), BreadcrumbItem::new(label)])
+                        .current(1)
+                        .overflow(overflow),
+                );
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once: {layouts:?}");
+                };
+                assert_draws_all_of_its_text(layout);
+            }
+        }
+    }
+
     #[test]
     fn breadcrumb_overflow_clips_and_defaults_to_trailing_items() {
         let output = render(

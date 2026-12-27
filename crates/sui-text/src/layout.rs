@@ -114,18 +114,52 @@ fn layout_prepared_paragraph(
     // Cosmic's scratch owns private spare vectors. Keep it transient rather than
     // retaining unaccountable allocations outside the prepared-cache byte budget.
     let mut scratch = cosmic_text::ShapeBuffer::default();
-    prepared.shape.layout_to_buffer(
-        &mut scratch,
-        prepared.metrics.font_size,
-        width,
-        map_wrap(style.wrap),
-        Ellipsize::None,
-        map_align(style.align, style.direction),
-        &mut prepared.lines,
-        None,
-        Hinting::Disabled,
-    );
+    let mut break_lines = |prepared: &mut PreparedParagraphState, width: Option<f32>, wrap| {
+        prepared.shape.layout_to_buffer(
+            &mut scratch,
+            prepared.metrics.font_size,
+            width,
+            wrap,
+            Ellipsize::None,
+            map_align(style.align, style.direction),
+            &mut prepared.lines,
+            None,
+            Hinting::Disabled,
+        );
+    };
+    if style.wrap == TextWrap::NoWrap && starts_against_its_direction(&prepared.shape) {
+        // Cosmic's unwrapped line gives a first run that reads against the
+        // paragraph an empty range, and so leaves it out: the digits of
+        // "2024" before a Hebrew word. Its line breaker keeps the run, and
+        // breaks no line that has the room the paragraph takes unbroken.
+        break_lines(prepared, None, Wrap::WordOrGlyph);
+        if let Some(box_width) = width {
+            let unbroken = prepared.lines.iter().map(|line| line.w).fold(0.0, f32::max);
+            let room = box_width.max(unbroken);
+            break_lines(prepared, Some(room), Wrap::WordOrGlyph);
+            if prepared.shape.rtl && room > box_width {
+                // An unwrapped line starts at the edge of its box and leaves
+                // it on the far side. Cosmic started this one at the edge of
+                // the room it was given.
+                let overhang = room - box_width;
+                for glyph in prepared.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+                    glyph.x -= overhang;
+                }
+            }
+        }
+    } else {
+        break_lines(prepared, width, map_wrap(style.wrap));
+    }
     prepared.layout_key = Some(key);
+}
+
+/// Whether the paragraph starts with a run that reads against it, as digits
+/// do before the Hebrew or Arabic letters that make it read right to left.
+fn starts_against_its_direction(shape: &cosmic_text::ShapeLine) -> bool {
+    shape
+        .spans
+        .first()
+        .is_some_and(|span| span.level.is_rtl() != shape.rtl)
 }
 
 /// A box dimension that constrains layout. Non-finite dimensions leave the
