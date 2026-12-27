@@ -165,11 +165,15 @@ for each frame of each window to have it drop the layouts that changing text
 leaves behind.
 
 A layout that a widget or a frame still holds when the cache gives it up for
-those limits stays findable, however many such layouts there are, however
-large they are together and however long nothing asks for them. The cache
-keeps the layout's key and no reference of its own, so the memory of the
-layout is its holders' alone and is freed with the last of them. A request
-for the same text then gets the held layout without shaping.
+those limits stays findable for as long as it is held, whatever the number of
+such layouts and of frames in which nothing asks for them, while the keys of
+these layouts fit in `max_held_key_bytes`. The cache keeps the layout's key
+and no reference of its own, so the memory of the layout is its holders'
+alone and is freed with the last of them. A request for the same text then
+gets the held layout without shaping. A layout whose key did not fit is
+shaped again when it is asked for. The keys of a long document take several
+times its text, more when it has highlighted code, so an application that
+shows such documents may need a higher limit than the default.
 
 Shaping is retained separately from final layout. Each font context owns an LRU
 of prepared paragraphs with exact typed text/style keys, plus an LRU of intrinsic

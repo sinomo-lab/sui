@@ -1409,6 +1409,9 @@ struct KeptLayout {
     /// The width the text was set in. Code keeps its lines whole and is
     /// laid out without one.
     width: Option<f32>,
+    /// The scale factor of the window. The text system takes none, so the
+    /// layout does not depend on it. A change of it lays the block out
+    /// again all the same.
     scale_factor: f32,
     /// The fonts of the layout context. While this refers to them, the
     /// runtime moves to a new registry when a font is registered.
@@ -1424,8 +1427,9 @@ struct KeptLayout {
 }
 
 impl KeptLayout {
-    /// Whether what all of a document's text is laid out with is as it
-    /// was: the scale factor, the fonts, the style and the theme.
+    /// Whether the fonts, the style and the theme that all of a document's
+    /// text is laid out with are as they were, and the window's scale
+    /// factor, for which a block lays out again as well.
     fn surroundings_hold(&self, block: &DefaultBlockView, ctx: &MeasureCtx) -> bool {
         self.scale_factor.to_bits() == ctx.dpi().scale_factor.to_bits()
             && std::ptr::eq(

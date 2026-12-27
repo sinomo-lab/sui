@@ -10,12 +10,15 @@ Versioning, with the usual expectation that the API may change during the
 
 - A block of a `RichDocumentView` keeps its text layout from one measure to
   the next. A block that is measured again asks the text system for nothing
-  while its content, its width, the document's style and theme, the window's
-  scale factor and the registered fonts are as they were. Until now it built
-  its text again and looked its layout up on every measure: when a widget
-  above it asked for a layout, when a container probed its size, and when
-  the selection changed. A code block is laid out without a width and keeps
-  its layout at any width.
+  while its content, its width, the document's style and theme and the
+  registered fonts are as they were. Until now it built its text again and
+  looked its layout up on every measure: when a widget above it asked for a
+  layout, when a container probed its size, and when the selection changed.
+  A code block is laid out without a width and keeps its layout at any
+  width. A change of the window's scale factor lays the blocks out again as
+  well. A table now lays all of its cells out again after a font is
+  registered or the scale factor changes, where 0.9.0 kept the layout of
+  every cell whose text and column width were unchanged.
 - `RichSyntaxHighlighter::revision` tells a view when the same code can be
   highlighted differently than before, for example once a grammar has
   loaded. A code block now calls its highlighter when it lays its code out
@@ -26,16 +29,23 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Text
 
-- The text layout cache finds every layout that a widget or a frame still
-  holds, however many there are, however large they are together and however
-  long no frame asked for them. Until now it remembered a layout that it
-  gave up while it was held for one frame only, remembered at most 4,096 of
-  them, and none in a text system that was told of no frame. A window with
-  more than 4,096 text layouts therefore shaped text again in every layout
-  pass, and one with more than 32 MiB of layouts shaped those beyond that
-  again in the first pass after two frames without one. The cache keeps no
-  reference of its own to these layouts, so their memory is freed with their
-  last holder as before.
+- The text layout cache keeps finding the layouts that widgets and frames
+  hold beyond its own limits. It keeps up to 4,096 layouts and 32 MiB of
+  them alive itself, and remembers the key of a layout that it gives up
+  while something still holds it. 0.9.0 remembered such a key for one frame
+  without a request, kept at most 4,096 keys and 4 MiB of them, and kept
+  none in a text system that was told of no frame. So a layout that a widget
+  still held was shaped again when it was asked for after a frame in which
+  nothing had asked for it, or when more layouts or bytes were held beyond
+  the cache's limits than it kept keys for. A key now lasts for as long as
+  its layout is held, whatever the number of keys and of frames that do not
+  ask for it, while the keys together fit in `max_held_key_bytes`, 4 MiB by
+  default. Beyond that limit layouts are still shaped again when asked for.
+  A long document can reach it: the keys of a document of 1.1 MiB of text
+  with highlighted code took 11.1 MiB. Raise the limit for such documents
+  with `App::text_layout_cache_limits`. The cache keeps no reference of its
+  own to these layouts, so their memory is freed with their last holder as
+  before.
   This changes a default. The keys of held layouts were part of the 32 MiB
   the cache may use and are now 4 MiB on top of it, so the cache is bounded
   by 36 MiB where it was by 32 MiB. When the keys take more than their

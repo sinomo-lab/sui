@@ -601,7 +601,8 @@ impl TextSystem {
     /// A text system that is never told of a frame keeps layouts up to its
     /// entry and byte limits only. Either way, a layout that a caller still
     /// holds when the cache gives it up stays findable for as long as it is
-    /// held: see [`TextLayoutCacheLimits::max_held_key_bytes`].
+    /// held and the cache keeps its key: see
+    /// [`TextLayoutCacheLimits::max_held_key_bytes`].
     pub fn begin_frame(&self, window_id: WindowId) {
         if let Ok(mut cache) = self.layout_cache.lock() {
             cache.begin_frame(window_id);

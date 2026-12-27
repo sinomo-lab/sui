@@ -41,10 +41,12 @@ A built-in block also keeps its text layout from one measure to the next. A
 block that is measured again, because a widget above it asked for a layout, a
 container probed its size or the selection changed, asks the text system for
 nothing while all of the following are as they were: the block's content, the
-width it is set in, the view's style and theme, the window's scale factor,
-the registered fonts, and for an extension block whether it is unfolded. Code
-is laid out without a width, so a code block keeps its layout at any width. A
-block renderer of your own is your widget and decides this for itself; see
+width it is set in, the view's style and theme, the registered fonts, and for
+an extension block whether it is unfolded. A change of the window's scale
+factor lays the blocks out again as well. Code is laid out without a width,
+so a code block keeps its layout at any width. A table lays all of its cells
+out again when the fonts or the scale factor change. A block renderer of your
+own is your widget and decides this for itself; see
 [Measurement and Arrangement](custom-widgets.md#measurement-and-arrangement).
 
 The text layouts of a long document are more than the text system's layout

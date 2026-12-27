@@ -231,12 +231,12 @@ reuse it; avoid reshaping unchanged text every frame.
 
 A widget can also keep a text layout from one measure to the next and ask
 the text system for nothing while what the layout was made from is unchanged.
-Besides the widget's own text, style and width, that is the scale factor,
-`ctx.dpi().scale_factor`, and the registered fonts. For the fonts, hold a
-`Weak` of `ctx.layout().font_registry()` beside the layout. The runtime gives
-its contexts a new registry when a font is registered, so the kept layout is
-out of date once the weak reference no longer points at the context's
-registry:
+Besides the widget's own text, style and width, that is the registered fonts.
+The text system takes no scale factor: it lays text out in logical pixels.
+For the fonts, hold a `Weak` of `ctx.layout().font_registry()` beside the
+layout. The runtime gives its contexts a new registry when a font is
+registered, so the kept layout is out of date once the weak reference no
+longer points at the context's registry:
 
 ```rust,ignore
 let fonts = ctx.layout().font_registry();
