@@ -1288,12 +1288,22 @@ pub(crate) fn least_elided_width(
     let line_end = text.find(['\n', '\r']);
     let line = &text[..line_end.unwrap_or(text.len())];
     let more_lines = line_end.is_some();
+    let Some(full) = single_line_layout(shaper, line, style, TextDirection::Auto) else {
+        // Without a layout nothing can be measured, and the line is shown.
+        return 0.0;
+    };
+    // The cut start is measured the way the line draws it: in the direction
+    // of the whole line. On its own "7…" reads left to right and its two
+    // characters can kern. Before a Hebrew word the line reads right to
+    // left, the two are shaped apart, and they take more room.
+    let fitting = LineFitting::new(shaper, style, f32::INFINITY, line, more_lines, &full);
     let width_of = |text: &str| {
-        single_line_layout(shaper, text, style, TextDirection::Auto)
-            .map_or(0.0, |layout| layout.measurement().width)
+        fitting
+            .drawn(text)
+            .map_or(0.0, |drawn| drawn.layout.measurement().width)
     };
     // A line with more lines after it always ends in "…".
-    let whole = (!more_lines).then(|| width_of(line));
+    let whole = (!more_lines).then(|| full.measurement().width);
     let characters = line.graphemes(true).count();
     // Cut, a line of one line has lost its last character at least.
     let most = if more_lines {
@@ -2666,6 +2676,86 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    /// A shaper that notes which text it laid out in which direction.
+    struct Noting<'a> {
+        ctx: &'a MeasureCtx,
+        seen: RefCell<Vec<(String, sui_text::TextDirection)>>,
+    }
+
+    impl super::TextShaper for Noting<'_> {
+        fn shape_document(
+            &self,
+            request: sui_text::TextLayoutRequest,
+        ) -> sui_core::Result<sui_text::TextLayout> {
+            for paragraph in &request.document.paragraphs {
+                let text = paragraph
+                    .spans
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect::<String>();
+                self.seen
+                    .borrow_mut()
+                    .push((text, paragraph.style.direction));
+            }
+            self.ctx.shape_document(request)
+        }
+    }
+
+    #[test]
+    fn the_least_width_of_a_line_is_measured_as_the_line_is_drawn() {
+        use sui_text::TextDirection;
+
+        with_bundled_font(|ctx, style| {
+            const HEBREW: &str = "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}";
+            // Digits read left to right, and so does "7…" on its own, as one
+            // run whose two characters a font can kern. The whole line reads
+            // right to left. Cut, it is drawn that way too: the digit and
+            // the "…" are shaped apart and take the room of both.
+            let text = format!("7 {HEBREW}");
+            let cut = format!("7{ELLIPSIS}");
+            let noting = Noting {
+                ctx,
+                seen: RefCell::new(Vec::new()),
+            };
+            let least = least_elided_width(&noting, &text, style);
+            let last = noting
+                .seen
+                .borrow()
+                .iter()
+                .rfind(|(text, _)| *text == cut)
+                .map(|(_, direction)| *direction);
+            assert_eq!(last, Some(TextDirection::RightToLeft));
+
+            // It is the width of the line that is drawn in it.
+            let line = ElidedLine::new(ctx, &text, style, least);
+            assert_eq!(line.text(), cut);
+            assert!(
+                line.directed,
+                "the cut line takes the direction of the whole"
+            );
+            assert!(
+                (line.width() - least).abs() < 0.01,
+                "{} in {least}",
+                line.width()
+            );
+
+            // A line that reads the way its cut start does is measured once.
+            let noting = Noting {
+                ctx,
+                seen: RefCell::new(Vec::new()),
+            };
+            least_elided_width(&noting, "Projects", style);
+            let directions = noting
+                .seen
+                .borrow()
+                .iter()
+                .filter(|(text, _)| text == "P\u{2026}")
+                .map(|(_, direction)| *direction)
+                .collect::<Vec<_>>();
+            assert_eq!(directions, [TextDirection::Auto]);
         });
     }
 
