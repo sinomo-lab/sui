@@ -3,7 +3,10 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use sui_core::{
@@ -19,8 +22,8 @@ use sui_runtime::{
     WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor,
 };
 use sui_text::{
-    FontStyle, FontWeight, PersistentTextLayout, TextAlign, TextDocument, TextLayoutRequest,
-    TextParagraph, TextSpan, TextStyle,
+    FontRegistry, FontStyle, FontWeight, PersistentTextLayout, TextAlign, TextDocument,
+    TextLayoutRequest, TextParagraph, TextSpan, TextStyle,
 };
 
 use super::style::{RichDocumentStyle, text_style_for_token};
@@ -466,8 +469,9 @@ pub struct RichDocumentView {
     state: RichDocumentViewState,
     registry: RichDocumentRendererRegistry,
     theme: WidgetTheme,
-    /// The theme the blocks were built with.
-    block_theme: DefaultTheme,
+    /// The theme the blocks were built with. They share it: a theme is
+    /// several kilobytes, and a document can have thousands of blocks.
+    block_theme: Rc<DefaultTheme>,
     /// What makes the document's style from its theme, and the style made.
     style_source: Option<StyleSource>,
     style: Rc<RichDocumentStyle>,
@@ -497,7 +501,7 @@ impl RichDocumentView {
             state: RichDocumentViewState::new(),
             registry: RichDocumentRendererRegistry::new(),
             theme: WidgetTheme::default(),
-            block_theme: DefaultTheme::default(),
+            block_theme: Rc::new(DefaultTheme::default()),
             style_source: None,
             style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
             highlighter: Rc::new(BasicSyntaxHighlighter),
@@ -699,9 +703,9 @@ impl RichDocumentView {
             Some(source) => source(theme),
             None => RichDocumentStyle::article(theme),
         };
-        if theme != self.block_theme || style != *self.style {
+        if theme != *self.block_theme || style != *self.style {
             // Blocks are built for one theme and style: start them over.
-            self.block_theme = theme;
+            self.block_theme = Rc::new(theme);
             self.style = Rc::new(style);
             self.blocks.clear();
             self.synced_revision = None;
@@ -765,7 +769,7 @@ impl RichDocumentView {
             renderer(RichDocumentRenderContext {
                 block: signal.clone(),
                 state: self.state.clone(),
-                theme: self.block_theme,
+                theme: *self.block_theme,
                 style: (*self.style).clone(),
             })
         } else {
@@ -773,7 +777,7 @@ impl RichDocumentView {
                 signal.clone(),
                 self.state.clone(),
                 Rc::clone(&text),
-                self.block_theme,
+                Rc::clone(&self.block_theme),
                 Rc::clone(&self.style),
                 Rc::clone(&self.highlighter),
                 self.on_link.clone(),
@@ -1342,12 +1346,14 @@ struct DefaultBlockView {
     block: Signal<RichDocumentBlock>,
     state: RichDocumentViewState,
     text_handle: Rc<RefCell<BlockTextHandle>>,
-    theme: DefaultTheme,
+    theme: Rc<DefaultTheme>,
     style: Rc<RichDocumentStyle>,
     highlighter: Rc<dyn RichSyntaxHighlighter>,
     layout: Option<PersistentTextLayout>,
     /// A table's cells, which each have a layout in place of `layout`.
     table: Option<TableLayout>,
+    /// What the text above was laid out from, while that still stands.
+    kept: Option<KeptLayout>,
     /// A list's markers, and the width of the column they are drawn in.
     list_markers: Vec<ListMarker>,
     list_column: f32,
@@ -1361,6 +1367,66 @@ struct DefaultBlockView {
     on_image: Option<StringAction>,
     image_resolver: Option<ImageResolver>,
     on_attachment: Option<BlockAction>,
+}
+
+/// What a block's text was laid out from, and what it came to.
+///
+/// A block that is measured again while all of this holds keeps its layout:
+/// it asks the text system for nothing and does not call the highlighter.
+/// A list's markers and their column follow from the block, the style and
+/// the fonts, so they hold while this does.
+struct KeptLayout {
+    /// The version of the block's signal, read before the block was. The
+    /// block is the same for as long as its signal is not written to.
+    version: u64,
+    /// The width the text was set in. Code keeps its lines whole and is
+    /// laid out without one.
+    width: Option<f32>,
+    scale_factor: f32,
+    /// The fonts of the layout context. While this refers to them, the
+    /// runtime moves to a new registry when a font is registered.
+    fonts: Weak<FontRegistry>,
+    style: Rc<RichDocumentStyle>,
+    theme: Rc<DefaultTheme>,
+    /// A code block's highlighter and the revision it had.
+    highlighter: Option<(Rc<dyn RichSyntaxHighlighter>, u64)>,
+    /// An extension block: its ID, whether it starts unfolded, and
+    /// whether it was unfolded.
+    unfolded: Option<(RichBlockId, bool, bool)>,
+    geometry: TextGeometry,
+}
+
+impl KeptLayout {
+    /// Whether what all of a document's text is laid out with is as it
+    /// was: the scale factor, the fonts, the style and the theme.
+    fn surroundings_hold(&self, block: &DefaultBlockView, ctx: &MeasureCtx) -> bool {
+        self.scale_factor.to_bits() == ctx.dpi().scale_factor.to_bits()
+            && std::ptr::eq(
+                self.fonts.as_ptr(),
+                Arc::as_ptr(ctx.layout().font_registry()),
+            )
+            && Rc::ptr_eq(&self.style, &block.style)
+            && (Rc::ptr_eq(&self.theme, &block.theme) || *self.theme == *block.theme)
+    }
+}
+
+/// What a block's size follows from once its text is laid out.
+#[derive(Clone, Copy)]
+struct TextGeometry {
+    /// The room the block keeps around its text: left, top, right, bottom.
+    insets: (f32, f32, f32, f32),
+    /// How wide and how deep the text came out.
+    text: Size,
+    /// Whether text wider than the block scrolls sideways.
+    sideways: bool,
+}
+
+impl TextGeometry {
+    /// The width the block has for its text.
+    fn available_width(&self, constraints: Constraints) -> f32 {
+        let (left, _, right, _) = self.insets;
+        (constraints.max.width - left - right).max(1.0)
+    }
 }
 
 /// A table as it is laid out: a text layout for each cell, in columns as
@@ -1403,7 +1469,7 @@ impl DefaultBlockView {
         block: Signal<RichDocumentBlock>,
         state: RichDocumentViewState,
         text_handle: Rc<RefCell<BlockTextHandle>>,
-        theme: DefaultTheme,
+        theme: Rc<DefaultTheme>,
         style: Rc<RichDocumentStyle>,
         highlighter: Rc<dyn RichSyntaxHighlighter>,
         on_link: Option<StringAction>,
@@ -1420,6 +1486,7 @@ impl DefaultBlockView {
             highlighter,
             layout: None,
             table: None,
+            kept: None,
             list_markers: Vec::new(),
             list_column: 0.0,
             copy_hovered: false,
@@ -1554,15 +1621,16 @@ impl DefaultBlockView {
             + LIST_MARKER_GAP;
     }
 
-    /// Lays out a table: its columns first, from what their cells need and
-    /// what the block has room for, then each cell's text within its column.
-    fn measure_table(
+    /// Lays out a table in `available_width`: its columns first, from what
+    /// their cells need and what the block has room for, then each cell's
+    /// text within its column. Returns how wide and deep the table came
+    /// out, and whether every cell has its layout.
+    fn lay_out_table(
         &mut self,
         ctx: &mut MeasureCtx,
-        constraints: Constraints,
-        kind: &RichDocumentBlockKind,
+        available_width: f32,
         table: &RichTable,
-    ) -> Size {
+    ) -> (Size, bool) {
         struct Pending<'a> {
             row: usize,
             column: usize,
@@ -1576,8 +1644,6 @@ impl DefaultBlockView {
             unchanged: bool,
         }
 
-        let (left, top, right, bottom) = self.text_insets(kind);
-        let available_width = (constraints.max.width - left - right).max(1.0);
         let column_gap = self.style.table_column_gap.max(0.0);
         let row_inset = self.style.table_row_inset.max(0.0);
         let (text, ranges) = table_text(table);
@@ -1603,7 +1669,7 @@ impl DefaultBlockView {
             for (column, (source, range)) in cells.iter().zip(cell_ranges).enumerate() {
                 let align = table.alignments.get(column).copied().unwrap_or_default();
                 let document =
-                    table_cell_document(source, row == 0, align, &self.style, self.theme);
+                    table_cell_document(source, row == 0, align, &self.style, *self.theme);
                 let kept = previous.remove(&(row, column));
                 let unchanged = kept
                     .as_ref()
@@ -1646,7 +1712,8 @@ impl DefaultBlockView {
         // line of text.
         let rows = table.rows.len() + 1;
         let mut row_heights = vec![self.style.body.line_height; rows];
-        let mut cells = Vec::with_capacity(pending.len());
+        let cell_count = pending.len();
+        let mut cells = Vec::with_capacity(cell_count);
         for cell in pending {
             let width = widths[cell.column];
             let layout = match cell.kept {
@@ -1699,20 +1766,183 @@ impl DefaultBlockView {
         shared.prefixes.clear();
         shared.layout = None;
         shared.pieces = cells.iter().map(|cell| cell.piece.clone()).collect();
-        shared.max_horizontal_offset = (table_width - available_width).max(0.0);
-        shared.horizontal_offset = shared.horizontal_offset.min(shared.max_horizontal_offset);
         self.layout = None;
+        let complete = cells.len() == cell_count;
         self.table = Some(TableLayout {
             cells,
             row_edges,
             width: table_width,
         });
+        (Size::new(table_width, table_height), complete)
+    }
+
+    /// Whether an extension block is unfolded.
+    fn is_unfolded(&self, block: RichBlockId, initially: bool) -> bool {
+        self.state
+            .inner
+            .borrow()
+            .expanded
+            .get(&block)
+            .copied()
+            .unwrap_or(initially)
+    }
+
+    /// What the kept layout came to, when everything it was laid out from
+    /// is as it was. `version` is the version of the block's signal.
+    fn kept_geometry(
+        &self,
+        ctx: &MeasureCtx,
+        version: u64,
+        constraints: Constraints,
+    ) -> Option<TextGeometry> {
+        let kept = self.kept.as_ref()?;
+        let available_width = kept.geometry.available_width(constraints);
+        let holds = kept.version == version
+            && kept
+                .width
+                .is_none_or(|width| width.to_bits() == available_width.to_bits())
+            && kept.surroundings_hold(self, ctx)
+            && kept
+                .highlighter
+                .as_ref()
+                .is_none_or(|(highlighter, revision)| {
+                    Rc::ptr_eq(highlighter, &self.highlighter)
+                        && *revision == self.highlighter.revision()
+                })
+            && kept.unfolded.is_none_or(|(block, initially, unfolded)| {
+                self.is_unfolded(block, initially) == unfolded
+            });
+        holds.then_some(kept.geometry)
+    }
+
+    /// The size of the block within `constraints` once its text is laid
+    /// out, and how far that text scrolls sideways there.
+    fn settle(&self, constraints: Constraints, geometry: TextGeometry) -> Size {
+        let (left, top, right, bottom) = geometry.insets;
+        let mut shared = self.text_handle.borrow_mut();
+        shared.max_horizontal_offset = if geometry.sideways {
+            (geometry.text.width - geometry.available_width(constraints)).max(0.0)
+        } else {
+            0.0
+        };
+        shared.horizontal_offset = shared.horizontal_offset.min(shared.max_horizontal_offset);
         let width = if constraints.max.width.is_finite() {
             constraints.max.width
         } else {
-            table_width + left + right
+            geometry.text.width + left + right
         };
-        constraints.clamp(Size::new(width, table_height + top + bottom))
+        constraints.clamp(Size::new(width, geometry.text.height + top + bottom))
+    }
+
+    /// Lays the block's text out, and keeps what it was laid out from.
+    fn lay_out(
+        &mut self,
+        ctx: &mut MeasureCtx,
+        block: &RichDocumentBlock,
+        version: u64,
+        constraints: Constraints,
+    ) -> Size {
+        // A table whose cells are laid out again keeps the layouts of those
+        // that are as they were, unless what they were laid out with is not.
+        let kept = self.kept.take();
+        if !kept.is_some_and(|kept| kept.surroundings_hold(self, ctx)) {
+            self.table = None;
+        }
+        self.sync_semantic_ids(block);
+        if matches!(block.kind, RichDocumentBlockKind::ThematicBreak) {
+            self.layout = None;
+            self.table = None;
+            let size = constraints.clamp(Size::new(constraints.max.width, 9.0));
+            let mut handle = self.text_handle.borrow_mut();
+            handle.text.clear();
+            handle.prefixes.clear();
+            handle.layout = None;
+            handle.pieces.clear();
+            return size;
+        }
+        let unfolded = match &block.kind {
+            RichDocumentBlockKind::Extension(extension) => Some((
+                block.id,
+                extension.initially_expanded,
+                self.is_unfolded(block.id, extension.initially_expanded),
+            )),
+            _ => None,
+        };
+        // Code alone is highlighted. The revision is read before the code
+        // is, so a highlighter that changes meanwhile is asked once more.
+        let code = matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. });
+        let highlighter = code.then(|| (Rc::clone(&self.highlighter), self.highlighter.revision()));
+        let sideways = scrolls_sideways(&block.kind);
+        let (geometry, complete) = if let RichDocumentBlockKind::Table(table) = &block.kind {
+            self.list_markers.clear();
+            self.list_column = 0.0;
+            let mut geometry = TextGeometry {
+                insets: self.text_insets(&block.kind),
+                text: Size::ZERO,
+                sideways,
+            };
+            let (text, complete) =
+                self.lay_out_table(ctx, geometry.available_width(constraints), table);
+            geometry.text = text;
+            (geometry, complete)
+        } else {
+            self.table = None;
+            self.sync_list_markers(ctx, block);
+            let document = block_document(
+                &block.kind,
+                *self.theme,
+                &self.style,
+                self.highlighter.as_ref(),
+                unfolded.is_some_and(|(.., unfolded)| unfolded),
+                self.list_column,
+            );
+            let text = document.plain_text();
+            let mut geometry = TextGeometry {
+                insets: self.text_insets(&block.kind),
+                text: Size::ZERO,
+                sideways,
+            };
+            let request = if sideways {
+                TextLayoutRequest::new(document)
+            } else {
+                TextLayoutRequest::new(document)
+                    .with_box_size(Size::new(geometry.available_width(constraints), 1.0))
+            };
+            let handle = self.layout.as_ref().map(PersistentTextLayout::handle);
+            self.layout = ctx
+                .layout()
+                .layout_document_persistent(handle, request)
+                .ok();
+            if let Some(layout) = &self.layout {
+                let measurement = layout.measurement();
+                geometry.text = Size::new(measurement.width, measurement.height);
+            }
+            let mut shared = self.text_handle.borrow_mut();
+            shared.text = text;
+            shared.prefixes = self
+                .list_markers
+                .iter()
+                .map(|marker| (marker.offset, format!("{} ", marker.text)))
+                .collect();
+            shared.layout = self.layout.clone();
+            shared.pieces.clear();
+            (geometry, self.layout.is_some())
+        };
+        // A layout the text system could not make is asked for again.
+        if complete {
+            self.kept = Some(KeptLayout {
+                version,
+                width: (!code).then_some(geometry.available_width(constraints)),
+                scale_factor: ctx.dpi().scale_factor,
+                fonts: Arc::downgrade(ctx.layout().font_registry()),
+                style: Rc::clone(&self.style),
+                theme: Rc::clone(&self.theme),
+                highlighter,
+                unfolded,
+                geometry,
+            });
+        }
+        self.settle(constraints, geometry)
     }
 
     /// Where the text layout starts in `bounds`, before it scrolls sideways.
@@ -1972,91 +2202,28 @@ impl Widget for DefaultBlockView {
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
-        let block = ctx.observe(&self.block);
+        // The version is read before the block. A block that is written to
+        // in between is laid out under the older version, and once more
+        // when its signal tells of the write.
+        let version = self.block.version();
         let _ = ctx.observe(&self.state.revision);
-        self.sync_semantic_ids(&block);
-        if matches!(block.kind, RichDocumentBlockKind::ThematicBreak) {
-            self.layout = None;
-            self.table = None;
-            let size = constraints.clamp(Size::new(constraints.max.width, 9.0));
-            let mut handle = self.text_handle.borrow_mut();
-            handle.text.clear();
-            handle.prefixes.clear();
-            handle.layout = None;
-            handle.pieces.clear();
-            return size;
-        }
-        if let RichDocumentBlockKind::Table(table) = &block.kind {
-            self.list_markers.clear();
-            self.list_column = 0.0;
-            return self.measure_table(ctx, constraints, &block.kind, table);
-        }
-        self.table = None;
-
-        let expanded = match &block.kind {
-            RichDocumentBlockKind::Extension(extension) => self
-                .state
-                .inner
-                .borrow()
-                .expanded
-                .get(&block.id)
-                .copied()
-                .unwrap_or(extension.initially_expanded),
-            _ => false,
-        };
-        self.sync_list_markers(ctx, &block);
-        let document = block_document(
-            &block.kind,
-            self.theme,
-            &self.style,
-            self.highlighter.as_ref(),
-            expanded,
-            self.list_column,
+        let kept = self.kept_geometry(ctx, version, constraints);
+        // The block is observed either way, and copied only to be laid out.
+        let mut changed = None;
+        ctx.observe_ref(
+            &self.block,
+            InvalidationKind::Measure,
+            |block: &RichDocumentBlock| {
+                if kept.is_none() {
+                    changed = Some(block.clone());
+                }
+            },
         );
-        let text = document.plain_text();
-        let (left, top, right, bottom) = self.text_insets(&block.kind);
-        let available_width = (constraints.max.width - left - right).max(1.0);
-        let request = if scrolls_sideways(&block.kind) {
-            TextLayoutRequest::new(document)
-        } else {
-            TextLayoutRequest::new(document).with_box_size(Size::new(available_width, 1.0))
+        let Some(geometry) = kept else {
+            let block = changed.unwrap_or_else(|| self.block.get());
+            return self.lay_out(ctx, &block, version, constraints);
         };
-        let handle = self.layout.as_ref().map(PersistentTextLayout::handle);
-        self.layout = ctx
-            .layout()
-            .layout_document_persistent(handle, request)
-            .ok();
-        let (measured_width, measured_height) = self
-            .layout
-            .as_ref()
-            .map(|layout| {
-                let measurement = layout.measurement();
-                (measurement.width, measurement.height)
-            })
-            .unwrap_or((0.0, 0.0));
-        let height = measured_height + top + bottom;
-        let width = if constraints.max.width.is_finite() {
-            constraints.max.width
-        } else {
-            measured_width + left + right
-        };
-        let size = constraints.clamp(Size::new(width, height));
-        let mut shared = self.text_handle.borrow_mut();
-        shared.text = text;
-        shared.prefixes = self
-            .list_markers
-            .iter()
-            .map(|marker| (marker.offset, format!("{} ", marker.text)))
-            .collect();
-        shared.layout = self.layout.clone();
-        shared.pieces.clear();
-        shared.max_horizontal_offset = if scrolls_sideways(&block.kind) {
-            (measured_width - available_width).max(0.0)
-        } else {
-            0.0
-        };
-        shared.horizontal_offset = shared.horizontal_offset.min(shared.max_horizontal_offset);
-        size
+        self.settle(constraints, geometry)
     }
 
     fn arrange(&mut self, _ctx: &mut ArrangeCtx, bounds: Rect) {
@@ -2105,7 +2272,7 @@ impl DefaultBlockView {
                     self.theme.surfaces.window_subtle,
                     self.theme.surfaces.border_subtle,
                 );
-                let label = code_header_language_text_style(self.theme);
+                let label = code_header_language_text_style(*self.theme);
                 ctx.draw_text(
                     Rect::new(
                         bounds.x() + CODE_INSET,
@@ -2130,7 +2297,7 @@ impl DefaultBlockView {
                         fill,
                     );
                 }
-                let mut action = code_header_action_text_style(self.theme);
+                let mut action = code_header_action_text_style(*self.theme);
                 let label = if self.copied_timer.is_some() {
                     action.color = self.theme.palette.success_soft_text;
                     "Copied"
@@ -5018,6 +5185,10 @@ mod tests {
         assert_eq!(measures.get(), initial_measures);
     }
 }
+
+#[cfg(test)]
+#[path = "layout_reuse_tests.rs"]
+mod layout_reuse_tests;
 
 #[cfg(test)]
 mod theme_scope_tests {

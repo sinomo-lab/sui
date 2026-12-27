@@ -37,6 +37,16 @@ retaining the completed prefix. This preserves widget identity, persistent
 text-layout handles, structured-block expansion, and selection anchors across
 normal append-only updates.
 
+A built-in block also keeps its text layout from one measure to the next. A
+block that is measured again, because a widget above it asked for a layout, a
+container probed its size or the selection changed, asks the text system for
+nothing while all of the following are as they were: the block's content, the
+width it is set in, the view's style and theme, the window's scale factor,
+the registered fonts, and for an extension block whether it is unfolded. Code
+is laid out without a width, so a code block keeps its layout at any width. A
+block renderer of your own is your widget and decides this for itself; see
+[Measurement and Arrangement](custom-widgets.md#measurement-and-arrangement).
+
 ## Model and streaming contract
 
 `RichDocumentModel` supports three update paths:
@@ -286,6 +296,38 @@ let view = RichDocumentView::new(document).syntax_highlighter(
 The highlighter is synchronous and should return cached or inexpensive data.
 Run expensive parsing outside the widget lifecycle and expose its current
 result through a lightweight implementation.
+
+A code block calls the highlighter when it lays its code out: for new code or
+another language, and when the style, the theme, the scale factor or the
+fonts change. It does not call it each time the block is measured. If the
+same code can be highlighted differently later, for example once a grammar
+has loaded, implement `RichSyntaxHighlighter::revision` and ask for a measure
+of the view when it changes. The view calls the highlighter again for every
+code block whose revision is no longer the one it was highlighted under. The
+revision is read on every measure of a code block, so return a stored number.
+
+```rust,no_run
+# use sui::prelude::*;
+# use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+struct Grammars {
+    /// Counts the grammars that have finished loading.
+    loaded: Arc<AtomicU64>,
+}
+
+impl RichSyntaxHighlighter for Grammars {
+    fn highlight(&self, _language: Option<&str>, _source: &str) -> Vec<RichSyntaxSpan> {
+        // What the grammars loaded so far tell apart.
+        Vec::new()
+    }
+
+    fn revision(&self) -> u64 {
+        self.loaded.load(Ordering::Relaxed)
+    }
+}
+```
+
+A closure is a highlighter of revision `0`: one that always gives the same
+answer for the same code.
 
 ## Structured and extensible blocks
 

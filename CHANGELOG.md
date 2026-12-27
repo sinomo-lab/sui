@@ -6,6 +6,24 @@ Versioning, with the usual expectation that the API may change during the
 
 ## [Unreleased]
 
+### Rich documents
+
+- A block of a `RichDocumentView` keeps its text layout from one measure to
+  the next. A block that is measured again asks the text system for nothing
+  while its content, its width, the document's style and theme, the window's
+  scale factor and the registered fonts are as they were. Until now it built
+  its text again and looked its layout up on every measure: when a widget
+  above it asked for a layout, when a container probed its size, and when
+  the selection changed. A code block is laid out without a width and keeps
+  its layout at any width.
+- `RichSyntaxHighlighter::revision` tells a view when the same code can be
+  highlighted differently than before, for example once a grammar has
+  loaded. A code block now calls its highlighter when it lays its code out
+  again, and no longer each time it is measured, so a highlighter whose
+  answers change over time returns a new revision and asks for a measure of
+  the view. The default revision is `0`, which suits a highlighter that
+  always answers the same for the same code.
+
 ### Custom widgets
 
 - `LayoutContext::font_registry` is new: it returns the fonts that a measure
