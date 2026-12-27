@@ -1372,9 +1372,11 @@ pub trait RichSyntaxHighlighter {
     /// A code block keeps its text layout, and does not call
     /// [`highlight`](Self::highlight) again, while its code, this number and
     /// the rest of what it was laid out from are unchanged. The number is
-    /// read each time a code block is measured, so return a stored value.
-    /// Changing it does not by itself ask for a layout: request a measure of
-    /// the view, or of the window, when it changes.
+    /// read each time the view or one of its code blocks is measured, so
+    /// return a stored value. Changing it does not by itself ask for a
+    /// layout: request a measure of the view, or of the window, when it
+    /// changes. The view then measures its blocks again, and every code
+    /// block that was highlighted under another revision lays out again.
     ///
     /// The default is `0`: a highlighter that always answers the same for
     /// the same code needs no revision.

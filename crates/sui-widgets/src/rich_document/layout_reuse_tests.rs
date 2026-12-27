@@ -28,8 +28,8 @@ use sui_text::{BUNDLED_NOTO_SANS_REGULAR_FONT, PersistentTextLayout, TextFlowDir
 
 use super::{
     BlockTextHandle, CODE_INSET, DefaultBlockView, RichBlockId, RichDocumentBlock,
-    RichDocumentBlockKind, RichDocumentModel, RichDocumentStyle, RichDocumentView,
-    RichDocumentViewState, RichSyntaxHighlighter, RichSyntaxSpan,
+    RichDocumentBlockKind, RichDocumentModel, RichDocumentRendererRegistry, RichDocumentStyle,
+    RichDocumentView, RichDocumentViewState, RichSyntaxHighlighter, RichSyntaxSpan,
 };
 use crate::{
     BasicSyntaxHighlighter, DefaultTheme, RichAttachment, RichExtensionBlock, RichSyntaxTokenKind,
@@ -56,6 +56,9 @@ const PARAGRAPH_AND_TABLE: &str = "A paragraph\n\n| Name | Qty |\n|--|--:|\n| Bo
 const WINDOW: Size = Size::new(320.0, 240.0);
 /// A root that gets this event asks for a measure of its whole window.
 const MEASURE_WINDOW: &str = "layout-reuse.measure-window";
+/// A root that gets this event asks for a measure of the view it holds,
+/// and of nothing above it.
+const MEASURE_VIEW: &str = "layout-reuse.measure-view";
 
 type BlockEdit = Box<dyn FnOnce(&mut DefaultBlockView)>;
 
@@ -110,12 +113,15 @@ struct Stage {
 
 impl Widget for Stage {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if matches!(event, Event::Custom(custom) if custom.kind == MEASURE_WINDOW) {
-            ctx.request(InvalidationRequest::new(
-                InvalidationTarget::Window(ctx.window_id()),
-                InvalidationKind::Measure,
-            ));
-        }
+        let Event::Custom(custom) = event else {
+            return;
+        };
+        let target = match (custom.kind.as_str(), &self.subject) {
+            (MEASURE_WINDOW, _) => InvalidationTarget::Window(ctx.window_id()),
+            (MEASURE_VIEW, Subject::View(view)) => InvalidationTarget::Widget(view.id()),
+            _ => return,
+        };
+        ctx.request(InvalidationRequest::new(target, InvalidationKind::Measure));
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
@@ -957,6 +963,73 @@ fn a_highlighter_revision_lays_out_again() {
     assert_eq!(highlighter.calls.get(), highlighted + 1);
     assert_eq!(window.measured_again().asked, NOTHING);
     assert_eq!(highlighter.calls.get(), highlighted + 1);
+}
+
+// A measure that is asked of the view alone reads a new revision too. The
+// view keeps the measurements of its blocks, so its blocks are not measured
+// for it otherwise.
+#[test]
+fn a_highlighter_revision_is_read_when_the_view_is_measured() {
+    // A block of the application's own, which counts how often it is
+    // measured.
+    struct Counted(Rc<Cell<usize>>);
+    impl Widget for Counted {
+        fn measure(&mut self, _: &mut MeasureCtx, constraints: Constraints) -> Size {
+            self.0.set(self.0.get() + 1);
+            constraints.clamp(Size::new(40.0, 20.0))
+        }
+    }
+    let measures = Rc::new(Cell::new(0));
+    let registry = RichDocumentRendererRegistry::new();
+    registry.register("extension:counted", {
+        let measures = Rc::clone(&measures);
+        move |_| Counted(Rc::clone(&measures))
+    });
+    let highlighter = CountingHighlighter::default();
+    let model = RichDocumentModel::new();
+    model.append_extension(RichExtensionBlock::new("counted", "Counted"));
+    model.append_markdown("```rust\nlet n = 1;\n```\n\nA paragraph");
+    let view = RichDocumentView::new(model.clone())
+        .renderer_registry(registry)
+        .syntax_highlighter(highlighter.clone());
+    let (mut window, _) = Window::view(view);
+    let highlighted = highlighter.calls.get();
+    let measured = measures.get();
+
+    // With the revision it had, the view keeps its blocks: none of them
+    // is measured.
+    window.send(Event::Custom(CustomEvent::new(MEASURE_VIEW)));
+    assert_eq!(window.frame().asked, NOTHING);
+    assert_eq!(highlighter.calls.get(), highlighted);
+    assert_eq!(measures.get(), measured);
+
+    // A new revision asks for no layout by itself, and a block that changes
+    // has the view measured without its other blocks.
+    highlighter.revision.set(1);
+    assert_eq!(window.frame().asked, NOTHING);
+    model.append_markdown(" grows");
+    assert_eq!(
+        window.frame().asked,
+        Asked {
+            layouts: 1,
+            shaped: 1
+        }
+    );
+    assert_eq!(highlighter.calls.get(), highlighted);
+
+    // The view is asked to measure: the code block is highlighted again,
+    // and it alone asks the text system.
+    window.send(Event::Custom(CustomEvent::new(MEASURE_VIEW)));
+    assert_eq!(window.frame().asked.layouts, 1);
+    assert_eq!(highlighter.calls.get(), highlighted + 1);
+    assert!(measures.get() > measured);
+
+    // From then on the view keeps its blocks again.
+    let measured = measures.get();
+    window.send(Event::Custom(CustomEvent::new(MEASURE_VIEW)));
+    assert_eq!(window.frame().asked, NOTHING);
+    assert_eq!(highlighter.calls.get(), highlighted + 1);
+    assert_eq!(measures.get(), measured);
 }
 
 // A change of the selection shapes nothing and calls the highlighter not at

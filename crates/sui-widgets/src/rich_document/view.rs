@@ -305,6 +305,9 @@ struct BlockTextHandle {
     /// document's touch pans and hit tests see what the block draws.
     horizontal_offset: f32,
     max_horizontal_offset: f32,
+    /// The revision the highlighter had when a code block last asked it,
+    /// shared so the view can tell that the highlighter has a newer one.
+    highlighted: Option<u64>,
 }
 
 impl BlockTextHandle {
@@ -319,6 +322,7 @@ impl BlockTextHandle {
             prefixes: Vec::new(),
             horizontal_offset: 0.0,
             max_horizontal_offset: 0.0,
+            highlighted: None,
         }
     }
 
@@ -444,6 +448,8 @@ struct RetainedBlock {
     gap_before: f32,
     measured_height: f32,
     custom: bool,
+    /// Whether the block is code that the view's highlighter colours.
+    highlighted: bool,
     key: String,
     value: Signal<RichDocumentBlock>,
     pod: WidgetPod,
@@ -765,6 +771,7 @@ impl RichDocumentView {
         let text = Rc::new(RefCell::new(BlockTextHandle::new(id)));
         let renderer = self.registry.renderer(&key);
         let custom = renderer.is_some();
+        let highlighted = !custom && key == "code-block";
         let pod = if let Some(renderer) = renderer {
             renderer(RichDocumentRenderContext {
                 block: signal.clone(),
@@ -791,6 +798,7 @@ impl RichDocumentView {
             gap_before: 0.0,
             measured_height: 0.0,
             custom,
+            highlighted,
             key,
             value: signal,
             pod,
@@ -809,7 +817,12 @@ impl RichDocumentView {
         self.sync_blocks();
         // Each retained block observes its own signal. A change to the
         // document's order alone does not invalidate its siblings' sizes.
-        ctx.retain_child_measurements();
+        // A highlighter is no signal: when it has another revision than
+        // the one a code block was highlighted under, a measure of the
+        // view measures its blocks again, and the code blocks lay out.
+        if !self.highlighting_is_stale() {
+            ctx.retain_child_measurements();
+        }
         let child_constraints =
             Constraints::new(Size::ZERO, Size::new(constraints.max.width, f32::INFINITY));
         let mut width = 0.0_f32;
@@ -834,6 +847,20 @@ impl RichDocumentView {
             }
         }
         constraints.clamp(Size::new(width, height))
+    }
+
+    /// Whether the highlighter has another revision than the one that
+    /// some code block was last highlighted under.
+    fn highlighting_is_stale(&self) -> bool {
+        let revision = self.highlighter.revision();
+        self.blocks.iter().any(|block| {
+            block.highlighted
+                && block
+                    .text
+                    .borrow()
+                    .highlighted
+                    .is_some_and(|seen| seen != revision)
+        })
     }
 
     fn index_of(&self, id: RichBlockId) -> Option<usize> {
@@ -1872,6 +1899,8 @@ impl DefaultBlockView {
         // is, so a highlighter that changes meanwhile is asked once more.
         let code = matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. });
         let highlighter = code.then(|| (Rc::clone(&self.highlighter), self.highlighter.revision()));
+        self.text_handle.borrow_mut().highlighted =
+            highlighter.as_ref().map(|(_, revision)| *revision);
         let sideways = scrolls_sideways(&block.kind);
         let (geometry, complete) = if let RichDocumentBlockKind::Table(table) = &block.kind {
             self.list_markers.clear();
