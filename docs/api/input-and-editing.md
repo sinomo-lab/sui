@@ -137,8 +137,16 @@ Only the painted text changes:
   text. Size and baseline of the field stay the same.
 - A focused field shows and scrolls the whole value, as it does without the
   option. The shortened value comes back when the focus leaves, also when the
-  window loses it. To show an unfinished edit whole during that time, set
-  `text_overflow(TextOverflow::Clip)` for as long.
+  window loses it, and an edit that is not finished is shortened with it.
+- The option is set when the field is built. A field in the tree has no
+  setter for it. A widget of your own that holds the `TextInput` can build it
+  anew to show the whole value for a time, and ask for a paint:
+
+  ```rust
+  let input = std::mem::replace(&mut self.input, TextInput::new(""));
+  self.input = input.text_overflow(TextOverflow::Clip);
+  ctx.request_paint();
+  ```
 - A press puts the caret at the character that was pressed, and a press on a
   "…" at the nearest end of the text beside it. The whole value then shows,
   scrolled so that the letters that were shown stay where they were, as far

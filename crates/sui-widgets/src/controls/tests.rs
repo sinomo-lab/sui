@@ -6712,24 +6712,28 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
 }
 
 const CUT_AT_START_KIND: &str = "cut-at-start";
+const SHOW_WHOLE_KIND: &str = "show-whole";
 
 /// A widget that owns a text input and, when told to, tells it to leave out
-/// the start of its value: what an application does that keeps the field as
-/// a part of its own widget and builds it anew.
+/// the start of its value, or to show the whole of it: what an application
+/// does that keeps the field as a part of its own widget and builds it anew.
 struct OwnsField {
     field: TextInput,
 }
 
 impl Widget for OwnsField {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if let Event::Custom(custom) = event
-            && custom.kind == CUT_AT_START_KIND
-        {
-            let field = std::mem::replace(&mut self.field, TextInput::new(""));
-            self.field = field.elision(Elision::PATH);
-            ctx.request_paint();
-            ctx.set_handled();
-        }
+        let Event::Custom(custom) = event else {
+            return;
+        };
+        let field = std::mem::replace(&mut self.field, TextInput::new(""));
+        self.field = match custom.kind.as_str() {
+            CUT_AT_START_KIND => field.elision(Elision::PATH),
+            SHOW_WHOLE_KIND => field.text_overflow(TextOverflow::Clip),
+            _ => field,
+        };
+        ctx.request_paint();
+        ctx.set_handled();
     }
 
     fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
@@ -6781,6 +6785,11 @@ fn a_shortened_value_follows_a_changed_elision() -> Result<()> {
         end.starts_with('/') && LONG_PATH.ends_with(end),
         "{after:?}"
     );
+
+    // Built anew to cut its value at the edge, the field shows all of it,
+    // which is what the guide tells a widget with a field of its own to do.
+    runtime.handle_event(window_id, Event::Custom(CustomEvent::new(SHOW_WHOLE_KIND)))?;
+    assert_eq!(shown_text(&runtime.render(window_id)?), LONG_PATH);
     Ok(())
 }
 
