@@ -523,7 +523,7 @@ pub fn paint_text(
 /// the label would lose its last word, or its last letter, to a second
 /// line. So the label wraps at [`FIT_TOLERANCE`] more than the slot's
 /// width, which a label too wide for the slot still exceeds.
-pub(crate) fn paint_label(
+pub(crate) fn paint_measured_label(
     ctx: &mut PaintCtx,
     slot: Rect,
     text: &str,

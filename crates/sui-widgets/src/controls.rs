@@ -21,8 +21,9 @@ use crate::{
     text_align::{
         ElidedLine, Elision, FIT_TOLERANCE, HorizontalTextAlignmentMode, TextOverflow,
         VerticalAlign, aligned_text_rect_for_layout, aligned_text_rect_for_layout_with_mode,
-        aligned_text_rect_for_text, alignment_fraction, centered_line_baseline, paint_label,
-        paint_text, paint_text_line, paragraph_first_baseline, paragraph_origin,
+        aligned_text_rect_for_text, alignment_fraction, centered_line_baseline,
+        paint_measured_label, paint_text, paint_text_line, paragraph_first_baseline,
+        paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -2261,7 +2262,7 @@ impl Widget for Button {
             color: visuals.label_color,
             ..text_style
         };
-        paint_label(ctx, label_slot, &self.label, &paint_style, label_alignment);
+        paint_measured_label(ctx, label_slot, &self.label, &paint_style, label_alignment);
         ctx.pop_clip();
     }
 

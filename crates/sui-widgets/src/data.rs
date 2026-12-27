@@ -39,7 +39,7 @@ use crate::{
     containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
     text_align::{
-        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_label, paint_text,
+        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_measured_label, paint_text,
         paint_text_line, vertically_centered_text_rect_y,
     },
 };
@@ -6483,7 +6483,7 @@ impl Widget for Breadcrumb {
                     TextAlign::Start,
                 );
             } else {
-                paint_label(ctx, label_rect, &item.label, &style, TextAlign::Start);
+                paint_measured_label(ctx, label_rect, &item.label, &style, TextAlign::Start);
             }
             ctx.pop_clip();
 
