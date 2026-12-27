@@ -130,20 +130,37 @@ fn layout_prepared_paragraph(
     if style.wrap == TextWrap::NoWrap && starts_against_its_direction(&prepared.shape) {
         // Cosmic's unwrapped line gives a first run that reads against the
         // paragraph an empty range, and so leaves it out: the digits of
-        // "2024" before a Hebrew word. Its line breaker keeps the run, and
-        // breaks no line that has the room the paragraph takes unbroken.
+        // "2024" before a Hebrew word. Its line breaker keeps the run. With
+        // no width to break at it breaks nothing, where a width taken from a
+        // measured line can be a rounding step less than the breaker's own
+        // sum. So the line is laid out without a width and then moved to
+        // where cosmic puts an unwrapped line in the box.
         break_lines(prepared, None, Wrap::WordOrGlyph);
         if let Some(box_width) = width {
-            let unbroken = prepared.lines.iter().map(|line| line.w).fold(0.0, f32::max);
-            let room = box_width.max(unbroken);
-            break_lines(prepared, Some(room), Wrap::WordOrGlyph);
-            if prepared.shape.rtl && room > box_width {
-                // An unwrapped line starts at the edge of its box and leaves
-                // it on the far side. Cosmic started this one at the edge of
-                // the room it was given.
-                let overhang = room - box_width;
-                for glyph in prepared.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
-                    glyph.x -= overhang;
+            let rtl = prepared.shape.rtl;
+            let align = map_align(style.align, style.direction).unwrap_or(if rtl {
+                Align::Right
+            } else {
+                Align::Left
+            });
+            // Without a width a line starts at the edge of the widest one.
+            let widest = prepared.lines.iter().map(|line| line.w).fold(0.0, f32::max);
+            for line in &mut prepared.lines {
+                // A line wider than its box starts at the edge of the box and
+                // leaves it on the far side.
+                let spare = (box_width - line.w).max(0.0);
+                let inset = match (align, rtl) {
+                    (Align::Left, true) | (Align::Right, false) | (Align::End, _) => spare,
+                    (Align::Center, _) => spare / 2.0,
+                    (Align::Left, false) | (Align::Right, true) | (Align::Justified, _) => 0.0,
+                };
+                let shift = if rtl {
+                    box_width - inset - widest
+                } else {
+                    inset
+                };
+                for glyph in &mut line.glyphs {
+                    glyph.x += shift;
                 }
             }
         }

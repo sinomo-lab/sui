@@ -228,113 +228,140 @@ fn alignment_and_wrapping_reuse_shapes_but_recompute_line_geometry() {
 fn an_unwrapped_paragraph_keeps_a_first_run_that_reads_against_it() {
     // Digits read left to right, also before the Hebrew or Arabic word that
     // makes the paragraph read right to left.
+    const ALIGNMENTS: [TextAlign; 6] = [
+        TextAlign::Start,
+        TextAlign::Left,
+        TextAlign::Center,
+        TextAlign::Right,
+        TextAlign::End,
+        TextAlign::Justified,
+    ];
     let system = TextSystem::with_bundled_fonts();
     let fonts = FontRegistry::new();
-    for text in [
-        "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
-        "12 \u{635}\u{648}\u{631}",
-        "\u{662}\u{660}\u{662}\u{664} \u{635}\u{648}\u{631}",
-        // A paragraph that starts as it reads, for comparison.
-        "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} 2024",
-    ] {
-        let layout = |wrap: TextWrap, width: Option<f32>, align: TextAlign| {
-            let mut document = TextDocument::from_plain_text(text, TextStyle::default());
-            document.paragraphs[0].style.wrap = wrap;
-            document.paragraphs[0].style.align = align;
-            let mut request = TextLayoutRequest::new(document);
-            if let Some(width) = width {
-                request = request.with_box_size(Size::new(width, f32::INFINITY));
-            }
-            let size = system
-                .measure_document_size(request.clone(), &fonts)
-                .unwrap();
-            let layout = system.layout_document(request, &fonts).unwrap();
-            assert_eq!(
-                size,
-                Size::new(layout.measurement().width, layout.measurement().height),
-                "{text:?}"
-            );
-            layout
-        };
-        // Where each part of the text is drawn.
-        let clusters = |layout: &crate::TextLayout| {
-            layout
-                .clusters()
-                .iter()
-                .map(|cluster| (cluster.byte_range.clone(), cluster.rect))
-                .collect::<Vec<_>>()
-        };
-        let one_whole_line = |layout: &crate::TextLayout| {
-            assert_eq!(layout.lines().len(), 1, "{text:?}");
-            assert_eq!(layout.lines()[0].byte_range, 0..text.len(), "{text:?}");
-            assert_eq!(
-                layout.lines()[0].direction,
-                crate::TextFlowDirection::RightToLeft,
-                "{text:?}"
-            );
-            let mut shown = vec![false; text.len()];
-            for cluster in layout.clusters() {
-                shown[cluster.byte_range.clone()].fill(true);
-            }
-            assert!(shown.iter().all(|shown| *shown), "{text:?}: {shown:?}");
-        };
-
-        // Without a box the line is the one the line breaker makes when it
-        // has no width to break at.
-        let broken = layout(TextWrap::Word, None, TextAlign::Start);
-        let unwrapped = layout(TextWrap::NoWrap, None, TextAlign::Start);
-        one_whole_line(&broken);
-        one_whole_line(&unwrapped);
-        assert_eq!(clusters(&unwrapped), clusters(&broken), "{text:?}");
-        assert_eq!(unwrapped.measurement(), broken.measurement(), "{text:?}");
-        let natural = broken.measurement().width;
-
-        // In a box with room to spare it is that line too, wherever the box
-        // puts it.
-        for align in [
-            TextAlign::Start,
-            TextAlign::Left,
-            TextAlign::Center,
-            TextAlign::Right,
-            TextAlign::End,
+    // Sizes at which a width takes every bit it has, 12 px among them.
+    for font_size in [11.0, 12.0, 13.0, 14.0, 15.3, 22.0, 24.0] {
+        for text in [
+            "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
+            "12 \u{635}\u{648}\u{631}",
+            "\u{662}\u{660}\u{662}\u{664} \u{635}\u{648}\u{631}",
+            // A paragraph that starts as it reads, for comparison.
+            "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} 2024",
         ] {
-            let roomy = Some(natural + 40.0);
-            let unwrapped = layout(TextWrap::NoWrap, roomy, align);
-            one_whole_line(&unwrapped);
-            assert_eq!(
-                clusters(&unwrapped),
-                clusters(&layout(TextWrap::Word, roomy, align)),
-                "{text:?} aligned {align:?}"
-            );
-        }
+            let case = format!("{text:?} at {font_size} px");
+            let layout = |wrap: TextWrap, width: Option<f32>, align: TextAlign| {
+                let style = TextStyle {
+                    font_size,
+                    ..TextStyle::default()
+                };
+                let mut document = TextDocument::from_plain_text(text, style);
+                document.paragraphs[0].style.wrap = wrap;
+                document.paragraphs[0].style.align = align;
+                let mut request = TextLayoutRequest::new(document);
+                if let Some(width) = width {
+                    request = request.with_box_size(Size::new(width, f32::INFINITY));
+                }
+                let size = system
+                    .measure_document_size(request.clone(), &fonts)
+                    .unwrap();
+                let layout = system.layout_document(request, &fonts).unwrap();
+                assert_eq!(
+                    size,
+                    Size::new(layout.measurement().width, layout.measurement().height),
+                    "{case}"
+                );
+                layout
+            };
+            // Where each part of the text is drawn.
+            let clusters = |layout: &crate::TextLayout| {
+                layout
+                    .clusters()
+                    .iter()
+                    .map(|cluster| (cluster.byte_range.clone(), cluster.rect))
+                    .collect::<Vec<_>>()
+            };
+            let one_whole_line = |layout: &crate::TextLayout, case: &str| {
+                assert_eq!(layout.lines().len(), 1, "{case}");
+                assert_eq!(layout.lines()[0].byte_range, 0..text.len(), "{case}");
+                assert_eq!(
+                    layout.lines()[0].direction,
+                    crate::TextFlowDirection::RightToLeft,
+                    "{case}"
+                );
+                let mut shown = vec![false; text.len()];
+                for cluster in layout.clusters() {
+                    shown[cluster.byte_range.clone()].fill(true);
+                }
+                assert!(shown.iter().all(|shown| *shown), "{case}: {shown:?}");
+            };
+            // The same line as `whole`, moved `by` to the right.
+            let same_line_moved =
+                |layout: &crate::TextLayout, whole: &crate::TextLayout, by: f32, case: &str| {
+                    for (moved, whole) in clusters(layout).iter().zip(clusters(whole)) {
+                        assert_eq!(moved.0, whole.0, "{case}");
+                        assert!(
+                            (moved.1.x() - (whole.1.x() + by)).abs() < 0.01,
+                            "{case}: {moved:?} against {whole:?} moved by {by}"
+                        );
+                    }
+                };
 
-        // A box too narrow for it does not break it. The line starts at the
-        // right edge of the box and leaves the box on the left.
-        let narrow = natural - 30.0;
-        let overflowing = layout(TextWrap::NoWrap, Some(narrow), TextAlign::Start);
-        one_whole_line(&overflowing);
-        assert_eq!(overflowing.measurement().width, natural, "{text:?}");
-        let left = overflowing
-            .clusters()
-            .iter()
-            .map(|cluster| cluster.rect.x())
-            .fold(f32::INFINITY, f32::min);
-        let right = overflowing
-            .clusters()
-            .iter()
-            .map(|cluster| cluster.rect.max_x())
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert!(
-            (right - narrow).abs() < 0.01,
-            "{text:?}: {right} in {narrow}"
-        );
-        assert!((left + 30.0).abs() < 0.01, "{text:?}: {left} in {narrow}");
-        for (shifted, whole) in clusters(&overflowing).iter().zip(clusters(&unwrapped)) {
-            assert_eq!(shifted.0, whole.0, "{text:?}");
-            assert!(
-                (shifted.1.x() - (whole.1.x() - 30.0)).abs() < 0.01,
-                "{text:?}: {shifted:?} against {whole:?}"
-            );
+            // Without a box the line is the one the line breaker makes when
+            // it has no width to break at.
+            let broken = layout(TextWrap::Word, None, TextAlign::Start);
+            let unwrapped = layout(TextWrap::NoWrap, None, TextAlign::Start);
+            one_whole_line(&broken, &case);
+            one_whole_line(&unwrapped, &case);
+            assert_eq!(clusters(&unwrapped), clusters(&broken), "{case}");
+            assert_eq!(unwrapped.measurement(), broken.measurement(), "{case}");
+            let natural = broken.measurement().width;
+
+            for align in ALIGNMENTS {
+                let case = format!("{case}, aligned {align:?}");
+
+                // In a box with room to spare it is that line too, wherever
+                // the box puts it.
+                let roomy = Some(natural + 40.0);
+                let in_room = layout(TextWrap::NoWrap, roomy, align);
+                one_whole_line(&in_room, &case);
+                for (placed, wrapped) in
+                    clusters(&in_room)
+                        .iter()
+                        .zip(clusters(&layout(TextWrap::Word, roomy, align)))
+                {
+                    assert_eq!(placed.0, wrapped.0, "{case}");
+                    assert!(
+                        (placed.1.x() - wrapped.1.x()).abs() < 0.01,
+                        "{case}: {placed:?} against {wrapped:?}"
+                    );
+                }
+
+                // A box as wide as the line was measured, which is the box a
+                // widget gives its label, holds the line where it was.
+                let fitted = layout(TextWrap::NoWrap, Some(unwrapped.measurement().width), align);
+                one_whole_line(&fitted, &format!("{case}, in its own width"));
+                same_line_moved(&fitted, &unwrapped, 0.0, &case);
+
+                // A box too narrow for it does not break it. The line starts
+                // at the right edge of the box and leaves the box on the
+                // left.
+                for narrow in [natural - 30.0, 40.0_f32.min(natural - 1.0)] {
+                    let case = format!("{case}, in {narrow}");
+                    let overflowing = layout(TextWrap::NoWrap, Some(narrow), align);
+                    one_whole_line(&overflowing, &case);
+                    assert!(
+                        (overflowing.measurement().width - natural).abs() < 0.01,
+                        "{case}: {} wide",
+                        overflowing.measurement().width
+                    );
+                    let right = overflowing
+                        .clusters()
+                        .iter()
+                        .map(|cluster| cluster.rect.max_x())
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    assert!((right - narrow).abs() < 0.01, "{case}: ends at {right}");
+                    same_line_moved(&overflowing, &unwrapped, narrow - natural, &case);
+                }
+            }
         }
     }
 }
