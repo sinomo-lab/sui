@@ -31,7 +31,7 @@ use crate::overlay::OverlaySide;
 use crate::overlay::place_overlay;
 use crate::paint_theme_shadow;
 use crate::resolve_widget_hdr_style;
-use crate::text_align::{Paragraph, VerticalAlign, paint_text, paint_text_line};
+use crate::text_align::{FIT_TOLERANCE, Paragraph, VerticalAlign, paint_text, paint_text_line};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -854,16 +854,26 @@ impl Widget for TooltipOverlay {
         ctx.fill(tail, theme.surfaces.tooltip);
         let text_slot = inset_rect(bubble, metrics.tooltip_padding);
         ctx.push_clip_rect(text_slot);
-        // The bubble is as wide as its text and its padding. Wrapping the
-        // text again in what is left when the padding comes off could break
-        // a line that was measured whole.
-        if let Some(paragraph) = &state.paragraph {
-            paragraph.paint_with_color(
-                ctx,
-                text_slot,
-                VerticalAlign::Center,
-                theme.surfaces.tooltip_text,
-            );
+        match &state.paragraph {
+            // The bubble is as wide as its text and its padding. Wrapping
+            // the text again in what is left when the padding comes off
+            // could break a line that was measured whole.
+            Some(paragraph) if paragraph.size().width <= text_slot.width() + FIT_TOLERANCE => {
+                paragraph.paint_with_color(
+                    ctx,
+                    text_slot,
+                    VerticalAlign::Center,
+                    theme.surfaces.tooltip_text,
+                );
+            }
+            // A window narrower than the text made the bubble narrower too.
+            // The text wraps in what the bubble has, so that it ends at a
+            // word and not inside a letter.
+            _ => {
+                let text_style =
+                    text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
+                paint_text(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
+            }
         }
         ctx.pop_clip();
     }

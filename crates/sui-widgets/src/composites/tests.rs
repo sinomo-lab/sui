@@ -8909,6 +8909,58 @@ fn tooltip_text_preserves_tall_measurement_in_padded_bubble() -> Result<(), Stri
 }
 
 #[test]
+fn a_tooltip_narrower_than_its_text_wraps_it() -> Result<(), String> {
+    let theme = DefaultTheme::default();
+    // One line far wider than the window, which makes the bubble as wide as
+    // it can be, and a short one that keeps its measured width.
+    let long = "Sends the message to everyone in the channel and keeps a copy of it in the drafts";
+    let short = "Sends the message";
+    for (text, wraps) in [(long, true), (short, false)] {
+        let (mut runtime, window_id) = build_runtime(
+            crate::SizedBox::new()
+                .size(Size::new(320.0, 200.0))
+                .child(crate::Padding::all(
+                    16.0,
+                    crate::Tooltip::new(
+                        text,
+                        crate::Button::new("Hover for shortcuts").min_width(180.0),
+                    )
+                    .placement(super::TooltipPlacement::Below)
+                    .theme(theme),
+                )),
+        );
+        hover_tooltip_trigger(&mut runtime, window_id)?;
+        let output = runtime
+            .render(window_id)
+            .map_err(|error| error.to_string())?;
+        let bubble = output
+            .semantics
+            .iter()
+            .find(|node| node.role == SemanticsRole::Tooltip && node.name.as_deref() == Some(text))
+            .expect("tooltip semantics present")
+            .bounds;
+        assert!(
+            bubble.x() >= 0.0 && bubble.max_x() <= output.frame.viewport.width,
+            "{bubble:?} stays in the window"
+        );
+        let text_slot = super::inset_rect(bubble, theme.metrics.tooltip_padding);
+        let layout = text_layout_for(&output, text);
+        // No line is wider than the bubble has room for, so none is cut
+        // inside a letter.
+        for line in layout.lines() {
+            assert!(
+                line.width <= text_slot.width() + 0.01,
+                "{text:?}: a line {} wide in {}",
+                line.width,
+                text_slot.width()
+            );
+        }
+        assert_eq!(layout.lines().len() > 1, wraps, "{text:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn tooltip_fades_out_before_leaving_the_overlay_stack() -> Result<(), String> {
     let theme = DefaultTheme::default();
     let duration = theme.motion.entrance_duration();
