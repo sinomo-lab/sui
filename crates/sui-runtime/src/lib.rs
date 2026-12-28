@@ -5885,6 +5885,8 @@ impl Drop for WindowState {
         self.output_cache.borrow_mut().close();
         reactive::unregister_window(self.id);
         diagnostics::clear_widget_rebuilds(self.id);
+        // An embedded host can drop the runtime without removing windows.
+        clear_window_render_options(self.id);
     }
 }
 

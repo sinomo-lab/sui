@@ -507,7 +507,9 @@ linear blending. To choose another space, call `with_text_compositing` on the
 options and pass the resulting `WindowRenderSettings` to
 `App::render_settings` or `set_window_render_settings`. Read the entire
 configuration with `window_render_settings` when changing a running window.
-`window_render_options` returns just the base options. To keep grayscale
+`window_render_options` returns just the base options. Both `App::build`
+and `Application::build` apply the initial settings to their windows, so
+an embedded host can use them before the first frame. To keep grayscale
 rendering on an LCD display, disable system text smoothing on the window.
 
 `PaintCtx::push_text_render_policy` inherits the current blending space.

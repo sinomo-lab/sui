@@ -448,9 +448,16 @@ impl Application {
         self.inner.register_embedded_svg_images(resources)
     }
 
-    /// Build the retained runtime without starting a platform event loop.
+    /// Build the retained runtime and apply the initial render settings
+    /// to its windows without starting a platform event loop.
     pub fn build(self) -> Result<Runtime> {
-        self.inner.build()
+        let runtime = self.inner.build()?;
+        if let Some(settings) = self.initial_window_render_settings {
+            for window_id in runtime.window_ids() {
+                set_window_render_settings(window_id, settings);
+            }
+        }
+        Ok(runtime)
     }
 
     #[cfg(any(feature = "desktop", feature = "web"))]
@@ -519,17 +526,11 @@ impl Application {
         let feathering_enabled = self.feathering_enabled;
         let feather_width = self.feather_width;
         let external_texture_registry = self.external_texture_registry.clone();
-        let initial_window_render_settings = self.initial_window_render_settings;
         let runtime = self.build()?;
         platform.set_feathering_enabled(feathering_enabled);
         platform.set_feather_width(feather_width);
         if let Some(registry) = external_texture_registry {
             platform.set_external_texture_registry(registry);
-        }
-        if let Some(settings) = initial_window_render_settings {
-            for window_id in runtime.window_ids() {
-                set_window_render_settings(window_id, settings);
-            }
         }
         Ok((platform, runtime))
     }
@@ -557,18 +558,12 @@ impl Application {
         let feathering_enabled = self.feathering_enabled;
         let feather_width = self.feather_width;
         let external_texture_registry = self.external_texture_registry.clone();
-        let initial_window_render_settings = self.initial_window_render_settings;
         let runtime = self.build()?;
         let mut platform = DesktopPlatform::new()
             .with_feathering_enabled(feathering_enabled)
             .with_feather_width(feather_width);
         if let Some(registry) = external_texture_registry {
             platform.set_external_texture_registry(registry);
-        }
-        if let Some(settings) = initial_window_render_settings {
-            for window_id in runtime.window_ids() {
-                set_window_render_settings(window_id, settings);
-            }
         }
         let _ = platform.run_android_with(runtime, android_app, on_ready)?;
         Ok(())

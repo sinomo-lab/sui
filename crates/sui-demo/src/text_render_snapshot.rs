@@ -7,7 +7,6 @@ use sui::{
     SemanticsCtx, SemanticsNode, SemanticsRole, Size, TextRenderCoveragePolicy, TextRenderPolicy,
     TextStyle, Widget, WindowBuilder, WindowEvent, WindowRenderOptions, WindowStemDarkening,
     WindowTextCompositing, WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder,
-    set_window_render_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use sui_testing::TestApp;
@@ -383,9 +382,6 @@ fn main() -> sui::Result<()> {
                 }),
         )
         .build()?;
-    for window_id in runtime.window_ids() {
-        set_window_render_settings(window_id, settings);
-    }
     let window = TestApp::from_runtime(runtime)?.main_window()?;
     let scale = dpi_scale();
     if (scale - 1.0).abs() > f64::EPSILON {

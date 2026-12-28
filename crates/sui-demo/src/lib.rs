@@ -85,7 +85,7 @@ use sui::diagnostics::{
     set_window_scene_statistics_detail_mode,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use sui::{DesktopPlatform, SemanticsRole, set_window_render_settings};
+use sui::{DesktopPlatform, SemanticsRole};
 #[cfg(all(not(target_arch = "wasm32"), feature = "tui"))]
 use sui::{
     Event, ImeEvent, KeyState, KeyboardEvent, Point, PointerButton, PointerButtons, PointerEvent,
@@ -324,18 +324,11 @@ pub fn run_desktop_with_vsync(vsync_enabled: bool) -> sui::Result<()> {
 fn run_desktop_application(app: Application, vsync_enabled: bool) -> sui::Result<()> {
     let feathering_enabled = app.feathering_enabled();
     let feather_width = app.feather_width();
-    let initial_window_render_settings = app.initial_window_render_settings();
     let runtime = app.build()?;
     let platform = DesktopPlatform::new()
         .with_feathering_enabled(feathering_enabled)
         .with_feather_width(feather_width)
         .with_vsync_enabled(vsync_enabled);
-
-    if let Some(options) = initial_window_render_settings {
-        for window_id in runtime.window_ids() {
-            set_window_render_settings(window_id, options);
-        }
-    }
 
     let _ = platform.run(runtime)?;
     Ok(())
@@ -351,18 +344,11 @@ fn run_desktop_application_with_mode(launch_mode: DesktopLaunchMode) -> sui::Res
     let app = build_dev_application_with_automation(app_automation_mode(launch_mode.automation));
     let feathering_enabled = app.feathering_enabled();
     let feather_width = app.feather_width();
-    let initial_window_render_settings = app.initial_window_render_settings();
     let runtime = app.build()?;
     let mut platform = DesktopPlatform::new()
         .with_feathering_enabled(feathering_enabled)
         .with_feather_width(feather_width)
         .with_vsync_enabled(launch_mode.vsync_enabled);
-
-    if let Some(options) = initial_window_render_settings {
-        for window_id in runtime.window_ids() {
-            set_window_render_settings(window_id, options);
-        }
-    }
 
     if let Some(automation) = platform_automation_config(launch_mode.automation) {
         platform = platform.with_automation(automation);

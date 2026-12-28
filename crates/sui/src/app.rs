@@ -653,6 +653,37 @@ mod tests {
     }
 
     #[test]
+    fn initial_render_settings_reach_every_embedded_window_and_expire_with_it() -> Result<()> {
+        let base = WindowRenderOptions::new(true, 1.0);
+        let settings = base.with_browser_text();
+        let runtime = App::new()
+            .render_settings(settings)
+            .window(Window::new("First").root(TestWidget))
+            .window(Window::new("Second").root(TestWidget))
+            .build()?;
+        let windows = runtime.window_ids();
+        assert_eq!(windows.len(), 2);
+        for &id in &windows {
+            assert_eq!(crate::window_render_settings(id), Some(settings));
+            assert_eq!(crate::window_render_options(id), Some(settings.options));
+        }
+        drop(runtime);
+        for id in windows {
+            assert_eq!(crate::window_render_settings(id), None);
+        }
+
+        let runtime = Application::new()
+            .with_window_render_options(base)
+            .window(WindowBuilder::new().root(TestWidget))
+            .build()?;
+        assert_eq!(
+            crate::window_render_settings(runtime.window_ids()[0]),
+            Some(base.into())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn app_builds_its_runtime_with_the_text_layout_cache_limits_it_was_given() -> Result<()> {
         let defaults = crate::TextLayoutCacheLimits::default();
         let mut limits = defaults;
