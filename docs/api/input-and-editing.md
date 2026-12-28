@@ -147,18 +147,17 @@ Only the painted text changes:
   self.input = input.text_overflow(TextOverflow::Clip);
   ctx.request_paint();
   ```
-- A press puts the caret at the character that was pressed, and a press on a
-  "…" at the nearest end of the text beside it. The whole value then shows,
-  scrolled so that the letters that were shown stay where they were, as far
-  as the scroll range allows and the caret stays in view. In a value that
-  mixes directions, such as a path with Hebrew names in it, the text also
-  moves to bring the caret into view, because a caret where the direction
-  changes can stand away from the pressed character. A separator that reads
-  the other way in the whole value, as the "/" between two Hebrew names does,
-  goes to the other side of its neighbours. Because the text can move, the
-  pointer selects nothing until it has moved more than 3 px to the side of
-  the press. From there it selects up to the character under it, as in any
-  drag. Shift and a press extend the selection to the pressed character.
+- Press a letter to place the caret there. Press "…" to reach the nearest
+  end of the visible text. The field expands the value in place, leaving
+  space beside a short suffix if needed. Releasing and pressing again keeps
+  the same letters under the pointer. Editing, moving the caret with the
+  keyboard, resizing the field, cancelling the drag or leaving the field
+  restores ordinary scrolling.
+- A drag starts after more than 3 px of horizontal movement and selects up
+  to the character under the pointer. Shift-click extends the selection.
+  The field scrolls to keep the caret visible. In mixed-direction text,
+  the caret at a direction change may be on the far side of a word. A
+  separator such as "/" can switch sides when the full path is shown.
 - Focus by Tab or from code leaves the caret where it was and scrolls it into
   view.
 - A selection in a field without the focus is kept and can be copied, but it

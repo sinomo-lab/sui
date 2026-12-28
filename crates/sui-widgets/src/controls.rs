@@ -8078,6 +8078,15 @@ struct ShortenedValue {
     elision: Elision,
 }
 
+/// An elided suffix can be much shorter than the viewport. Expanding it
+/// under a pointer may leave space beside the text, on either side in bidi
+/// text. Keep that origin for this layout while the caret stays in view.
+struct ExpandedScroll {
+    layout: TextLayoutMetadata,
+    width: f32,
+    x: f32,
+}
+
 /// A single-line text field. Text wider than the field scrolls sideways
 /// inside it, keeping the caret in view while the field has focus.
 pub struct TextInput {
@@ -8115,10 +8124,9 @@ pub struct TextInput {
     preview: InteractionPreview,
     text_overflow: Option<TextOverflow>,
     elision: Option<Elision>,
-    /// Where a press landed on a shortened value. The whole value that then
-    /// shows may not have the pressed character under the pointer, so the
-    /// pointer selects nothing until it moves off this point.
+    /// Where a press landed on a shortened value, until a drag starts.
     press_anchor: Option<Point>,
+    expanded_scroll: Option<ExpandedScroll>,
     /// The shortened value the last paint drew, and `None` where it drew
     /// anything else. Events cannot shape text, so they read the place of a
     /// press from what is on screen.
@@ -8161,6 +8169,7 @@ impl TextInput {
             text_overflow: None,
             elision: None,
             press_anchor: None,
+            expanded_scroll: None,
             shortened: RefCell::new(None),
         }
     }
@@ -8494,6 +8503,7 @@ impl TextInput {
             self.read_only,
         );
         if moved && reshaped {
+            self.expanded_scroll = None;
             self.reveal_caret = true;
         } else if moved {
             self.scroll_caret_into_view(ctx);
@@ -8511,6 +8521,10 @@ impl TextInput {
 
     fn execute_editor_command(&mut self, ctx: &mut EventCtx, command: EditorCommand) {
         let result = self.editor.execute(command);
+        if result.selection_changed {
+            // Keyboard and accessibility actions resume ordinary scrolling.
+            self.expanded_scroll = None;
+        }
         self.apply_editor_result(ctx, result);
     }
 
@@ -8585,16 +8599,6 @@ impl TextInput {
             })
     }
 
-    /// Whether the value on screen is the shortened one, which a press or a
-    /// drag then reads its place from. The last paint says so, unless the
-    /// value changed since.
-    fn shortened_value_is_shown(&self) -> bool {
-        self.shortened
-            .borrow()
-            .as_ref()
-            .is_some_and(|shown| shown.text == self.rendered_input_text())
-    }
-
     fn text_offset_at_position(&self, bounds: Rect, position: Point) -> usize {
         let content = self.text_content_rect(bounds);
         if let Some(shown) = self.shortened.borrow().as_ref()
@@ -8623,18 +8627,24 @@ impl TextInput {
     /// Where the entered text starts: the content's left edge, less however
     /// far the text has scrolled.
     fn text_x(&self, content: Rect) -> f32 {
-        content.x() - self.editor.scroll_x()
+        content.x() - self.visible_scroll_x()
+    }
+
+    fn visible_scroll_x(&self) -> f32 {
+        self.expanded_scroll
+            .as_ref()
+            .map_or(self.editor.scroll_x(), |scroll| scroll.x)
     }
 
     fn caret_width(&self, dpi: DpiInfo) -> f32 {
         physical_pixels_at(dpi, self.resolved_theme().metrics.caret_width)
     }
 
-    /// Scrolls the text within the field's `bounds`, so the caret shows when
-    /// `reveal_caret` is set and the text fills the field when it is wider.
+    /// Reveal the caret and fill the field, preserving any space beside a
+    /// freshly expanded value until scrolling consumes it.
     /// Returns whether the text moved.
     fn update_scroll(&mut self, bounds: Rect, dpi: DpiInfo, reveal_caret: bool) -> bool {
-        let previous = self.editor.scroll_x();
+        let previous = self.visible_scroll_x();
         let viewport = self.text_content_rect(bounds).width();
         let caret_width = self.caret_width(dpi);
         let (text_width, caret_x) = self.input_layout.as_ref().map_or((0.0, 0.0), |layout| {
@@ -8643,7 +8653,17 @@ impl TextInput {
                 layout.caret_rect(self.display_caret_offset()).x(),
             )
         });
-        let mut scroll = previous;
+        let expansion = self.expanded_scroll.take().filter(|scroll| {
+            scroll.width == viewport
+                && self.resolved_text_overflow() == TextOverflow::Ellipsis
+                && self
+                    .input_layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.metadata() == scroll.layout)
+        });
+        let mut scroll = expansion
+            .as_ref()
+            .map_or(self.editor.scroll_x(), |scroll| scroll.x);
         if reveal_caret {
             if caret_x + caret_width > scroll + viewport {
                 scroll = caret_x + caret_width - viewport;
@@ -8656,7 +8676,15 @@ impl TextInput {
         // The caret after the last character needs room too.
         let max_scroll = (text_width + caret_width - viewport).max(0.0);
         self.editor.set_scroll(scroll.clamp(0.0, max_scroll), 0.0);
-        self.editor.scroll_x() != previous
+        if let Some(mut expansion) = expansion
+            && scroll != self.editor.scroll_x()
+        {
+            // Use the same origin for drawing, hit testing, IME and semantics.
+            // The editor keeps a normal scroll to return to on blur or cancel.
+            expansion.x = scroll;
+            self.expanded_scroll = Some(expansion);
+        }
+        self.visible_scroll_x() != previous
     }
 
     fn set_caret_from_position(
@@ -8666,8 +8694,13 @@ impl TextInput {
         extend: bool,
         ctx: &mut EventCtx,
     ) {
-        let on_shortened_value = self.shortened_value_is_shown();
         let offset = self.text_offset_at_position(bounds, position);
+        // Once the press commits to the whole value, subsequent moves and
+        // presses use it even if no frame has been painted in between.
+        let shortened = self
+            .shortened
+            .take()
+            .filter(|shown| shown.text == self.rendered_input_text());
         let command = if extend {
             EditorCommand::SetSelection {
                 anchor: self.editor.selection().anchor.utf8_offset,
@@ -8681,35 +8714,31 @@ impl TextInput {
         };
         let result = self.editor.execute(command);
         self.apply_editor_result(ctx, result);
-        if on_shortened_value {
-            // The whole value shows next, in place of the shortened one.
-            // Scroll it so that the character at the caret is where the
-            // shortened value had it, as far as the scroll range allows.
-            // The letters then stay still under the pointer, wherever in
-            // one of them the press was.
-            let scroll = self.input_layout.as_ref().and_then(|layout| {
-                self.shortened.borrow().as_ref().and_then(|shown| {
-                    shown
-                        .line
-                        .scroll_to_keep(layout.layout(), self.display_caret_offset())
-                })
+        self.press_anchor = shortened.as_ref().map(|_| position);
+        if let Some(shown) = shortened
+            && let Some(layout) = &self.input_layout
+            && let Some(x) = shown
+                .line
+                .scroll_to_keep(layout.layout(), self.display_caret_offset())
+        {
+            self.expanded_scroll = Some(ExpandedScroll {
+                layout: layout.metadata(),
+                width: shown.width,
+                x,
             });
-            if let Some(scroll) = scroll {
-                self.editor.set_scroll(scroll, 0.0);
-            }
             self.update_scroll(bounds, ctx.dpi(), true);
         }
-        // Where that range moved the character away, the pointer rests on
-        // other text now, and must not select up to it by staying put.
-        self.press_anchor = on_shortened_value.then_some(position);
         self.caret.reset(ctx, self.focused, self.read_only);
     }
 
     /// Ends a selection drag. A field that never took the focus goes back to
     /// its shortened value, which a drag shows whole.
-    fn end_selection_drag(&mut self, ctx: &mut EventCtx) {
+    fn end_selection_drag(&mut self, ctx: &mut EventCtx, cancelled: bool) {
         self.dragging_selection = false;
         self.press_anchor = None;
+        if cancelled || !self.focused {
+            self.expanded_scroll = None;
+        }
         if self.resolved_text_overflow() == TextOverflow::Ellipsis {
             ctx.request_paint();
             ctx.request_semantics();
@@ -8826,7 +8855,7 @@ impl Widget for TextInput {
                     ctx.release_pointer_capture(pointer.pointer_id);
                 }
                 if self.dragging_selection {
-                    self.end_selection_drag(ctx);
+                    self.end_selection_drag(ctx, true);
                 }
             }
             return;
@@ -8882,16 +8911,18 @@ impl Widget for TextInput {
             }
             Event::Pointer(pointer)
                 if pointer.kind == PointerEventKind::Up
-                    && pointer.button == Some(PointerButton::Primary)
+                    && (pointer.button == Some(PointerButton::Primary)
+                        || (pointer.button.is_none()
+                            && !pointer.buttons.contains(PointerButton::Primary)))
                     && self.dragging_selection =>
             {
-                self.end_selection_drag(ctx);
+                self.end_selection_drag(ctx, false);
                 ctx.release_pointer_capture(pointer.pointer_id);
                 ctx.set_handled();
             }
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Cancel => {
                 if self.dragging_selection {
-                    self.end_selection_drag(ctx);
+                    self.end_selection_drag(ctx, true);
                     ctx.release_pointer_capture(pointer.pointer_id);
                 }
             }
@@ -9349,7 +9380,7 @@ impl Widget for TextInput {
             scroll_x: if self.shows_shortened_value(ctx.bounds()) {
                 0.0
             } else {
-                self.editor.scroll_x()
+                self.visible_scroll_x()
             },
             scroll_y: 0.0,
         });
@@ -9373,6 +9404,9 @@ impl Widget for TextInput {
     fn focus_changed(&mut self, ctx: &mut EventCtx, focused: bool) {
         self.focused = focused;
         if !focused {
+            self.expanded_scroll = None;
+            self.press_anchor = None;
+            self.dragging_selection = false;
             let result = self.editor.execute(EditorCommand::ClearComposition);
             if result.layout_changed() {
                 ctx.request_measure();

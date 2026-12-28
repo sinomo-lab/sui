@@ -6214,6 +6214,15 @@ fn a_press_on_a_shortened_value_of_mixed_direction_keeps_the_text_still() -> Res
             HEBREW_NAME,
             4.0,
         ),
+        // This suffix still fits with space left at its right edge.
+        (
+            format!("/home/{HEBREW_FOLDER}/{HEBREW_NAME}"),
+            format!("{ELLIPSIS}/{HEBREW_NAME}"),
+            HEBREW_NAME,
+            0.75,
+            HEBREW_NAME,
+            54.0,
+        ),
         // The same field, pressed on the "…": the "/" the caret goes before
         // cannot stay where it was, and the name still does.
         (
@@ -6310,7 +6319,7 @@ fn a_second_press_reads_the_whole_value() -> Result<()> {
     let output = runtime.render(window_id)?;
     assert_eq!(field_text(&output), SPARE_PATH);
 
-    // The same place shows other text now, and a press reads that.
+    // The prefix now shows whole text in the place of the ellipsis.
     let at = Point::new(content.x() + 6.0, y);
     let origin = shaped_text_origin_for(&output, SPARE_PATH);
     let under_pointer = shaped_text_layout_for(&output, SPARE_PATH)
@@ -6338,12 +6347,11 @@ fn a_small_movement_after_that_press_selects_nothing() -> Result<()> {
     let at = Point::new(drawn_x(&output, &shown, shown.len() - 2), y);
     runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
     let output = runtime.render(window_id)?;
-    // The whole value ends at the far edge of the field, so the pressed
-    // place is no longer under the pointer.
     assert_eq!(field_text(&output), SPARE_PATH);
-    assert!(
-        drawn_x(&output, SPARE_PATH, pressed) > at.x + 20.0,
-        "the pressed place moved away from the pointer"
+    assert_close(
+        drawn_x(&output, SPARE_PATH, pressed),
+        at.x,
+        "room after the suffix does not move the pressed text",
     );
 
     for moved in [1.0, 3.0, -3.0] {
@@ -6360,6 +6368,131 @@ fn a_small_movement_after_that_press_selects_nothing() -> Result<()> {
     runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
     let caret = editable(&runtime.render(window_id)?);
     assert_eq!(caret.selection, SemanticsTextRange::new(pressed, pressed));
+    Ok(())
+}
+
+#[test]
+fn a_press_on_a_short_suffix_keeps_the_drag_and_second_click_on_the_text() -> Result<()> {
+    let shown = format!("{ELLIPSIS}/images");
+    let pressed = SPARE_PATH.len() - 2;
+    for draw_between in [false, true] {
+        let (mut runtime, id, before) = field_with_room_to_spare()?;
+        let content = text_input_content(&before);
+        let at = Point::new(
+            drawn_x(&before, &shown, shown.len() - 2),
+            super::rect_center(content).y,
+        );
+        runtime.handle_event(id, primary_pointer(PointerEventKind::Down, at, true))?;
+        if draw_between {
+            let down = runtime.render(id)?;
+            assert_close(drawn_x(&down, SPARE_PATH, pressed), at.x, "press");
+            assert_eq!(editable(&down).caret_offset, pressed);
+        }
+        let to = Point::new(at.x + 4.0, at.y);
+        runtime.handle_event(id, primary_pointer(PointerEventKind::Move, to, true))?;
+        let dragging = runtime.render(id)?;
+        let origin = shaped_text_origin_for(&dragging, SPARE_PATH);
+        let layout = shaped_text_layout_for(&dragging, SPARE_PATH);
+        let under_pointer = layout
+            .hit_test_point(Point::new(to.x - origin.x, to.y - origin.y))
+            .utf8_offset;
+        assert!((pressed..=pressed + 1).contains(&under_pointer));
+        assert_close(drawn_x(&dragging, SPARE_PATH, pressed), at.x, "drag");
+        assert_close(
+            editable(&dragging).scroll_x,
+            content.x() - origin.x,
+            "scroll",
+        );
+        assert_eq!(editable(&dragging).caret_offset, under_pointer);
+        assert_eq!(
+            editable(&dragging).selection,
+            SemanticsTextRange::new(pressed, under_pointer)
+        );
+        // Cross the midpoint of the letter even on fonts with a wide "e".
+        let end = Point::new(drawn_x(&dragging, SPARE_PATH, pressed + 1), at.y);
+        runtime.handle_event(id, primary_pointer(PointerEventKind::Move, end, true))?;
+        runtime.handle_event(id, primary_pointer(PointerEventKind::Up, end, false))?;
+        let released = runtime.render(id)?;
+        assert_eq!(
+            editable(&released).selection,
+            SemanticsTextRange::new(pressed, pressed + 1)
+        );
+        assert_close(released.ime_composition_rect.unwrap().x(), end.x, "release");
+        let selection = solid_fill_rects(&released, DefaultTheme::default().palette.selection);
+        assert_eq!(selection.len(), 1);
+        assert_close(selection[0].x(), at.x, "selection start");
+        assert_close(selection[0].max_x(), end.x, "selection end");
+
+        let (mut runtime, id, _) = field_with_room_to_spare()?;
+        click(&mut runtime, id, at)?;
+        if draw_between {
+            let first = runtime.render(id)?;
+            assert_close(drawn_x(&first, SPARE_PATH, pressed), at.x, "first click");
+        }
+        click(&mut runtime, id, at)?;
+        let second = runtime.render(id)?;
+        assert_eq!(
+            editable(&second).selection,
+            SemanticsTextRange::new(pressed, pressed)
+        );
+        assert_close(
+            second.ime_composition_rect.unwrap().x(),
+            at.x,
+            "second click",
+        );
+        assert_close(drawn_x(&second, SPARE_PATH, pressed), at.x, "second click");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_short_suffix_releases_its_extra_space_on_cancel_blur_edit_or_resize() -> Result<()> {
+    let press = |output: &RenderOutput| {
+        let shown = format!("{ELLIPSIS}/images");
+        Point::new(
+            drawn_x(output, &shown, shown.len() - 2),
+            super::rect_center(text_input_content(output)).y,
+        )
+    };
+    let (mut runtime, id, before) = field_with_room_to_spare()?;
+    let at = press(&before);
+    runtime.handle_event(id, primary_pointer(PointerEventKind::Down, at, true))?;
+    let shifted = runtime.render(id)?;
+    runtime.handle_event(id, primary_pointer(PointerEventKind::Cancel, at, false))?;
+    let cancelled = runtime.render(id)?;
+    assert!(editable(&cancelled).scroll_x < editable(&shifted).scroll_x);
+    assert_eq!(editable(&cancelled).caret_offset, SPARE_PATH.len() - 2);
+    press_button(&mut runtime, id)?;
+    let blurred = runtime.render(id)?;
+    assert_eq!(field_text(&blurred), format!("{ELLIPSIS}/images"));
+    assert_eq!(editable(&blurred).scroll_x, 0.0);
+    click(&mut runtime, id, at)?;
+    let clicked = runtime.render(id)?;
+    press_button(&mut runtime, id)?;
+    runtime.handle_event(id, shift_key("Tab"))?;
+    assert!(editable(&runtime.render(id)?).scroll_x < editable(&clicked).scroll_x);
+
+    let field = TextInput::new("Folder")
+        .value(SPARE_PATH)
+        .elision(Elision::PATH);
+    let (mut runtime, id) = build_runtime(field);
+    let resize = |width| Event::Window(WindowEvent::Resized(Size::new(width, 44.0)));
+    runtime.handle_event(id, resize(160.0))?;
+    let at = press(&runtime.render(id)?);
+    runtime.handle_event(id, primary_pointer(PointerEventKind::Down, at, true))?;
+    runtime.handle_event(id, resize(640.0))?;
+    let resized = runtime.render(id)?;
+    assert_eq!(editable(&resized).scroll_x, 0.0);
+    assert_eq!(editable(&resized).caret_offset, SPARE_PATH.len() - 2);
+    runtime.handle_event(id, primary_pointer(PointerEventKind::Up, at, false))?;
+
+    let (mut runtime, id, before) = field_with_room_to_spare()?;
+    click(&mut runtime, id, press(&before))?;
+    let clicked = runtime.render(id)?;
+    runtime.handle_event(id, key_without_text("Backspace"))?;
+    let edited = runtime.render(id)?;
+    assert!(editable(&edited).scroll_x < editable(&clicked).scroll_x);
+    assert_eq!(editable(&edited).caret_offset, SPARE_PATH.len() - 3);
     Ok(())
 }
 
@@ -6422,6 +6555,18 @@ fn a_drag_that_is_cancelled_or_ends_in_a_disabled_field_ends() -> Result<()> {
     let output = runtime.render(window_id)?;
     assert!(!text_input_semantics(&output).state.focused);
     assert_eq!(field_text(&output), shown, "after a cancelled drag");
+
+    // A host may report the released button only through the empty mask.
+    let (mut runtime, window_id) = field_and_button(160.0, path_input());
+    let at = press_at(&runtime.render(window_id)?);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    let mut up = primary_pointer(PointerEventKind::Up, at, false);
+    if let Event::Pointer(pointer) = &mut up {
+        pointer.button = None;
+    }
+    runtime.handle_event(window_id, up)?;
+    runtime.handle_event(window_id, Event::Window(WindowEvent::Focused(false)))?;
+    assert_eq!(field_text(&runtime.render(window_id)?), shown);
 
     // The field is disabled while the button is down.
     let enabled = Signal::new(true);
