@@ -94,9 +94,11 @@ impl RenderOptions {
         name: &'static str,
         test: fn(&WindowRenderOptions) -> bool,
     ) -> OptionFlag {
-        Selector::new(name, self.options.clone(), move |settings| {
-            test(&settings.options)
-        })
+        Selector::new(
+            name,
+            self.options.clone(),
+            move |settings: &WindowRenderSettings| test(&settings.options),
+        )
     }
 
     /// Apply changes to `window_id` from now on. Options made with
