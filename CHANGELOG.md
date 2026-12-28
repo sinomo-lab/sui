@@ -4,156 +4,74 @@ All notable changes to SUI are documented in this file. SUI follows Semantic
 Versioning, with the usual expectation that the API may change during the
 `0.x` series.
 
-## [Unreleased]
+## [0.9.1] - 2026-12-28
 
-- `PaintCtx::snap_rect_to_pixels` and `PaintCtx::snap_width_to_pixels` let
-  custom widgets align painted edges without changing layout or hit testing.
-  Toolbar and status bar dividers now use one physical pixel, as do
-  `paint_hairline` and `paint_border`. They appear thinner on high-density
-  screens. The web demo now uses the desktop default for edge smoothing.
-- Text uses raw coverage and linear-light blending by default, including
-  on HDR and wide-gamut canvases. `Perceptual` now selects only the mask.
-  Use `WindowRenderOptions::with_browser_text()` or
-  `TextRenderPolicy::browser()` for browser-style grayscale SDR text.
-  Nested scopes inherit unspecified settings. Rust struct literals need
-  the new `text_compositing` window field or `compositing` scope field.
-  JavaScript and Python render options expose both choices.
-- Text baselines now round ascent, descent and leading in logical units.
-  Existing lines can move vertically. Glyphs rasterize at 1/64 px size
-  increments independently of the font's design units.
-- Explicit font handles select the registered face even when a system font
-  has the same name. Registering fonts refreshes cached fallback choices.
-  Plain digits prefer text fonts during fallback, and the renderer can
-  now draw layered COLR v1 emoji.
+SUI 0.9.1 speeds up repeated layout of long rich documents and adds
+overflow controls for breadcrumbs and single-line text fields. Rust
+applications can keep their existing window options and text policy
+literals. The minimum Rust version remains 1.92.
 
-### Widgets
+### Rich documents and text layout
 
-- `Breadcrumb::overflow(BreadcrumbOverflow::CollapseStart)` shows whole items
-  only, with one "…" for those that do not fit. It activates the nearest item
-  left out. Trails still scroll by default.
-- `TextInput::text_overflow(TextOverflow::Ellipsis)` shortens a long value
-  with "…" while the field is not focused. `TextInput::elision(Elision::PATH)`
-  keeps the end of a path, as in "…/assets/images". Editing and accessibility
-  keep the whole value.
+- `RichDocumentView` reuses unchanged block layouts across measurements,
+  size probes and selection changes. Wrapped text responds to width
+  changes. Unwrapped code keeps its layout while the viewport changes.
+  A change in theme, style, scale or registered fonts refreshes affected
+  layouts, including table cells.
+- If a syntax highlighter can give different answers for the same code,
+  implement `RichSyntaxHighlighter::revision` and request a measure when
+  the answer changes. Replacing a highlighter also refreshes retained
+  code blocks. Stateless highlighters can keep the default revision.
+- The text cache can find layouts still held by widgets or frames after
+  idle frames and eviction. By default the cache owns up to 4,096 layouts
+  and 32 MiB of layout data. A separate 4 MiB budget covers lookup keys
+  for evicted layouts. These keys hold weak references. Once that budget
+  fills, a forgotten layout may need shaping again.
+- Use `App::text_layout_cache_limits` or `Application::text_layout_cache_limits`
+  to set `TextLayoutCacheLimits` at startup. The runtime and the text system
+  also expose getters and setters. Lower limits take effect on the next
+  cache insertion. Custom widgets can check `LayoutContext::font_registry`
+  when keeping a layout between measurements.
 
-### Custom widgets
+### Text rendering
 
-- `LayoutContext::font_registry` is new: it returns the fonts that a measure
-  lays text out with, as `PaintCtx::font_registry` does for a paint. A
-  widget that keeps a text layout across measures needs it to see that a
-  font was registered. Hold a `Weak` of the registry beside the layout: the
-  runtime gives its contexts a new registry when a font is registered, and
-  the weak reference then no longer points at the registry of the context.
+- Glyph coverage and compositing are independent. The defaults use raw
+  coverage and linear-light blending, including on wide-gamut and HDR
+  targets. `Perceptual` selects the mask alone. For browser-style grayscale
+  text on opaque SDR backgrounds, use
+  `App::new().render_settings(options.with_browser_text())` or
+  `ctx.push_text_render_settings(TextRenderPolicy::browser())` followed by
+  `ctx.pop_text_render_policy()`. Nested scopes inherit unspecified choices.
+  Python and JavaScript render options expose both controls.
+- Existing `WindowRenderOptions` use linear blending. `WindowRenderSettings`
+  carries an explicit compositing space through startup and embedded hosts.
+  Scene consumers can read the full `TextRenderSettings` for a policy push
+  with `Scene::text_render_settings`.
+- Explicit font handles select the registered face even when another font
+  has the same name. Registering a font refreshes fallback choices and
+  schedules layout, paint and accessibility updates. Text fallback prefers
+  text fonts for plain digits. Layered COLR v1 emoji are supported.
+- Text baselines round ascent, descent and leading in logical units.
+  Glyph rasterization uses 1/64 px size increments. Custom widgets can use
+  `PaintCtx::snap_rect_to_pixels` and `PaintCtx::snap_width_to_pixels` to
+  align painted edges independently of layout and hit testing.
 
-- `ElidedLine::with_elision` can leave out the start of a text up to a
-  separator you choose.
+### Widgets and overflow
 
-### Fixed
-
-- `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer
-  lose the last letter or word of a label at some text sizes.
-- `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. A padding
-  under 8 px no longer cuts them short, and in the touch density they move
-  2 px to the right.
-- An enabled `Button` whose label has text on several lines shows all of
-  them, as a disabled one does. It was placed by its first line, which cut
-  the last one off. A button with such a label reports the baseline of its
-  first line.
-- Text of two lines keeps both in a rect that is a rounding step lower than
-  the lines, as the label of a button is at some line heights. `paint_text`
-  and `Paragraph` centered the first line there and cut the second off.
-- A label shortened with "…" keeps its first character wherever that and "…"
-  fit. It showed "…" alone where the two kern and so take less room together.
-  This holds for `SegmentedControl`, `BrowserTabBar` and action tiles with
-  `TextOverflow::Ellipsis`, for `paint_text_line_elided` and for `ElidedLine`.
-- A label shortened with "…" keeps the direction of the whole text, in the
-  same widgets. What is left of a title that starts with digits and goes on
-  in Hebrew ran left to right.
-- A line that is not wrapped keeps digits that come before Hebrew or Arabic
-  text, as in "2024 תמונות". In 0.9.0 menus, links, single-line labels and
-  other text painted on one line lost them, and so did a `TextSurface` that
-  does not wrap.
-- A `TextInput` that is disabled while a selection is dragged in it ends the
-  drag when the button is released.
-
-### Rich documents
-
-- A block of a `RichDocumentView` keeps its text layout from one measure to
-  the next. A block that is measured again asks the text system for nothing
-  while its content, its width, the document's style and theme and the
-  registered fonts are as they were. Until now it built its text again and
-  looked its layout up on every measure: when a widget above it asked for a
-  layout, when a container probed its size, and when the selection changed.
-  A code block is laid out without a width and keeps its layout at any
-  width. A change of the window's scale factor lays the blocks out again as
-  well. A table now lays all of its cells out again after a font is
-  registered or the scale factor changes, where 0.9.0 kept the layout of
-  every cell whose text and column width were unchanged.
-- `RichSyntaxHighlighter::revision` tells a view when the same code can be
-  highlighted differently than before, for example once a grammar has
-  loaded. A code block now calls its highlighter when it lays its code out
-  again, and no longer each time it is measured, so a highlighter whose
-  answers change over time returns a new revision and asks for a measure of
-  the view. The default revision is `0`, which suits a highlighter that
-  always answers the same for the same code.
-
-### Text
-
-- The text layout cache keeps finding the layouts that widgets and frames
-  hold beyond its own limits. It keeps up to 4,096 layouts and 32 MiB of
-  them alive itself, and remembers the key of a layout that it gives up
-  while something still holds it. 0.9.0 remembered such a key for one frame
-  without a request, kept at most 4,096 keys and 4 MiB of them, and kept
-  none in a text system that was told of no frame. So a layout that a widget
-  still held was shaped again when it was asked for after a frame in which
-  nothing had asked for it, or when more layouts or bytes were held beyond
-  the cache's limits than it kept keys for. A key now lasts for as long as
-  its layout is held, whatever the number of keys and of frames that do not
-  ask for it, while the keys together fit in `max_held_key_bytes`, 4 MiB by
-  default. Beyond that limit layouts are still shaped again when asked for.
-  A long document can reach it: the keys of a document of 1.1 MiB of text
-  with highlighted code took 11.1 MiB. Raise the limit for such documents
-  with `App::text_layout_cache_limits`. The cache keeps no reference of its
-  own to these layouts, so their memory is freed with their last holder as
-  before.
-  This changes a default. The keys of held layouts were part of the 32 MiB
-  the cache may use and are now 4 MiB on top of it, so the cache is bounded
-  by 36 MiB where it was by 32 MiB. When the keys take more than their
-  limit, the cache forgets the keys of layouts that are gone and then the
-  least recently used ones, and a layout whose key was forgotten is shaped
-  again when asked for.
-- `TextLayoutCacheLimits` sets how much the layout cache of a text system
-  keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
-  own, and `max_held_key_bytes` for the keys of layouts it gave up while a
-  widget or a frame still held them. An application sets them on its builder
-  with `App::text_layout_cache_limits`, which `Application` has too, so that
-  they hold from the first frame on. `Runtime::text_layout_cache_limits`
-  reads them and `Runtime::set_text_layout_cache_limits` changes them for a
-  runtime that is built. `TextSystem::layout_cache_limits` and
-  `TextSystem::set_layout_cache_limits` do the same for a text system used on
-  its own. The defaults are the limits the cache had: 4,096 layouts, 32 MiB
-  and 4 MiB. New limits take effect at the next layout the cache takes in,
-  and lower ones evict then.
-
-### Runtime measurements
-
-A layout pass that reaches a long rich document no longer costs the document
-its text again.
-
-| Workload | 0.9.0 median | Unreleased median |
-| --- | ---: | ---: |
-| Forced layout of an unchanged document of 1,024 paragraphs | 1.64 ms | 0.44 ms |
-| Forced layout of a document of 6,000 blocks after two frames without a layout | 151.93 ms | 6.19 ms |
-
-These are local [`sui-bench` runtime measurements](crates/sui-bench/README.md#fixtures-and-mutations)
-of the `streaming-document` fixture with the `relayout` and
-`relayout-after-idle` mutations, on Windows x86-64 with an AMD Ryzen 9 7950X.
-Each is the median of three runs of 400 and of 60 layouts. Timing starts with
-the request for the layout and includes accessibility output. GPU rendering
-and presentation are excluded. The change to the layout cache alone brings
-the second workload to 19.99 ms. In the `held_lookup` workload of the
-`text_layout` bench, asking for one of 6,000 held layouts again takes 0.3 to
-0.4 microseconds where it took 46.
+- `Breadcrumb::overflow(BreadcrumbOverflow::CollapseStart)` folds leading
+  items into a single ellipsis that activates the nearest hidden item.
+  Scrolling remains the default.
+- `TextInput::text_overflow(TextOverflow::Ellipsis)` shortens an unfocused
+  value. Use `TextInput::elision(Elision::PATH)` to keep the end of a path.
+  Pressing a short suffix keeps the text under the pointer as it expands,
+  including during selection and a second click. Editing, copying and
+  accessibility use the full value.
+- `ElidedLine::with_elision` supports custom separators. Shortened lines
+  preserve paragraph direction, and unwrapped lines keep leading digits
+  before Hebrew or Arabic text.
+- Breadcrumbs, tabs, tooltips and buttons use their measured label lines
+  so rounding cannot drop the last word. Breadcrumbs honor the theme's
+  item padding. Multiline buttons report the first line's baseline.
 
 ## [0.9.0] - 2026-12-26
 
@@ -1589,3 +1507,4 @@ Initial public alpha release of the Rust workspace.
 [0.8.1]: https://github.com/sinomo-lab/sui/compare/v0.8.0...v0.8.1
 [0.8.2]: https://github.com/sinomo-lab/sui/compare/v0.8.1...v0.8.2
 [0.9.0]: https://github.com/sinomo-lab/sui/compare/v0.8.2...v0.9.0
+[0.9.1]: https://github.com/sinomo-lab/sui/compare/v0.9.0...v0.9.1

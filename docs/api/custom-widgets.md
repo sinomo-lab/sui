@@ -270,8 +270,9 @@ if !same_fonts {
 }
 ```
 
-Registering a font does not by itself ask for a layout. Request a measure of
-the window after registering one if text that is already shown should use it.
+After a successful font registration the runtime schedules layout, paint
+and accessibility updates for every window that has completed layout. Check
+the registry again during measurement, even if the text is unchanged.
 
 ### Reporting a Baseline
 

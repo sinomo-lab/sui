@@ -311,8 +311,11 @@ fonts change. It does not call it each time the block is measured. If the
 same code can be highlighted differently later, for example once a grammar
 has loaded, implement `RichSyntaxHighlighter::revision` and ask for a measure
 of the view when it changes. The view calls the highlighter again for every
-code block whose revision is no longer the one it was highlighted under. The
-revision is read on every measure of a code block, so return a stored number.
+code block whose revision is no longer the one it was highlighted under.
+Return a stored number so that reading it on every measure is cheap.
+Replacing the highlighter through `syntax_highlighter` also refreshes
+existing code blocks on the next measure, even if the two highlighters
+report the same revision.
 
 ```rust,no_run
 # use sui::prelude::*;
