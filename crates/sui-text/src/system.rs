@@ -182,10 +182,11 @@ impl TextSystem {
         style: TextStyle,
         font_registry: &FontRegistry,
     ) -> Result<TextMeasurement> {
-        self.measure_document(
-            TextDocument::from_plain_text(text.into(), style),
-            font_registry,
-        )
+        let text = text.into();
+        if let Some(metrics) = self.cached_plain_measurement(&text, &style, font_registry)? {
+            return Ok(metrics);
+        }
+        self.measure_document(TextDocument::from_plain_text(text, style), font_registry)
     }
 
     pub fn measure_document(
@@ -390,12 +391,23 @@ impl TextSystem {
         style: &TextStyle,
         fonts: &FontRegistry,
     ) -> Result<TextMeasurement> {
-        if let Some(metrics) = self.lookup_plain(text, style, fonts, |cache, face| {
-            cache.get_plain_measurement(text, style, face, fonts.revision())
-        })? {
+        if let Some(metrics) = self.cached_plain_measurement(text, style, fonts)? {
             return Ok(metrics);
         }
-        self.measure_text(text, style.clone(), fonts)
+        self.measure_document(TextDocument::from_plain_text(text, style.clone()), fonts)
+    }
+
+    // Keep both measurement APIs on the same lookup. A hit needs neither
+    // an owned drawing document nor a new layout version for the paint color.
+    fn cached_plain_measurement(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        fonts: &FontRegistry,
+    ) -> Result<Option<TextMeasurement>> {
+        self.lookup_plain(text, style, fonts, |cache, face| {
+            cache.get_plain_measurement(text, style, face, fonts.revision())
+        })
     }
 
     /// Lay out a single style without constructing an owned document
@@ -957,19 +969,27 @@ mod cache_tests {
     }
 
     #[test]
-    fn borrowed_metrics_reuse_unpinned_shapes_without_changing_draw_versions() {
+    fn plain_metrics_reuse_unpinned_shapes_without_changing_draw_versions() {
         let system = TextSystem::new();
         let fonts = FontRegistry::new();
         let white = TextStyle::new(sui_core::Color::WHITE);
         let black = TextStyle::new(sui_core::Color::BLACK);
         for text in ["", "office", "אבג", "नमस्ते", "first\nsecond"] {
-            let expected = system.measure_text(text, white.clone(), &fonts).unwrap();
+            let expected = system
+                .measure_document(TextDocument::from_plain_text(text, white.clone()), &fonts)
+                .unwrap();
             let before = system.layout_cache_snapshot();
+            assert_eq!(
+                system.measure_text(text, black.clone(), &fonts).unwrap(),
+                expected
+            );
             assert_eq!(
                 system.measure_text_ref(text, &black, &fonts).unwrap(),
                 expected
             );
-            assert_eq!(system.layout_cache_snapshot().hits, before.hits + 1);
+            let after = system.layout_cache_snapshot();
+            assert_eq!(after.hits, before.hits + 2);
+            assert_eq!(after.misses, before.misses);
         }
 
         let label = |style| {
@@ -980,6 +1000,9 @@ mod cache_tests {
         let initial = label(&white);
         let cached = label(&white);
         assert_eq!(initial.handle(), cached.handle());
+        system
+            .measure_text("office", black.clone(), &fonts)
+            .unwrap();
         system.measure_text_ref("office", &black, &fonts).unwrap();
         assert!(Arc::ptr_eq(
             &initial.layout().document,
@@ -1002,7 +1025,7 @@ mod cache_tests {
     }
 
     #[test]
-    fn borrowed_metrics_match_font_registry_features_and_fallbacks() {
+    fn plain_metrics_match_font_registry_features_and_fallbacks() {
         use crate::{BUNDLED_NOTO_SANS_REGULAR_FONT, FontFamilyStack, FontFeature, RegisteredFont};
 
         let system = TextSystem::new();
@@ -1024,14 +1047,25 @@ mod cache_tests {
                 .measure_text_ref("office", &style, &FontRegistry::new())
                 .is_err()
         );
+        assert!(
+            system
+                .measure_text("office", style.clone(), &FontRegistry::new())
+                .is_err()
+        );
         assert_eq!(measure(&style), first);
+        assert_eq!(
+            system
+                .measure_text("office", style.clone(), &fonts)
+                .unwrap(),
+            first
+        );
         style.features.disable(FontFeature::STANDARD_LIGATURES);
         measure(&style);
         style.font_families = Some(FontFamilyStack::new("sans-serif", &["serif"]));
         measure(&style);
         let snapshot = system.layout_cache_snapshot();
         assert_eq!(snapshot.misses, 3);
-        assert_eq!(snapshot.hits, 1);
+        assert_eq!(snapshot.hits, 2);
     }
 
     #[test]
