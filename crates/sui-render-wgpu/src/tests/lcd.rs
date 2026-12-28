@@ -537,6 +537,88 @@ fn lcd_shader_matches_channel_reference_on_colored_surfaces() {
     }
 }
 
+fn draw_at_atlas_cursor(
+    renderer: &mut WgpuRenderer,
+    draw: &SceneFrame,
+    cursor: (usize, usize),
+) -> crate::capture::RgbaImage {
+    let mut engine = TextEngine::new().unwrap();
+    // Different atlas positions have different UNORM16 rounding errors.
+    for kind in TextAtlasKind::ALL {
+        let atlas = engine.atlas.get_mut(kind);
+        let mut page = TextAtlas::new(atlas.page_width, atlas.page_height, atlas.bytes_per_pixel);
+        page.cursor = cursor;
+        atlas.pages.push(page);
+    }
+    renderer.text_engine = Some(engine);
+    renderer.compositors.clear();
+    renderer.render(draw).unwrap();
+    let image = renderer.capture_last_frame_rgba(draw.window_id).unwrap();
+    assert!(
+        !renderer
+            .text_engine
+            .as_ref()
+            .unwrap()
+            .glyph_cache
+            .is_empty()
+    );
+    image
+}
+
+#[test]
+fn grayscale_coverage_is_stable_when_fractional_text_moves_in_the_atlas() {
+    // A size change fills a different part of the atlas than a fresh
+    // window. Keep every input to rasterization fixed except the atlas row.
+    // At 13 px scaled by 1.15, a mask rasterized at 14.953125 px can put
+    // the middle sample within one float step of a 1/256-texel filter
+    // boundary. Adding the page offset before rounding changes the weight.
+    let handle = FontHandle::new(9911);
+    let mut draw = SceneFrame::new(WindowId::new(9911), Size::new(384.0, 240.0));
+    let mut renderer = WgpuRenderer::new();
+    renderer.render(&draw).unwrap();
+    Arc::make_mut(&mut draw.font_registry).insert(
+        handle,
+        RegisteredFont::from_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec()),
+    );
+    draw.scene.push(SceneCommand::Clear(Color::rgba(
+        9.0 / 255.0,
+        13.0 / 255.0,
+        20.0 / 255.0,
+        1.0,
+    )));
+    for (row, size) in [13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0]
+        .into_iter()
+        .enumerate()
+    {
+        draw.scene.push(SceneCommand::DrawText(TextRun {
+            rect: Rect::new(37.0, 1.0 + 29.0 * row as f32, 342.0, 28.0),
+            text: "Shortcuts System Providers".into(),
+            style: TextStyle {
+                font: Some(handle),
+                font_size: size * 1.15,
+                line_height: (size + 5.0) * 1.15,
+                color: Color::WHITE,
+                ..TextStyle::default()
+            },
+        }));
+    }
+    let reference = draw_at_atlas_cursor(&mut renderer, &draw, (1, 1));
+    for row in [32, 127, 512, 1152, 1900] {
+        let image = draw_at_atlas_cursor(&mut renderer, &draw, (1, row));
+        let delta = image
+            .pixels()
+            .iter()
+            .zip(reference.pixels())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            delta <= 1,
+            "atlas row {row} changed a grayscale channel by {delta}"
+        );
+    }
+}
+
 #[test]
 fn text_sampling_is_independent_of_packed_atlas_location() {
     let mut renderer = WgpuRenderer::new();
@@ -575,27 +657,7 @@ fn text_sampling_is_independent_of_packed_atlas_location() {
             );
             let mut reference: Option<Vec<u8>> = None;
             for cursor in [(1, 1), (900, 487), (1300, 1200)] {
-                let mut engine = TextEngine::new().unwrap();
-                // Different atlas positions have different UNORM16 rounding errors.
-                for kind in TextAtlasKind::ALL {
-                    let atlas = engine.atlas.get_mut(kind);
-                    let mut page =
-                        TextAtlas::new(atlas.page_width, atlas.page_height, atlas.bytes_per_pixel);
-                    page.cursor = cursor;
-                    atlas.pages.push(page);
-                }
-                renderer.text_engine = Some(engine);
-                renderer.compositors.clear();
-                renderer.render(&draw).unwrap();
-                let image = renderer.capture_last_frame_rgba(draw.window_id).unwrap();
-                assert!(
-                    !renderer
-                        .text_engine
-                        .as_ref()
-                        .unwrap()
-                        .glyph_cache
-                        .is_empty()
-                );
+                let image = draw_at_atlas_cursor(&mut renderer, &draw, cursor);
                 if let Some(reference) = &reference {
                     let max_delta = image
                         .pixels()

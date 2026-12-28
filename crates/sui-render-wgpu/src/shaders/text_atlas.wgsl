@@ -211,9 +211,10 @@ fn grayscale_over_color(input: VsOut, coverage: f32) -> vec4<f32> {
 fn glyph_atlas_uv(in: VsOut, atlas_size: vec2<f32>) -> vec2<f32> {
     let texel_min = round(in.uv_min * atlas_size);
     let texel_max = round(in.uv_max * atlas_size);
-    let texel = clamp(mix(texel_min, texel_max, in.glyph_coords.xy),
-        texel_min + vec2<f32>(0.5), texel_max - vec2<f32>(0.5));
-    return texel / atlas_size;
+    let extent = texel_max - texel_min;
+    let local = clamp(in.glyph_coords.xy * extent,
+        vec2<f32>(0.5), extent - vec2<f32>(0.5));
+    return (texel_min + round(local * 256.0) / 256.0) / atlas_size;
 }
 
 // Mask glyphs return their coverage in every channel; color and LCD glyphs
