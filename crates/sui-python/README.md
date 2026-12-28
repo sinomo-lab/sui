@@ -721,10 +721,11 @@ two license files identical when updating the license.
 From the workspace root, with maturin, packaging, and twine installed:
 
 ```bash
-maturin sdist --manifest-path crates/sui-python/Cargo.toml --out target/python-sdist
+sdist_dir=$(mktemp -d)
+maturin sdist --manifest-path crates/sui-python/Cargo.toml --out "$sdist_dir"
 python -m unittest discover -s crates/sui-python/packaging -v
-python crates/sui-python/packaging/check_sdist.py target/python-sdist/sinomo_ui-0.9.0.tar.gz --version 0.9.0 --license LICENSE
-python -m twine check --strict target/python-sdist/*.tar.gz
+python crates/sui-python/packaging/check_sdist.py "$sdist_dir"/sinomo_ui-0.9.1.tar.gz --version 0.9.1 --license LICENSE
+python -m twine check --strict "$sdist_dir"/*.tar.gz
 ```
 
 The Python workflow runs these checks on every built sdist before uploading

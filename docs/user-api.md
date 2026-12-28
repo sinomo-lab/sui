@@ -129,7 +129,7 @@ Both support [custom WGSL and subtree effects](api/shaders.md) with
 ## Stability boundary
 
 The public Rust facade, desktop runtime, built-in widgets, and deterministic
-testing model are implemented. This is still a `0.9.0` pre-release workspace:
+testing model are implemented. This is still a `0.9.1` pre-release workspace:
 semver compatibility is not promised, the language packages are alpha, and
 browser/mobile/native-HDR surfaces vary by platform. Check the
 [platform matrix](../README.md#platform-status) before choosing a deployment
