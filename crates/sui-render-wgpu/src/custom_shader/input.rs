@@ -7,7 +7,7 @@ use crate::{RendererFrameStats, WgpuRenderer};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use sui_core::{ImageHandle, Rect, Result, Size, Vector, WindowId};
-use sui_scene::{ImageRegistry, Scene, SceneCommand, SceneFrame, TextRenderPolicy};
+use sui_scene::{ImageRegistry, Scene, SceneCommand, SceneFrame, TextRenderSettings};
 use sui_text::{FontRegistry, TextLayoutHandle, TextLayoutRegistry, WeakTextLayout};
 
 const INPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -43,7 +43,7 @@ struct InputSnapshot {
     rect: Rect,
     scale: f32,
     feather: f32,
-    policy: Option<TextRenderPolicy>,
+    policy: Option<TextRenderSettings>,
     text_settings: (
         crate::TextHinting,
         crate::StemDarkening,
@@ -231,7 +231,7 @@ impl EffectInput {
         local.translate_in_parent_space(Vector::ZERO - draw.rect.origin.to_vector());
         if let Some(policy) = draw.text_policy {
             let mut scoped = Scene::new();
-            scoped.push(SceneCommand::PushTextRenderPolicy { policy });
+            scoped.push_text_render_settings(policy);
             scoped.append(local);
             scoped.push(SceneCommand::PopTextRenderPolicy);
             local = scoped;

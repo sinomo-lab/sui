@@ -204,6 +204,7 @@ impl BindingWindow {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BindingRenderOptions {
     pub(crate) inner: WindowRenderOptions,
+    text_compositing: sui::WindowTextCompositing,
 }
 
 impl BindingRenderOptions {
@@ -228,7 +229,10 @@ impl BindingRenderOptions {
             .with_sdr_content_brightness_nits(sdr_content_brightness_nits)
             .with_system_sdr_content_brightness_enabled(use_system_sdr_brightness)
             .clamped();
-        Ok(Self { inner: options })
+        Ok(Self {
+            inner: options,
+            text_compositing: sui::WindowTextCompositing::Linear,
+        })
     }
 
     /// Configure the glyph mask and compositing space independently.
@@ -247,7 +251,7 @@ impl BindingRenderOptions {
                 ));
             }
         };
-        self.inner.text_compositing = match normalized_option_name(compositing).as_str() {
+        self.text_compositing = match normalized_option_name(compositing).as_str() {
             "linear" => sui::TextCompositing::Linear,
             "srgb" => sui::TextCompositing::Srgb,
             _ => {
@@ -260,8 +264,15 @@ impl BindingRenderOptions {
         Ok(self)
     }
 
+    /// The base window options. Use [`Self::into_settings`] to include the
+    /// compositing space chosen with [`Self::with_text_rendering`].
     pub const fn into_sui(self) -> WindowRenderOptions {
         self.inner
+    }
+
+    /// All renderer settings, including the text compositing space.
+    pub const fn into_settings(self) -> sui::WindowRenderSettings {
+        self.inner.with_text_compositing(self.text_compositing)
     }
 
     pub const fn feathering_enabled(self) -> bool {
@@ -528,7 +539,7 @@ impl BindingApp {
                     .map_err(|error| error.to_string())?;
             }
             if let Some(options) = self.render_options {
-                sui::set_window_render_options(window_id, options.into_sui());
+                sui::set_window_render_settings(window_id, options.into_settings());
             }
             window_ids.push(BindingWindowId::from(window_id));
         }
@@ -643,7 +654,7 @@ impl BindingApp {
     ) -> Result<SuiApp, String> {
         let mut app = SuiApp::new();
         if let Some(options) = self.render_options {
-            app = app.render_options(options.into_sui());
+            app = app.render_settings(options.into_settings());
         }
 
         {
@@ -713,7 +724,7 @@ impl BindingApp {
             .add_window(builder)
             .map_err(|error| error.to_string())?;
         if let Some(options) = self.render_options {
-            sui::set_window_render_options(window_id, options.into_sui());
+            sui::set_window_render_settings(window_id, options.into_settings());
         }
         let output = runtime
             .render(window_id)

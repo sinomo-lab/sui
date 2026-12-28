@@ -718,7 +718,6 @@ pub struct WindowRenderOptions {
     pub text_hinting: WindowTextHinting,
     pub stem_darkening: WindowStemDarkening,
     pub text_coverage_policy: WindowTextCoveragePolicy,
-    pub text_compositing: WindowTextCompositing,
     pub text_subpixel_order: WindowTextSubpixelOrder,
     /// Follow the system's text smoothing: when it requests RGB/BGR, render LCD
     /// text in its subpixel order. An explicit RGB or BGR
@@ -743,7 +742,6 @@ impl WindowRenderOptions {
             },
             stem_darkening: WindowStemDarkening::None,
             text_coverage_policy: WindowTextCoveragePolicy::Linear,
-            text_compositing: WindowTextCompositing::Linear,
             text_subpixel_order: WindowTextSubpixelOrder::None,
             use_system_text_smoothing: true,
             output_color_primaries: WindowOutputColorPrimaries::Automatic,
@@ -775,17 +773,25 @@ impl WindowRenderOptions {
         self
     }
 
-    pub const fn with_text_compositing(mut self, compositing: WindowTextCompositing) -> Self {
-        self.text_compositing = compositing;
-        self
+    /// Set the text blending space independently of the coverage policy.
+    /// Pass the result to [`set_window_render_settings`].
+    pub const fn with_text_compositing(
+        self,
+        compositing: WindowTextCompositing,
+    ) -> WindowRenderSettings {
+        WindowRenderSettings {
+            options: self,
+            text_compositing: compositing,
+        }
     }
 
     /// Use the grayscale browser mask and encoded sRGB compositing. Ignore
     /// the display's LCD preference for this window.
-    pub const fn with_browser_text(self) -> Self {
+    pub const fn with_browser_text(self) -> WindowRenderSettings {
         self.with_text_coverage_policy(WindowTextCoveragePolicy::Perceptual)
-            .with_text_compositing(WindowTextCompositing::Srgb)
+            .with_text_subpixel_order(WindowTextSubpixelOrder::None)
             .with_system_text_smoothing_enabled(false)
+            .with_text_compositing(WindowTextCompositing::Srgb)
     }
 
     pub const fn with_text_subpixel_order(mut self, order: WindowTextSubpixelOrder) -> Self {
@@ -839,7 +845,6 @@ impl WindowRenderOptions {
             text_hinting: self.text_hinting.normalized(),
             stem_darkening: self.stem_darkening.normalized(),
             text_coverage_policy: self.text_coverage_policy.normalized(),
-            text_compositing: self.text_compositing,
             text_subpixel_order: self.text_subpixel_order,
             use_system_text_smoothing: self.use_system_text_smoothing,
             output_color_primaries: self.output_color_primaries,
@@ -855,6 +860,43 @@ impl WindowRenderOptions {
             },
             use_system_sdr_content_brightness: self.use_system_sdr_content_brightness,
         }
+    }
+}
+
+/// All the settings used to render a window, including how the text blends.
+///
+/// Build these with [`WindowRenderOptions::with_text_compositing`] or
+/// [`WindowRenderOptions::with_browser_text`]. Plain [`WindowRenderOptions`]
+/// use linear-light blending.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct WindowRenderSettings {
+    pub options: WindowRenderOptions,
+    pub text_compositing: WindowTextCompositing,
+}
+
+impl From<WindowRenderOptions> for WindowRenderSettings {
+    fn from(options: WindowRenderOptions) -> Self {
+        options.with_text_compositing(WindowTextCompositing::Linear)
+    }
+}
+
+impl WindowRenderSettings {
+    /// Change the glyph mask without changing its blending space.
+    pub const fn with_text_coverage_policy(mut self, policy: WindowTextCoveragePolicy) -> Self {
+        self.options = self.options.with_text_coverage_policy(policy);
+        self
+    }
+
+    /// Change the blending space without changing the glyph mask.
+    pub const fn with_text_compositing(mut self, compositing: WindowTextCompositing) -> Self {
+        self.text_compositing = compositing;
+        self
+    }
+
+    pub fn clamped(mut self) -> Self {
+        self.options = self.options.clamped();
+        self
     }
 }
 
@@ -1295,7 +1337,7 @@ static WINDOW_PERFORMANCE_SNAPSHOTS: OnceLock<RwLock<HashMap<WindowId, WindowPer
 static WINDOW_SCENE_STATISTICS_DETAIL_MODES: OnceLock<
     RwLock<HashMap<WindowId, SceneStatisticsDetailMode>>,
 > = OnceLock::new();
-static WINDOW_RENDER_OPTIONS: OnceLock<RwLock<HashMap<WindowId, WindowRenderOptions>>> =
+static WINDOW_RENDER_OPTIONS: OnceLock<RwLock<HashMap<WindowId, WindowRenderSettings>>> =
     OnceLock::new();
 
 pub fn publish_window_performance_snapshot(snapshot: WindowPerformanceSnapshot) {
@@ -1359,14 +1401,28 @@ pub fn window_scene_statistics_detail_mode(window_id: WindowId) -> SceneStatisti
     store.get(&window_id).copied().unwrap_or_default()
 }
 
+/// Apply window options with linear text blending. Use
+/// [`set_window_render_settings`] for an explicit compositing space.
 pub fn set_window_render_options(window_id: WindowId, options: WindowRenderOptions) {
+    set_window_render_settings(window_id, options.into());
+}
+
+/// Apply the window options and text compositing space together.
+pub fn set_window_render_settings(window_id: WindowId, settings: WindowRenderSettings) {
     let mut store = window_render_options_store()
         .write()
         .expect("window render options store lock should not be poisoned");
-    store.insert(window_id, options.clamped());
+    store.insert(window_id, settings.clamped());
 }
 
+/// Read the base options. Use [`window_render_settings`] to also read and
+/// preserve the compositing space when changing other settings.
 pub fn window_render_options(window_id: WindowId) -> Option<WindowRenderOptions> {
+    window_render_settings(window_id).map(|settings| settings.options)
+}
+
+/// The active window settings, including the compositing space for text.
+pub fn window_render_settings(window_id: WindowId) -> Option<WindowRenderSettings> {
     let store = window_render_options_store()
         .read()
         .expect("window render options store lock should not be poisoned");
@@ -1424,7 +1480,7 @@ fn window_scene_statistics_detail_mode_store()
     WINDOW_SCENE_STATISTICS_DETAIL_MODES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn window_render_options_store() -> &'static RwLock<HashMap<WindowId, WindowRenderOptions>> {
+fn window_render_options_store() -> &'static RwLock<HashMap<WindowId, WindowRenderSettings>> {
     WINDOW_RENDER_OPTIONS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -1977,16 +2033,22 @@ mod tests {
             WindowTextCoveragePolicy::Linear
         );
         assert_eq!(
-            options.text_compositing,
+            super::WindowRenderSettings::from(options).text_compositing,
             super::WindowTextCompositing::Linear
         );
-        let browser = options.with_browser_text().clamped();
+        let browser = options
+            .with_text_subpixel_order(WindowTextSubpixelOrder::Bgr)
+            .with_browser_text()
+            .clamped();
         assert_eq!(
-            browser.text_coverage_policy,
+            browser.options.text_coverage_policy,
             WindowTextCoveragePolicy::Perceptual
         );
         assert_eq!(browser.text_compositing, super::WindowTextCompositing::Srgb);
-        assert!(!browser.use_system_text_smoothing);
-        assert_eq!(options.text_subpixel_order, WindowTextSubpixelOrder::None);
+        assert!(!browser.options.use_system_text_smoothing);
+        assert_eq!(
+            browser.options.text_subpixel_order,
+            WindowTextSubpixelOrder::None
+        );
     }
 }

@@ -278,22 +278,24 @@ pub(crate) fn hdr_theme_mode_select(place: Place) -> Select {
 }
 
 pub(crate) fn text_compositing_select(options: &RenderOptions, place: Place) -> Select {
-    option_select(
-        options,
-        place,
-        TEXT_COMPOSITING_NAME,
-        &["Linear light", "sRGB (browser)"],
-        |options| match options.text_compositing {
-            WindowTextCompositing::Linear => 0,
-            WindowTextCompositing::Srgb => 1,
-        },
-        |options, index| {
-            options.text_compositing = match index {
-                1 => WindowTextCompositing::Srgb,
-                _ => WindowTextCompositing::Linear,
-            };
-        },
-    )
+    let read = options.clone();
+    let write = options.clone();
+    Select::new(place.name(TEXT_COMPOSITING_NAME))
+        .options(["Linear light", "sRGB (browser)"])
+        .selected_when(move || {
+            Some(match read.settings().text_compositing {
+                WindowTextCompositing::Linear => 0,
+                WindowTextCompositing::Srgb => 1,
+            })
+        })
+        .on_change(move |index, _| {
+            write.update_settings(|settings| {
+                settings.text_compositing = match index {
+                    1 => WindowTextCompositing::Srgb,
+                    _ => WindowTextCompositing::Linear,
+                };
+            })
+        })
 }
 
 pub(crate) fn text_coverage_policy_select(options: &RenderOptions, place: Place) -> Select {

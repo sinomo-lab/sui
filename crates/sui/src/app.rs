@@ -1,7 +1,7 @@
 use crate::{
     Application, CommandController, CommandCtx, CommandKey, EmbeddedSvgImageResource, FontHandle,
     ImageHandle, Observable, RegisteredFont, RegisteredImage, Result, Runtime, UrlPolicy, Widget,
-    WindowBuilder, WindowIcon, WindowRenderOptions,
+    WindowBuilder, WindowIcon, WindowRenderOptions, WindowRenderSettings,
 };
 
 use crate::{CommandSender, CommandTarget};
@@ -128,6 +128,19 @@ impl App {
     /// Set initial render options for every window when the app starts.
     pub fn render_options(mut self, options: WindowRenderOptions) -> Self {
         self.application = self.application.with_window_render_options(options);
+        self
+    }
+
+    /// Set initial render options and text compositing for every window.
+    ///
+    /// ```
+    /// use sui::{App, WindowRenderOptions};
+    ///
+    /// let settings = WindowRenderOptions::new(true, 1.0).with_browser_text();
+    /// let app = App::new().render_settings(settings);
+    /// ```
+    pub fn render_settings(mut self, settings: WindowRenderSettings) -> Self {
+        self.application = self.application.with_window_render_settings(settings);
         self
     }
 

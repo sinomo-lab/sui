@@ -42,7 +42,7 @@ use sui_core::Vector;
 use sui_core::WindowId;
 use sui_scene::TextRenderCoveragePolicy;
 use sui_scene::TextRenderHinting;
-use sui_scene::TextRenderPolicy;
+use sui_scene::TextRenderSettings;
 use sui_scene::TextRenderStemDarkening;
 pub use sui_scene::TextSubpixelOrder;
 use sui_text::FontRegistry;
@@ -222,9 +222,9 @@ impl TextEngine {
 
     pub(crate) fn resolved_text_render_policy(
         &self,
-        override_policy: Option<TextRenderPolicy>,
+        override_policy: Option<TextRenderSettings>,
     ) -> ResolvedTextRenderPolicy {
-        let Some(policy) = override_policy.map(TextRenderPolicy::normalized) else {
+        let Some(settings) = override_policy.map(TextRenderSettings::normalized) else {
             return ResolvedTextRenderPolicy {
                 render_mode: self.text_render_mode,
                 subpixel_order: self.text_subpixel_order,
@@ -235,6 +235,7 @@ impl TextEngine {
             };
         };
 
+        let policy = settings.policy;
         ResolvedTextRenderPolicy {
             render_mode: policy.render_mode.unwrap_or(self.text_render_mode),
             subpixel_order: policy.subpixel_order.unwrap_or(self.text_subpixel_order),
@@ -250,7 +251,7 @@ impl TextEngine {
                 .coverage_policy
                 .map(map_text_render_coverage_policy)
                 .unwrap_or(self.coverage_policy),
-            compositing: policy.compositing.unwrap_or(self.compositing),
+            compositing: settings.compositing.unwrap_or(self.compositing),
         }
     }
 

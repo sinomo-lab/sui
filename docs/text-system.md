@@ -479,7 +479,7 @@ window. For just the mask correction, leave compositing at its default.
 use sui::{Application, WindowRenderOptions, WindowTextCoveragePolicy};
 
 let options = WindowRenderOptions::new(false, 0.0);
-let embedded = Application::new().with_window_render_options(options.with_browser_text());
+let embedded = Application::new().with_window_render_settings(options.with_browser_text());
 let corrected = options.with_text_coverage_policy(WindowTextCoveragePolicy::Perceptual);
 ```
 
@@ -490,7 +490,7 @@ then the window. A pop restores all the previous settings.
 ```rust
 use sui::{TextCompositing, TextRenderPolicy};
 
-ctx.push_text_render_policy(TextRenderPolicy::browser());
+ctx.push_text_render_settings(TextRenderPolicy::browser());
 ctx.draw_text(rect, "Browser caption", style);
 ctx.pop_text_render_policy();
 
@@ -500,10 +500,24 @@ let mask_only = TextRenderPolicy::browser().with_compositing(TextCompositing::Li
 Direct WGPU renderers expose `with_browser_text()`, `set_text_coverage_policy`
 and `set_text_compositing`. When migrating code that previously used
 `Perceptual` for both steps, select the preset or set `Srgb` explicitly.
-Callers using struct literals should include `text_compositing` on
-`WindowRenderOptions` and `compositing` on `TextRenderPolicy`. The constructors
-supply the new defaults. To keep grayscale rendering even on an LCD display,
-set `with_system_text_smoothing_enabled(false)` on the window.
+
+`WindowRenderOptions` and `TextRenderPolicy` still accept their original
+struct literals. Use `App::render_options` or `set_window_render_options` for
+linear blending. To choose another space, call `with_text_compositing` on the
+options and pass the resulting `WindowRenderSettings` to
+`App::render_settings` or `set_window_render_settings`. Read the entire
+configuration with `window_render_settings` when changing a running window.
+`window_render_options` returns just the base options. To keep grayscale
+rendering on an LCD display, disable system text smoothing on the window.
+
+`PaintCtx::push_text_render_policy` inherits the current blending space.
+`TextRenderPolicy::with_compositing` returns `TextRenderSettings` for
+`PaintCtx::push_text_render_settings`. Both use the same pop. Scene producers
+can use `Scene::push_text_render_settings` directly. When reading a
+`PushTextRenderPolicy` command at index `i`, use
+`scene.text_render_settings(i)` to include its blending override. Append
+whole scenes with `Scene::append_ref` to preserve those overrides when
+composing scenes.
 
 ### Shared grayscale defaults
 

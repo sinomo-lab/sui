@@ -123,20 +123,22 @@ pub use sui_runtime::{
     SingleChild, StackHostOptions, StackOrderPolicy, StackSurfaceOptions, Widget, WidgetChildren,
     WidgetDiagnosticsCtx, WidgetPod, WidgetPodMutVisitor, WidgetPodVisitor, WindowBuilder,
     WindowColorManagementMode, WindowCursorState, WindowDynamicRangeMode, WindowIcon,
-    WindowOutputColorPrimaries, WindowRenderOptions, WindowStemDarkening, WindowTextCompositing,
-    WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder, WindowToneMappingMode,
-    app_motion_preference, clear_icon_set, clear_window_render_options, default_sui_logo_image,
-    has_icon_set, install_icon_set, mark_output_untracked, motion_policy, motion_time_scale,
-    reset_motion_settings, set_app_motion_preference, set_motion_time_scale,
-    set_system_motion_preference, set_window_render_options, system_motion_preference,
-    window_output_color_range, window_output_color_range_signal, window_render_options,
+    WindowOutputColorPrimaries, WindowRenderOptions, WindowRenderSettings, WindowStemDarkening,
+    WindowTextCompositing, WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder,
+    WindowToneMappingMode, app_motion_preference, clear_icon_set, clear_window_render_options,
+    default_sui_logo_image, has_icon_set, install_icon_set, mark_output_untracked, motion_policy,
+    motion_time_scale, reset_motion_settings, set_app_motion_preference, set_motion_time_scale,
+    set_system_motion_preference, set_window_render_options, set_window_render_settings,
+    system_motion_preference, window_output_color_range, window_output_color_range_signal,
+    window_render_options, window_render_settings,
 };
 pub use sui_scene::{
     Border, Brush, GradientStop, ImagePixelSnap, ImageRegistry, ImageSampling, ImageSource,
     LayerCompositionMode, LayerProperties, RegisteredExternalImage, RegisteredImage,
     RegisteredImageFormat, Scene, SceneCommand, SceneFrame, Shader, ShaderUniform, ShadowParams,
     ShadowPlacement, StrokeStyle, TextCompositing, TextRenderCoveragePolicy, TextRenderHinting,
-    TextRenderMode, TextRenderPolicy, TextRenderStemDarkening, TextSubpixelOrder, WidgetShader,
+    TextRenderMode, TextRenderPolicy, TextRenderSettings, TextRenderStemDarkening,
+    TextSubpixelOrder, WidgetShader,
 };
 pub use sui_text::{
     FontFamilyStack, FontFeature, FontFeatures, FontRegistry, FontStretch, FontStyle, FontWeight,
@@ -238,7 +240,7 @@ pub struct Application {
     feather_width: f32,
     #[cfg(feature = "wgpu")]
     external_texture_registry: Option<WgpuExternalTextureRegistry>,
-    initial_window_render_options: Option<WindowRenderOptions>,
+    initial_window_render_settings: Option<WindowRenderSettings>,
 }
 
 impl Default for Application {
@@ -251,7 +253,7 @@ impl Default for Application {
             feather_width: sui_render_wgpu::FeatheringOptions::default().width,
             #[cfg(feature = "wgpu")]
             external_texture_registry: None,
-            initial_window_render_options: None,
+            initial_window_render_settings: None,
         }
     }
 }
@@ -345,15 +347,27 @@ impl Application {
         self.external_texture_registry.as_ref()
     }
 
-    /// Set initial render options applied to every window at startup.
-    pub fn with_window_render_options(mut self, options: WindowRenderOptions) -> Self {
-        self.initial_window_render_options = Some(options.clamped());
+    /// Set initial render options for every window with linear text blending.
+    pub fn with_window_render_options(self, options: WindowRenderOptions) -> Self {
+        self.with_window_render_settings(options.into())
+    }
+
+    /// Set initial render options and the text compositing space for every window.
+    pub fn with_window_render_settings(mut self, settings: WindowRenderSettings) -> Self {
+        self.initial_window_render_settings = Some(settings.clamped());
         self
     }
 
-    /// Return the initial render options, if configured.
+    /// Return the initial base options, if configured. To include text
+    /// compositing use [`Self::initial_window_render_settings`].
     pub fn initial_window_render_options(&self) -> Option<WindowRenderOptions> {
-        self.initial_window_render_options
+        self.initial_window_render_settings
+            .map(|settings| settings.options)
+    }
+
+    /// Return the initial render settings, including text compositing.
+    pub fn initial_window_render_settings(&self) -> Option<WindowRenderSettings> {
+        self.initial_window_render_settings
     }
 
     /// Register a font with an explicit handle.
@@ -505,16 +519,16 @@ impl Application {
         let feathering_enabled = self.feathering_enabled;
         let feather_width = self.feather_width;
         let external_texture_registry = self.external_texture_registry.clone();
-        let initial_window_render_options = self.initial_window_render_options;
+        let initial_window_render_settings = self.initial_window_render_settings;
         let runtime = self.build()?;
         platform.set_feathering_enabled(feathering_enabled);
         platform.set_feather_width(feather_width);
         if let Some(registry) = external_texture_registry {
             platform.set_external_texture_registry(registry);
         }
-        if let Some(options) = initial_window_render_options {
+        if let Some(settings) = initial_window_render_settings {
             for window_id in runtime.window_ids() {
-                set_window_render_options(window_id, options);
+                set_window_render_settings(window_id, settings);
             }
         }
         Ok((platform, runtime))
@@ -543,7 +557,7 @@ impl Application {
         let feathering_enabled = self.feathering_enabled;
         let feather_width = self.feather_width;
         let external_texture_registry = self.external_texture_registry.clone();
-        let initial_window_render_options = self.initial_window_render_options;
+        let initial_window_render_settings = self.initial_window_render_settings;
         let runtime = self.build()?;
         let mut platform = DesktopPlatform::new()
             .with_feathering_enabled(feathering_enabled)
@@ -551,9 +565,9 @@ impl Application {
         if let Some(registry) = external_texture_registry {
             platform.set_external_texture_registry(registry);
         }
-        if let Some(options) = initial_window_render_options {
+        if let Some(settings) = initial_window_render_settings {
             for window_id in runtime.window_ids() {
-                set_window_render_options(window_id, options);
+                set_window_render_settings(window_id, settings);
             }
         }
         let _ = platform.run_android_with(runtime, android_app, on_ready)?;

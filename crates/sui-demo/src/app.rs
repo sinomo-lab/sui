@@ -1807,7 +1807,10 @@ mod tests {
             options.text_coverage_policy.normalized(),
             WindowTextCoveragePolicy::Linear
         );
-        assert_eq!(options.text_compositing, sui::TextCompositing::Linear);
+        assert_eq!(
+            sui::WindowRenderSettings::from(options).text_compositing,
+            sui::TextCompositing::Linear
+        );
     }
 
     #[test]
@@ -1825,7 +1828,12 @@ mod tests {
             options.text_coverage_policy.normalized(),
             WindowTextCoveragePolicy::Linear
         );
-        assert_eq!(options.text_compositing, sui::TextCompositing::Linear);
+        assert_eq!(
+            app.initial_window_render_settings()
+                .unwrap()
+                .text_compositing,
+            sui::TextCompositing::Linear
+        );
     }
 
     fn primary_pointer_event(
@@ -5759,14 +5767,20 @@ final_max_luminance={final_max_luminance}
             );
         }
         choose_in_settings(&window, TEXT_COMPOSITING_NAME, 1)?;
-        let changed = sui::window_render_options(window.id()).unwrap();
+        let changed = sui::window_render_settings(window.id()).unwrap();
         assert_eq!(changed.text_compositing, sui::TextCompositing::Srgb);
         assert_eq!(
-            changed.text_coverage_policy,
+            changed.options.text_coverage_policy,
             WindowTextCoveragePolicy::Linear
         );
         // Linear, then Perceptual, then Gamma.
         choose_in_settings(&window, TEXT_COVERAGE_POLICY_NAME, 2)?;
+        assert_eq!(
+            sui::window_render_settings(window.id())
+                .unwrap()
+                .text_compositing,
+            sui::TextCompositing::Srgb
+        );
         assert!(named(&in_settings(TEXT_COVERAGE_GAMMA_NAME))?);
         assert!(matches!(
             sui::window_render_options(window.id()).map(|options| options.text_coverage_policy),

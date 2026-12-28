@@ -416,7 +416,7 @@ pub(crate) struct TextBlock {
 #[derive(Debug)]
 struct Context {
     dpi: DpiInfo,
-    options: Option<crate::WindowRenderOptions>,
+    options: Option<crate::WindowRenderSettings>,
     focused: Option<WidgetId>,
     fonts: Arc<FontRegistry>,
     images: Arc<ImageRegistry>,
@@ -508,7 +508,7 @@ impl OutputCache {
         focused: Option<WidgetId>,
         fonts: Arc<FontRegistry>,
         images: Arc<ImageRegistry>,
-        options: Option<crate::WindowRenderOptions>,
+        options: Option<crate::WindowRenderSettings>,
     ) {
         if self.context.as_ref().is_none_or(|old| {
             old.options != options
@@ -1447,7 +1447,7 @@ mod tests {
             None,
             fonts.clone(),
             images.clone(),
-            Some(crate::WindowRenderOptions::new(false, 1.0)),
+            Some(crate::WindowRenderOptions::new(false, 1.0).into()),
         );
         let system = TextSystem::new();
         let layout = system
@@ -1483,7 +1483,7 @@ mod tests {
             Some(id),
             fonts.clone(),
             images.clone(),
-            Some(crate::WindowRenderOptions::new(false, 1.0)),
+            Some(crate::WindowRenderOptions::new(false, 1.0).into()),
         );
         assert!(cache.semantics(id, key).is_none());
         cache.put_semantics(id, key, &[], false);
@@ -1492,7 +1492,7 @@ mod tests {
             Some(id),
             Arc::new(FontRegistry::new()),
             images,
-            Some(crate::WindowRenderOptions::new(false, 1.0)),
+            Some(crate::WindowRenderOptions::new(false, 1.0).into()),
         );
         assert_eq!(cache.semantics.bytes, 0);
     }

@@ -144,8 +144,8 @@ impl SceneDrawOpBuilder<'_> {
         state: &mut SceneRasterState,
         diagnostics: &mut DirectPacketBuildDiagnostics,
     ) -> Result<()> {
-        for command in scene.commands() {
-            self.build_command(command, draw_ops, state, diagnostics)?;
+        for index in 0..scene.commands().len() {
+            self.build_command(scene, index, draw_ops, state, diagnostics)?;
         }
 
         Ok(())
@@ -153,11 +153,13 @@ impl SceneDrawOpBuilder<'_> {
 
     pub(crate) fn build_command(
         &mut self,
-        command: &SceneCommand,
+        scene: &Scene,
+        index: usize,
         draw_ops: &mut DrawOpArena,
         state: &mut SceneRasterState,
         diagnostics: &mut DirectPacketBuildDiagnostics,
     ) -> Result<()> {
+        let command = &scene.commands()[index];
         let viewport = self.frame.viewport;
         diagnostics.command_count += 1;
         let command_started = self.timed.then(Instant::now);
@@ -555,8 +557,10 @@ impl SceneDrawOpBuilder<'_> {
                 state.pop_transform();
                 Ok(())
             }
-            SceneCommand::PushTextRenderPolicy { policy } => {
-                state.push_text_render_policy(*policy);
+            SceneCommand::PushTextRenderPolicy { .. } => {
+                state.push_text_render_policy(
+                    scene.text_render_settings(index).expect("text scope"),
+                );
                 Ok(())
             }
             SceneCommand::PopTextRenderPolicy => {

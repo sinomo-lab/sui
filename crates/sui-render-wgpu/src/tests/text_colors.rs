@@ -609,19 +609,16 @@ fn nested_text_scopes_override_one_setting_and_restore_the_outer_policy() {
     let paper = f.scene.commands()[0].clone();
     let mut baseline = Vec::new();
     for policy in [
-        TextRenderPolicy::new(),
+        sui_scene::TextRenderSettings::default(),
         TextRenderPolicy::browser(),
         TextRenderPolicy::browser().with_compositing(TextCompositing::Linear),
         TextRenderPolicy::browser().with_coverage_policy(TextRenderCoveragePolicy::Linear),
     ] {
-        f.scene = [
-            paper.clone(),
-            SceneCommand::PushTextRenderPolicy { policy },
-            label.clone(),
-            SceneCommand::PopTextRenderPolicy,
-        ]
-        .into_iter()
-        .collect();
+        f.scene = Scene::new();
+        f.scene.push(paper.clone());
+        f.scene.push_text_render_settings(policy);
+        f.scene.push(label.clone());
+        f.scene.push(SceneCommand::PopTextRenderPolicy);
         baseline.push(linear_pixels(&mut gpu, &f));
     }
     assert_ne!(baseline[0], baseline[2]);
@@ -642,23 +639,26 @@ fn nested_text_scopes_override_one_setting_and_restore_the_outer_policy() {
     };
     f.viewport.height = 48. * 5.;
     f.surface_size = f.viewport;
-    let push = |policy| SceneCommand::PushTextRenderPolicy { policy };
-    f.scene = [
-        paper,
-        push(TextRenderPolicy::browser()),
-        at(0),
-        push(TextRenderPolicy::new().with_compositing(TextCompositing::Linear)),
+    f.scene = Scene::new();
+    f.scene.push(paper);
+    f.scene
+        .push_text_render_settings(TextRenderPolicy::browser());
+    f.scene.push(at(0));
+    f.scene.push_text_render_settings(
+        TextRenderPolicy::new().with_compositing(TextCompositing::Linear),
+    );
+    f.scene.extend([
         at(1),
         SceneCommand::PopTextRenderPolicy,
-        push(TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Linear)),
+        SceneCommand::PushTextRenderPolicy {
+            policy: TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Linear),
+        },
         at(2),
         SceneCommand::PopTextRenderPolicy,
         at(3),
         SceneCommand::PopTextRenderPolicy,
         at(4),
-    ]
-    .into_iter()
-    .collect();
+    ]);
     let pixels = linear_pixels(&mut gpu, &f);
     for (i, expected) in [1, 2, 3, 1, 0].into_iter().enumerate() {
         let row = &pixels[i * 80 * 48..(i + 1) * 80 * 48];
@@ -668,6 +668,56 @@ fn nested_text_scopes_override_one_setting_and_restore_the_outer_policy() {
                 .all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002)),
             "row {i}"
         );
+    }
+}
+
+#[test]
+fn a_scope_only_blend_change_reaches_packets_layers_and_shader_inputs() {
+    use sui_core::WidgetId;
+    use sui_scene::{SceneLayer, TextRenderPolicy};
+
+    let mut gpu = WgpuRenderer::new();
+    let mut f = swatch(Color::rgba(1., 1., 1., 0.5), Color::BLACK);
+    let text = f.scene.commands()[1].clone();
+    let bounds = Rect::from_origin_size(Point::ZERO, f.viewport);
+    let mut layer = Scene::new();
+    layer.push(text.clone());
+    for draw in [
+        text,
+        SceneCommand::Layer(SceneLayer::new(WidgetId::new(100), bounds, layer)),
+        SceneCommand::DrawCustomShader {
+            rect: bounds,
+            shader: sui_scene::Shader::new("fn shade(uv:vec2f)->vec4f {return sample_child(uv);}"),
+            input: Some(Arc::new(f.scene.clone())),
+        },
+    ] {
+        let mut previous: Option<Scene> = None;
+        for (space, expected) in [
+            (TextCompositing::Linear, 0.5),
+            (TextCompositing::Srgb, 0.21586),
+            (TextCompositing::Linear, 0.5),
+        ] {
+            f.scene = Scene::new();
+            f.scene.push(SceneCommand::Clear(Color::BLACK));
+            f.scene
+                .push_text_render_settings(TextRenderPolicy::new().with_compositing(space));
+            f.scene.push(draw.clone());
+            f.scene.push(SceneCommand::PopTextRenderPolicy);
+            if let Some(old) = &previous {
+                assert_eq!(old.commands(), f.scene.commands());
+                assert_ne!(old, &f.scene);
+            }
+            previous = Some(f.scene.clone());
+            for _ in 0..2 {
+                let pixels = linear_pixels(&mut gpu, &f);
+                let peak = pixels.iter().map(|p| p[0]).fold(0_f32, f32::max);
+                assert!(
+                    (peak - expected).abs() < 0.002,
+                    "{} with {space:?} reached {peak}",
+                    draw.diagnostic_name()
+                );
+            }
+        }
     }
 }
 

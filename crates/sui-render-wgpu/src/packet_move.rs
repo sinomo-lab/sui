@@ -306,7 +306,9 @@ pub(crate) fn moved_offset(
         return None;
     }
     let (built_commands, now_commands) = (packet.scene.commands(), snapshot.scene.commands());
-    if built_commands.len() != now_commands.len() {
+    if built_commands.len() != now_commands.len()
+        || packet.scene.text_compositing_overrides() != snapshot.scene.text_compositing_overrides()
+    {
         return None;
     }
     let mut movement = Movement::default();

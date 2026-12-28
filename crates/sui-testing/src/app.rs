@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use sui_core::{Error, MotionPreference, Result};
 use sui_render_wgpu::{DisplayCapabilities, WgpuExternalTextureRegistry};
 use sui_runtime::{
-    Runtime, set_app_motion_preference, set_motion_time_scale, set_window_render_options,
+    Runtime, set_app_motion_preference, set_motion_time_scale, set_window_render_settings,
 };
 
 /// How far [`TestApp::settle_animations`] advances time per frame.
@@ -102,11 +102,11 @@ impl IntoTestRuntime for sui_runtime::Application {
 
 impl IntoTestRuntime for sui::Application {
     fn into_test_runtime(self) -> Result<Runtime> {
-        let initial_window_render_options = self.initial_window_render_options();
+        let initial_window_render_settings = self.initial_window_render_settings();
         let runtime = self.build()?;
-        if let Some(options) = initial_window_render_options {
+        if let Some(options) = initial_window_render_settings {
             for window_id in runtime.window_ids() {
-                set_window_render_options(window_id, options);
+                set_window_render_settings(window_id, options);
             }
         }
         Ok(runtime)

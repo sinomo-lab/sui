@@ -5255,6 +5255,12 @@ impl PaintCtx {
         });
     }
 
+    /// Begin a text scope with independent glyph coverage and compositing.
+    /// Call [`Self::pop_text_render_policy`] after drawing its contents.
+    pub fn push_text_render_settings(&mut self, settings: sui_scene::TextRenderSettings) {
+        self.scene.push_text_render_settings(settings.normalized());
+    }
+
     pub fn pop_text_render_policy(&mut self) {
         self.scene.push(SceneCommand::PopTextRenderPolicy);
     }

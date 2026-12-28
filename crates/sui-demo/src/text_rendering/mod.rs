@@ -15,7 +15,7 @@ use sui::Application;
 use sui::prelude::*;
 use sui::{
     FlexItem, TextCompositing, TextRenderCoveragePolicy, TextRenderHinting, TextRenderMode,
-    TextRenderPolicy, TextRenderStemDarkening, TextSubpixelOrder,
+    TextRenderPolicy, TextRenderSettings, TextRenderStemDarkening, TextSubpixelOrder,
 };
 
 use crate::app::DemoTextRole;
@@ -58,7 +58,7 @@ pub(crate) struct NamedPolicy {
     pub(crate) summary: &'static str,
     pub(crate) code: &'static str,
     /// `None` draws with the window's settings.
-    pub(crate) policy: Option<TextRenderPolicy>,
+    pub(crate) policy: Option<TextRenderSettings>,
 }
 
 const SMALL_TEXT_DARKENING: TextRenderStemDarkening = TextRenderStemDarkening::Enabled {
@@ -88,78 +88,78 @@ pub(crate) const POLICIES: [NamedPolicy; 11] = [
         name: "Perceptual coverage",
         summary: "Correct glyph masks for the foreground color. Keep the window’s compositing setting.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Perceptual),
-        ),
+        )),
     },
     NamedPolicy {
         name: "Perceptual, no hinting",
         summary: "Use perceptual masks with unhinted outlines.",
         code: "TextRenderPolicy::new()\n    .with_hinting(TextRenderHinting::None)\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_hinting(TextRenderHinting::None)
                 .with_coverage_policy(TextRenderCoveragePolicy::Perceptual),
-        ),
+        )),
     },
     NamedPolicy {
         name: "LCD subpixel",
         summary: "Separate coverage per color channel for pixel-aligned text on RGB panels.",
         code: "TextRenderPolicy::new()\n    .with_render_mode(TextRenderMode::LcdSubpixel)\n    .with_subpixel_order(TextSubpixelOrder::Rgb)\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_render_mode(TextRenderMode::LcdSubpixel)
                 .with_subpixel_order(TextSubpixelOrder::Rgb)
                 .with_coverage_policy(TextRenderCoveragePolicy::Perceptual),
-        ),
+        )),
     },
     NamedPolicy {
         name: "Gamma 1.8",
         summary: "A diagnostic curve that lightens partly covered edge pixels.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Gamma(1.8))",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new().with_coverage_policy(TextRenderCoveragePolicy::Gamma(1.8)),
-        ),
+        )),
     },
     NamedPolicy {
         name: "Coverage boost 0.5",
         summary: "A fixed boost that does not depend on the colors.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::CoverageBoost(0.5))",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_coverage_policy(TextRenderCoveragePolicy::CoverageBoost(0.5)),
-        ),
+        )),
     },
     NamedPolicy {
         name: "2c − c²",
         summary: "The strongest built-in boost, for deliberately heavy small text.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::TwoCoverageMinusCoverageSq)",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_coverage_policy(TextRenderCoveragePolicy::TwoCoverageMinusCoverageSq),
-        ),
+        )),
     },
     NamedPolicy {
         name: "Perceptual + stem darkening",
         summary: "Add stem weight to the perceptual mask below 18 ppem.",
         code: "TextRenderPolicy::new()\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)\n    .with_stem_darkening(TextRenderStemDarkening::Enabled { max_ppem: 18.0, amount: 0.20 })",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)
                 .with_stem_darkening(SMALL_TEXT_DARKENING),
-        ),
+        )),
     },
     NamedPolicy {
         name: "LCD + stem darkening",
         summary: "Subpixel rendering with extra small-text stem weight.",
         code: "TextRenderPolicy::new()\n    .with_render_mode(TextRenderMode::LcdSubpixel)\n    .with_subpixel_order(TextSubpixelOrder::Rgb)\n    .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)\n    .with_stem_darkening(TextRenderStemDarkening::Enabled { max_ppem: 18.0, amount: 0.20 })",
-        policy: Some(
+        policy: Some(TextRenderSettings::new(
             TextRenderPolicy::new()
                 .with_render_mode(TextRenderMode::LcdSubpixel)
                 .with_subpixel_order(TextSubpixelOrder::Rgb)
                 .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)
                 .with_stem_darkening(SMALL_TEXT_DARKENING),
-        ),
+        )),
     },
     NamedPolicy {
         name: "Browser grayscale",
@@ -437,7 +437,7 @@ fn policies_section() -> impl Widget + use<> {
     }
     section(
         POLICIES_SECTION_NAME,
-        "Push a policy while painting to draw text differently from the window's settings, as the comparison above does: ctx.push_text_render_policy(policy), then pop_text_render_policy().",
+        "Push a policy while painting to draw text differently from the window's settings, as the comparison above does: ctx.push_text_render_policy(policy) or ctx.push_text_render_settings(settings), then ctx.pop_text_render_policy().",
         rows,
     )
 }

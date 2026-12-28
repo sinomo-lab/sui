@@ -47,7 +47,7 @@ pub(crate) fn settings_view(options: RenderOptions, host: SettingsHost) -> impl 
     let reset = Button::new(RESET_LABEL)
         .appearance(ButtonAppearance::Outline)
         .on_press(move || {
-            reset_options.update(|options| *options = default_render_options());
+            reset_options.update_settings(|settings| *settings = default_render_options().into());
             set_hdr_theme_mode(HdrThemeMode::Disabled);
         });
     let content = Padding::all(

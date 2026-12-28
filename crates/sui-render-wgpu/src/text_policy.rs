@@ -34,24 +34,26 @@ impl FeatheringOptions {
 }
 
 pub use sui_scene::TextRenderMode;
-use sui_scene::TextRenderPolicy;
+use sui_scene::{TextRenderPolicy, TextRenderSettings};
 
 /// Merge once at the scope boundary. Both packet traversal and direct
 /// drawing must retain the outer choices when a child changes one field.
 pub(crate) fn scoped_text_policy(
-    parent: Option<TextRenderPolicy>,
-    policy: TextRenderPolicy,
-) -> TextRenderPolicy {
+    parent: Option<TextRenderSettings>,
+    mut settings: TextRenderSettings,
+) -> TextRenderSettings {
     let parent = parent.unwrap_or_default();
-    let policy = policy.normalized();
-    TextRenderPolicy {
+    settings.compositing = settings.compositing.or(parent.compositing);
+    let parent = parent.policy;
+    let policy = settings.policy.normalized();
+    settings.policy = TextRenderPolicy {
         render_mode: policy.render_mode.or(parent.render_mode),
         subpixel_order: policy.subpixel_order.or(parent.subpixel_order),
         hinting: policy.hinting.or(parent.hinting),
         stem_darkening: policy.stem_darkening.or(parent.stem_darkening),
         coverage_policy: policy.coverage_policy.or(parent.coverage_policy),
-        compositing: policy.compositing.or(parent.compositing),
-    }
+    };
+    settings
 }
 
 /// The renderer's name for [`sui_scene::TextRenderHinting`].

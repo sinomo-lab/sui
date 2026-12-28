@@ -396,7 +396,6 @@ pub struct TextRenderPolicy {
     pub hinting: Option<TextRenderHinting>,
     pub stem_darkening: Option<TextRenderStemDarkening>,
     pub coverage_policy: Option<TextRenderCoveragePolicy>,
-    pub compositing: Option<TextCompositing>,
 }
 
 impl TextRenderPolicy {
@@ -407,22 +406,21 @@ impl TextRenderPolicy {
             hinting: None,
             stem_darkening: None,
             coverage_policy: None,
-            compositing: None,
         }
     }
 
-    /// Grayscale browser text for an SDR surface. Override either the
-    /// coverage or the compositing independently with the builders below.
-    pub const fn browser() -> Self {
+    /// Grayscale browser text for an SDR surface. Push the result with
+    /// [`Scene::push_text_render_settings`].
+    pub const fn browser() -> TextRenderSettings {
         Self::new()
             .with_render_mode(TextRenderMode::Grayscale)
             .with_coverage_policy(TextRenderCoveragePolicy::Perceptual)
             .with_compositing(TextCompositing::Srgb)
     }
 
-    pub const fn with_compositing(mut self, compositing: TextCompositing) -> Self {
-        self.compositing = Some(compositing);
-        self
+    /// Choose how the text blends independently of the glyph mask.
+    pub const fn with_compositing(self, compositing: TextCompositing) -> TextRenderSettings {
+        TextRenderSettings::new(self).with_compositing(compositing)
     }
 
     pub const fn with_render_mode(mut self, mode: TextRenderMode) -> Self {
@@ -459,8 +457,40 @@ impl TextRenderPolicy {
             coverage_policy: self
                 .coverage_policy
                 .map(TextRenderCoveragePolicy::normalized),
-            compositing: self.compositing,
         }
+    }
+}
+
+/// A text rendering scope. Unspecified settings inherit from the enclosing
+/// scope, then the window. A plain [`TextRenderPolicy`] inherits compositing.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct TextRenderSettings {
+    pub policy: TextRenderPolicy,
+    pub compositing: Option<TextCompositing>,
+}
+
+impl TextRenderSettings {
+    pub const fn new(policy: TextRenderPolicy) -> Self {
+        Self {
+            policy,
+            compositing: None,
+        }
+    }
+
+    pub const fn with_compositing(mut self, compositing: TextCompositing) -> Self {
+        self.compositing = Some(compositing);
+        self
+    }
+
+    pub const fn with_coverage_policy(mut self, policy: TextRenderCoveragePolicy) -> Self {
+        self.policy = self.policy.with_coverage_policy(policy);
+        self
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.policy = self.policy.normalized();
+        self
     }
 }
 
@@ -964,6 +994,9 @@ impl SceneCommand {
 #[derive(Clone, Default)]
 pub struct Scene {
     commands: Arc<Vec<SceneCommand>>,
+    // Preserve the public command and policy formats. Only scopes with an
+    // explicit blending space need an entry, at the index of their push.
+    text_compositing: Option<Arc<Vec<(usize, TextCompositing)>>>,
     bounds: SceneBoundsSummary,
 }
 
@@ -972,6 +1005,7 @@ impl std::fmt::Debug for Scene {
         formatter
             .debug_struct("Scene")
             .field("commands", &self.commands)
+            .field("text_compositing", &self.text_compositing_overrides())
             .finish()
     }
 }
@@ -979,6 +1013,7 @@ impl std::fmt::Debug for Scene {
 impl PartialEq for Scene {
     fn eq(&self, other: &Self) -> bool {
         self.commands == other.commands
+            && self.text_compositing_overrides() == other.text_compositing_overrides()
     }
 }
 
@@ -997,6 +1032,7 @@ impl FromIterator<SceneCommand> for Scene {
         Self {
             bounds: SceneBoundsSummary::from_commands(&commands),
             commands: Arc::new(commands),
+            text_compositing: None,
         }
     }
 }
@@ -1009,6 +1045,52 @@ impl Scene {
     pub fn push(&mut self, command: SceneCommand) {
         self.bounds.push(&command);
         Arc::make_mut(&mut self.commands).push(command);
+    }
+
+    /// Begin a text scope, including its optional blending space. End it
+    /// with [`SceneCommand::PopTextRenderPolicy`].
+    pub fn push_text_render_settings(&mut self, settings: TextRenderSettings) {
+        if let Some(space) = settings.compositing {
+            Arc::make_mut(self.text_compositing.get_or_insert_with(Default::default))
+                .push((self.commands.len(), space));
+        }
+        self.push(SceneCommand::PushTextRenderPolicy {
+            policy: settings.policy,
+        });
+    }
+
+    /// Explicit blending spaces in command order, indexed by the position
+    /// of the corresponding [`SceneCommand::PushTextRenderPolicy`] in this scene.
+    pub fn text_compositing_overrides(&self) -> &[(usize, TextCompositing)] {
+        self.text_compositing.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Read a text scope at a command index, including its compositing
+    /// override. Other commands and out-of-range indices return `None`.
+    pub fn text_render_settings(&self, index: usize) -> Option<TextRenderSettings> {
+        let SceneCommand::PushTextRenderPolicy { policy } = self.commands.get(index)? else {
+            return None;
+        };
+        let overrides = self.text_compositing_overrides();
+        let compositing = overrides
+            .binary_search_by_key(&index, |&(i, _)| i)
+            .ok()
+            .map(|i| overrides[i].1);
+        Some(TextRenderSettings {
+            policy: *policy,
+            compositing,
+        })
+    }
+
+    fn append_text_compositing(&mut self, scene: &Scene) {
+        if let Some(overrides) = &scene.text_compositing {
+            let offset = self.commands.len();
+            Arc::make_mut(self.text_compositing.get_or_insert_with(Default::default)).extend(
+                overrides
+                    .iter()
+                    .map(|&(index, space)| (offset + index, space)),
+            );
+        }
     }
 
     pub fn append(&mut self, scene: Scene) {
@@ -1024,6 +1106,7 @@ impl Scene {
         if self.commands.is_empty() {
             return Some(std::mem::replace(self, scene));
         }
+        self.append_text_compositing(&scene);
         if self.bounds.state.is_balanced() && scene.bounds.state.is_balanced() {
             self.bounds.extend(&scene.bounds);
         } else {
@@ -1034,6 +1117,7 @@ impl Scene {
         let destination = Arc::make_mut(&mut self.commands);
         if let Some(owned) = Arc::get_mut(&mut scene.commands) {
             destination.append(owned);
+            scene.text_compositing = None;
             scene.bounds.reset();
             Some(scene)
         } else {
@@ -1048,6 +1132,7 @@ impl Scene {
             self.clone_from(scene);
             return;
         }
+        self.append_text_compositing(scene);
         if self.bounds.state.is_balanced() && scene.bounds.state.is_balanced() {
             self.bounds.extend(&scene.bounds);
         } else {
@@ -1065,6 +1150,7 @@ impl Scene {
             self.append_ref(scene);
             return;
         }
+        self.append_text_compositing(scene);
         let merge_bounds = self.bounds.state.is_balanced()
             && scene.bounds.state.is_balanced()
             && !scene.bounds.transformed;
@@ -1085,6 +1171,7 @@ impl Scene {
     }
 
     pub fn clear(&mut self) {
+        self.text_compositing = None;
         if let Some(commands) = Arc::get_mut(&mut self.commands) {
             commands.clear();
         } else {
@@ -1093,14 +1180,19 @@ impl Scene {
         self.bounds.reset();
     }
 
+    /// The base commands. Use [`Self::text_render_settings`] when interpreting
+    /// text scopes. To copy a scene with its overrides, use [`Self::append_ref`].
     pub fn commands(&self) -> &[SceneCommand] {
         &self.commands
     }
 
-    /// Bytes reserved by the shared command vector, excluding heap data
+    /// Bytes reserved for commands and text overrides, excluding heap data
     /// owned by individual commands. Recycled scenes can have spare capacity.
     pub fn command_storage_bytes(&self) -> usize {
         self.commands.capacity() * size_of::<SceneCommand>()
+            + self.text_compositing.as_ref().map_or(0, |overrides| {
+                overrides.capacity() * size_of::<(usize, TextCompositing)>()
+            })
     }
 
     /// Whether two immutable snapshots share the same command storage.
@@ -2102,6 +2194,52 @@ mod tests {
         assert_eq!(scene.bounds, recomputed);
         assert_eq!(scene.content_bounds(), recomputed.content);
         assert_eq!(scene.paint_bounds(), recomputed.paint);
+    }
+
+    #[test]
+    fn text_compositing_follows_its_scope_when_scenes_are_combined_or_recycled() {
+        use super::{TextCompositing, TextRenderSettings};
+        let browser = TextRenderPolicy::browser();
+        let linear = browser.with_compositing(TextCompositing::Linear);
+        let scoped = |settings| {
+            let mut scene = Scene::new();
+            scene.push_text_render_settings(settings);
+            scene.push(SceneCommand::PushTextRenderPolicy {
+                policy: TextRenderPolicy::new(),
+            });
+            scene.push(SceneCommand::PopTextRenderPolicy);
+            scene.push(SceneCommand::PopTextRenderPolicy);
+            scene
+        };
+        let original = scoped(browser);
+        let other = scoped(linear);
+        assert_eq!(original.commands(), other.commands());
+        assert_ne!(original, other);
+        let mut scene = Scene::new();
+        scene.append_ref(&original);
+        assert!(scene.shares_commands_with(&original));
+        scene.append_translated(&other, Vector::new(3.0, 5.0));
+        let spare = scene.append_recycling(scoped(browser)).unwrap();
+        assert!(spare.commands().is_empty());
+        assert!(spare.text_compositing_overrides().is_empty());
+        scene.append(original.clone());
+        for (index, settings) in [(0, browser), (4, linear), (8, browser), (12, browser)] {
+            assert_eq!(scene.text_render_settings(index), Some(settings));
+            assert_eq!(
+                scene.text_render_settings(index + 1),
+                Some(TextRenderSettings::default())
+            );
+            assert_eq!(scene.text_render_settings(index + 2), None);
+        }
+        assert_eq!(scene.text_render_settings(16), None);
+        assert_eq!(original.text_compositing_overrides().len(), 1);
+        scene.clear();
+        assert!(scene.text_compositing_overrides().is_empty());
+        scene.push_text_render_settings(TextRenderSettings::default());
+        assert_eq!(
+            scene.text_render_settings(0),
+            Some(TextRenderSettings::default())
+        );
     }
 
     #[test]

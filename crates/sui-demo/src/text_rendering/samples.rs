@@ -4,7 +4,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use sui::prelude::*;
-use sui::{Rect, SemanticsNode, SemanticsRole, TextRenderPolicy, TextStyle, paint_text_line};
+use sui::{Rect, SemanticsNode, SemanticsRole, TextRenderSettings, TextStyle, paint_text_line};
 
 use super::POLICIES;
 
@@ -60,13 +60,13 @@ pub(crate) enum PolicySource {
     /// The window's settings.
     Window,
     /// A policy of its own.
-    Fixed(TextRenderPolicy),
+    Fixed(TextRenderSettings),
     /// The one chosen in a select, as an index into [`POLICIES`].
     Chosen(Signal<usize>),
 }
 
 impl PolicySource {
-    fn policy(&self, ctx: &PaintCtx) -> Option<TextRenderPolicy> {
+    fn policy(&self, ctx: &PaintCtx) -> Option<TextRenderSettings> {
         match self {
             Self::Window => None,
             Self::Fixed(policy) => Some(*policy),
@@ -193,7 +193,7 @@ impl Widget for Specimen {
             ctx.fill_rect(column, surface.background);
             ctx.push_clip_rect(column);
             if let Some(policy) = policy {
-                ctx.push_text_render_policy(policy);
+                ctx.push_text_render_settings(policy);
             }
             let mut y = column.y() + PADDING;
             for size in self.sizes {
@@ -340,7 +340,7 @@ impl Widget for PolicyPair {
             ctx.push_clip_rect(panel);
             let policy = source.policy(ctx);
             if let Some(policy) = policy {
-                ctx.push_text_render_policy(policy);
+                ctx.push_text_render_settings(policy);
             }
             let mut y = panel.y() + PADDING;
             for size in self.sizes {

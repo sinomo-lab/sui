@@ -23,7 +23,7 @@ use sui_core::Size;
 use sui_core::Transform;
 use sui_core::Vector;
 use sui_scene::ImageSampling;
-use sui_scene::TextRenderPolicy;
+use sui_scene::TextRenderSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrawOpKind {
@@ -283,8 +283,8 @@ pub(crate) struct SceneRasterState {
     pub(crate) pixel_snap_offset: Vector,
     pub(crate) transform_stack: Vec<Transform>,
     pub(crate) clip_stack: Vec<ClipPrimitive>,
-    pub(crate) text_render_policy: Option<TextRenderPolicy>,
-    pub(crate) text_render_policy_stack: Vec<Option<TextRenderPolicy>>,
+    pub(crate) text_render_policy: Option<TextRenderSettings>,
+    pub(crate) text_render_policy_stack: Vec<Option<TextRenderSettings>>,
     pub(crate) path_clip_state_id: u64,
     pub(crate) active_path_clips: Vec<PreparedVertices>,
     pub(crate) clip_state_index: usize,
@@ -419,7 +419,7 @@ impl SceneRasterState {
         self.current_transform = self.transform_stack.pop().unwrap_or(Transform::IDENTITY);
     }
 
-    pub(crate) fn push_text_render_policy(&mut self, policy: TextRenderPolicy) {
+    pub(crate) fn push_text_render_policy(&mut self, policy: TextRenderSettings) {
         self.text_render_policy_stack.push(self.text_render_policy);
         self.text_render_policy = Some(crate::text_policy::scoped_text_policy(
             self.text_render_policy,
@@ -431,7 +431,7 @@ impl SceneRasterState {
         self.text_render_policy = self.text_render_policy_stack.pop().unwrap_or(None);
     }
 
-    pub(crate) fn active_text_render_policy(&self) -> Option<TextRenderPolicy> {
+    pub(crate) fn active_text_render_policy(&self) -> Option<TextRenderSettings> {
         self.text_render_policy
     }
 

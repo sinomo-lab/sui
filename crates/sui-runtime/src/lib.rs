@@ -62,13 +62,13 @@ pub use diagnostics::{
     TextCacheDeltaDiagnostics, TextCacheDiagnostics, WidgetRebuildSample, WidgetTimingPhase,
     WidgetTimingSample, WindowColorManagementMode, WindowDynamicRangeMode,
     WindowOutputColorPrimaries, WindowPerformanceSnapshot, WindowPerformanceSummary,
-    WindowRenderOptions, WindowStemDarkening, WindowTextCompositing, WindowTextCoveragePolicy,
-    WindowTextHinting, WindowTextSubpixelOrder, WindowToneMappingMode,
+    WindowRenderOptions, WindowRenderSettings, WindowStemDarkening, WindowTextCompositing,
+    WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder, WindowToneMappingMode,
     clear_window_performance_snapshot, clear_window_performance_snapshots,
     clear_window_render_options, publish_window_performance_snapshot, set_window_render_options,
-    set_window_scene_statistics_detail_mode, window_performance_snapshot,
-    window_performance_summary, window_performance_text_caches, window_render_options,
-    window_scene_statistics_detail_mode,
+    set_window_render_settings, set_window_scene_statistics_detail_mode,
+    window_performance_snapshot, window_performance_summary, window_performance_text_caches,
+    window_render_options, window_render_settings, window_scene_statistics_detail_mode,
 };
 pub use icons::{IconSet, clear_icon_set, has_icon_set, install_icon_set};
 pub use inherited::InheritedValues;
@@ -596,7 +596,7 @@ impl Runtime {
             || window.pending_overlay_focus.is_some()
             || window.pending_animation_wake_count != 0
             || window.active_animated_widget_count() != 0
-            || window_render_options(window_id) != window.painted_render_options
+            || window_render_settings(window_id) != window.painted_render_options
             || window
                 .pending_invalidations
                 .iter()
@@ -1624,7 +1624,7 @@ struct WindowState {
     widget_rebuild_history: VecDeque<WidgetRebuildSample>,
     last_render_diagnostics: RenderDiagnostics,
     /// The render options the last frame was painted with.
-    painted_render_options: Option<WindowRenderOptions>,
+    painted_render_options: Option<WindowRenderSettings>,
     /// The widget graph the last frame was painted from, kept when layout
     /// runs while an event is handled, before the next frame renders. The
     /// frame compares against it to repaint and move what that layout moved.
@@ -1735,7 +1735,7 @@ impl WindowState {
     /// the last frame: widgets read some of them, like optical text
     /// centering, while painting.
     fn repaint_for_render_options(&mut self) {
-        let options = window_render_options(self.id);
+        let options = window_render_settings(self.id);
         if options == self.painted_render_options {
             return;
         }
@@ -1826,7 +1826,7 @@ impl WindowState {
         self.last_frame.is_none()
             || self.schedule.needs_render()
             || self.reactive_hub.has_pending()
-            || window_render_options(self.id) != self.painted_render_options
+            || window_render_settings(self.id) != self.painted_render_options
     }
 
     fn handle_event(
@@ -4499,7 +4499,7 @@ impl WindowState {
             self.focus.focused_widget,
             fonts,
             images,
-            window_render_options(self.id),
+            window_render_settings(self.id),
         );
         if self.last_frame.is_none() {
             cache.clear();

@@ -5,8 +5,8 @@ use std::{cell::Cell, rc::Rc};
 use sui::prelude::*;
 use sui::{
     TextCoveragePolicy, TextHinting, WgpuRenderer, WidgetPodMutVisitor, WidgetPodVisitor, WindowId,
-    WindowRenderOptions, WindowTextCoveragePolicy, WindowTextHinting, set_window_render_options,
-    window_render_options,
+    WindowRenderOptions, WindowRenderSettings, WindowTextCoveragePolicy, WindowTextHinting,
+    set_window_render_settings, window_render_settings,
 };
 
 /// The options a window renders with when none are set: the renderer's own
@@ -18,7 +18,6 @@ pub(crate) fn default_render_options() -> WindowRenderOptions {
             TextHinting::None => WindowTextHinting::None,
             TextHinting::Slight { max_ppem } => WindowTextHinting::Slight { max_ppem },
         })
-        .with_text_compositing(renderer.text_compositing())
         .with_text_coverage_policy(match renderer.text_coverage_policy().normalized() {
             TextCoveragePolicy::Perceptual | TextCoveragePolicy::PerceptualLuminance { .. } => {
                 WindowTextCoveragePolicy::Perceptual
@@ -35,14 +34,14 @@ pub(crate) fn default_render_options() -> WindowRenderOptions {
 }
 
 /// A source that follows one yes-or-no fact about the options.
-pub(crate) type OptionFlag = Selector<Signal<WindowRenderOptions>, WindowRenderOptions, bool>;
+pub(crate) type OptionFlag = Selector<Signal<WindowRenderSettings>, WindowRenderSettings, bool>;
 
 /// One window's render options, as Settings and the HDR validation page edit
 /// them. Clones share the options, so each editor shows what the others
 /// changed.
 #[derive(Clone)]
 pub(crate) struct RenderOptions {
-    options: Signal<WindowRenderOptions>,
+    options: Signal<WindowRenderSettings>,
     window: Rc<Cell<Option<WindowId>>>,
     /// Whether to take the window's options when first bound to it, for an
     /// editor that is not sharing them with Settings.
@@ -53,7 +52,7 @@ impl RenderOptions {
     /// Options the window already renders with.
     pub(crate) fn shared(options: WindowRenderOptions) -> Self {
         Self {
-            options: Signal::named("Render options", options),
+            options: Signal::named("Render options", options.into()),
             window: Rc::new(Cell::new(None)),
             adopt_window: Rc::new(Cell::new(false)),
         }
@@ -67,17 +66,25 @@ impl RenderOptions {
     }
 
     pub(crate) fn get(&self) -> WindowRenderOptions {
+        self.settings().options
+    }
+
+    pub(crate) fn settings(&self) -> WindowRenderSettings {
         self.options.get()
     }
 
     /// Change the options and apply them to the window, which repaints with
     /// them.
     pub(crate) fn update(&self, update: impl FnOnce(&mut WindowRenderOptions)) {
-        let mut options = self.get();
-        update(&mut options);
-        self.options.set(options);
+        self.update_settings(|settings| update(&mut settings.options));
+    }
+
+    pub(crate) fn update_settings(&self, update: impl FnOnce(&mut WindowRenderSettings)) {
+        let mut settings = self.settings();
+        update(&mut settings);
+        self.options.set(settings);
         if let Some(window_id) = self.window.get() {
-            set_window_render_options(window_id, options.clamped());
+            set_window_render_settings(window_id, settings);
         }
     }
 
@@ -87,7 +94,9 @@ impl RenderOptions {
         name: &'static str,
         test: fn(&WindowRenderOptions) -> bool,
     ) -> OptionFlag {
-        Selector::new(name, self.options.clone(), test)
+        Selector::new(name, self.options.clone(), move |settings| {
+            test(&settings.options)
+        })
     }
 
     /// Apply changes to `window_id` from now on. Options made with
@@ -97,7 +106,7 @@ impl RenderOptions {
             return;
         }
         if self.adopt_window.replace(false)
-            && let Some(options) = window_render_options(window_id)
+            && let Some(options) = window_render_settings(window_id)
         {
             self.options.set(options);
         }

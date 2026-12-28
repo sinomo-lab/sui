@@ -7121,7 +7121,24 @@ fn changing_render_options_repaints_the_window() {
     assert!(runtime.needs_render(window_id).unwrap());
     runtime.render(window_id).unwrap();
     assert_eq!(painted_feathering.get(), Some(true));
+
+    // Only the blending space changes. The base options stay identical.
+    let base = window_render_options(window_id).unwrap();
+    let settings = base.with_text_compositing(crate::WindowTextCompositing::Srgb);
+    crate::set_window_render_settings(window_id, settings);
+    assert_eq!(window_render_options(window_id), Some(base));
+    assert_eq!(crate::window_render_settings(window_id), Some(settings));
+    assert!(runtime.needs_render(window_id).unwrap());
+    painted_feathering.set(None);
+    runtime.render(window_id).unwrap();
+    assert_eq!(painted_feathering.get(), Some(true));
+    crate::set_window_render_settings(window_id, settings);
+    assert!(!runtime.needs_render(window_id).unwrap());
+    set_window_render_options(window_id, base);
+    assert!(runtime.needs_render(window_id).unwrap());
+    assert_eq!(crate::window_render_settings(window_id), Some(base.into()));
     runtime.remove_window(window_id).unwrap();
+    assert_eq!(crate::window_render_settings(window_id), None);
 }
 
 /// A leaf filling its bounds with one color, as wide as `width` says, in a

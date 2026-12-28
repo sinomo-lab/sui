@@ -752,9 +752,7 @@ fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
         frame.scene.push(SceneCommand::PushTransform {
             transform: Transform::scale(zoom, zoom),
         });
-        frame
-            .scene
-            .push(SceneCommand::PushTextRenderPolicy { policy });
+        frame.scene.push_text_render_settings(policy);
         frame.scene.push(SceneCommand::DrawText(TextRun {
             rect: Rect::new(8., 4., 80., 24.),
             text: "A".into(),
@@ -779,7 +777,7 @@ fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
             engine.glyph_cache.len(),
         )
     };
-    let auto = TextRenderPolicy::new();
+    let auto = sui_scene::TextRenderSettings::default();
     assert_eq!(flags(12., 1., 1., auto), (0, 0., 1));
     let mask = auto.with_coverage_policy(TextRenderCoveragePolicy::Perceptual);
     assert_eq!(flags(12., 1., 1., mask), (7, 0., 1));
@@ -802,15 +800,24 @@ fn grayscale_coverage_is_stable_across_sizes_and_honors_scoped_overrides() {
         (8., 1.5, 1., auto),
         (12., 1.25, 1., auto),
         (12., 1., 2., auto),
-        (12., 1., 1., auto.with_hinting(TextHinting::None)),
         (
             12.,
             1.,
             1.,
-            auto.with_stem_darkening(StemDarkening::Enabled {
-                max_ppem: 16.,
-                amount: 0.1,
-            }),
+            sui_scene::TextRenderSettings::new(
+                TextRenderPolicy::new().with_hinting(TextHinting::None),
+            ),
+        ),
+        (
+            12.,
+            1.,
+            1.,
+            sui_scene::TextRenderSettings::new(TextRenderPolicy::new().with_stem_darkening(
+                StemDarkening::Enabled {
+                    max_ppem: 16.,
+                    amount: 0.1,
+                },
+            )),
         ),
     ] {
         let (kind, value, _) = flags(size, dpi, zoom, policy);

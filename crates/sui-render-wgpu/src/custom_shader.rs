@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use sui_core::{Error, Rect, Result, WindowId};
-use sui_scene::{Scene, SceneFrame, Shader, TextRenderPolicy};
+use sui_scene::{Scene, SceneFrame, Shader, TextRenderSettings};
 
 const MAX_EFFECT_DEPTH: usize = 8;
 const PROGRAM_CAPACITY: usize = 64;
@@ -22,7 +22,7 @@ pub(crate) struct ShaderDraw {
     pub rect: Rect,
     pub shader: Shader,
     pub input: Option<Arc<Scene>>,
-    pub text_policy: Option<TextRenderPolicy>,
+    pub text_policy: Option<TextRenderSettings>,
 }
 
 impl DrawOpArena {
@@ -31,7 +31,7 @@ impl DrawOpArena {
         rect: Rect,
         shader: &Shader,
         input: Option<&Arc<Scene>>,
-        text_policy: Option<TextRenderPolicy>,
+        text_policy: Option<TextRenderSettings>,
     ) -> usize {
         let draws = Arc::make_mut(self.shaders.get_or_insert_with(Default::default));
         // A procedural quad carries its own UVs and position. Consecutive

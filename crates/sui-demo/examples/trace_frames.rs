@@ -12,11 +12,11 @@ use std::{
 use sui::diagnostics::{
     SceneStatisticsDetailMode, set_window_scene_statistics_detail_mode, window_performance_summary,
 };
-use sui::{DesktopPlatform, Result, set_window_render_options};
+use sui::{DesktopPlatform, Result, set_window_render_settings};
 
 fn main() -> Result<()> {
     let app = sui_demo_app::build_dev_application();
-    let options = app.initial_window_render_options();
+    let options = app.initial_window_render_settings();
     let runtime = app.build()?;
     let registry = sui_render_wgpu::WgpuExternalTextureRegistry::new();
     let platform = DesktopPlatform::new()
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     let window_ids = runtime.window_ids();
     for &id in &window_ids {
         if let Some(options) = options {
-            set_window_render_options(id, options);
+            set_window_render_settings(id, options);
         }
         set_window_scene_statistics_detail_mode(id, SceneStatisticsDetailMode::Detailed);
     }

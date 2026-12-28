@@ -9,7 +9,7 @@ use sui_render_wgpu::{
 };
 use sui_runtime::{
     OutputColorRange, RenderOutput, Runtime, WindowRenderOptions, set_window_output_color_range,
-    window_render_options, window_scene_statistics_detail_mode,
+    window_render_settings, window_scene_statistics_detail_mode,
 };
 use web_time::Instant;
 
@@ -94,7 +94,8 @@ fn apply_render_options(
     renderer.set_runtime_diagnostics_enabled(
         window_scene_statistics_detail_mode(window_id).is_detailed(),
     );
-    let render_options = window_render_options(window_id);
+    let settings = window_render_settings(window_id);
+    let render_options = settings.map(|settings| settings.options);
     renderer.set_runtime_feathering_override(
         render_options.map(|options| {
             FeatheringOptions::new(options.feathering_enabled, options.feather_width)
@@ -109,9 +110,8 @@ fn apply_render_options(
     renderer.set_runtime_text_coverage_policy_override(
         render_options.map(|options| map_window_text_coverage_policy(options.text_coverage_policy)),
     );
-    renderer.set_runtime_text_compositing_override(
-        render_options.map(|options| options.text_compositing),
-    );
+    renderer
+        .set_runtime_text_compositing_override(settings.map(|settings| settings.text_compositing));
     renderer.set_runtime_text_subpixel_order_override(
         render_options.map(|options| options.text_subpixel_order),
     );

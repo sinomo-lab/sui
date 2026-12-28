@@ -7,7 +7,7 @@ use sui::{
     SemanticsCtx, SemanticsNode, SemanticsRole, Size, TextRenderCoveragePolicy, TextRenderPolicy,
     TextStyle, Widget, WindowBuilder, WindowEvent, WindowRenderOptions, WindowStemDarkening,
     WindowTextCompositing, WindowTextCoveragePolicy, WindowTextHinting, WindowTextSubpixelOrder,
-    set_window_render_options,
+    set_window_render_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use sui_testing::TestApp;
@@ -240,7 +240,7 @@ fn dpi_scale() -> f64 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn render_options() -> WindowRenderOptions {
+fn render_settings() -> sui::WindowRenderSettings {
     let mut options =
         WindowRenderOptions::new(true, 1.0).with_text_hinting(WindowTextHinting::default());
 
@@ -260,11 +260,12 @@ fn render_options() -> WindowRenderOptions {
         options = options.with_stem_darkening(WindowStemDarkening::Enabled { max_ppem, amount });
     }
 
+    let mut settings = sui::WindowRenderSettings::from(options);
     if let Ok(value) = env::var("SUI_TEXT_COMPARE_COVERAGE") {
         let policy = if value.eq_ignore_ascii_case("browser")
             || value.eq_ignore_ascii_case("browser-like")
         {
-            options = options.with_browser_text();
+            settings = options.with_browser_text();
             None
         } else if value.eq_ignore_ascii_case("perceptual") {
             Some(WindowTextCoveragePolicy::Perceptual)
@@ -284,12 +285,12 @@ fn render_options() -> WindowRenderOptions {
                 .map(WindowTextCoveragePolicy::CoverageBoost)
         };
         if let Some(policy) = policy {
-            options = options.with_text_coverage_policy(policy);
+            settings = settings.with_text_coverage_policy(policy);
         }
     }
 
     if let Ok(value) = env::var("SUI_TEXT_COMPARE_COMPOSITING") {
-        options = options.with_text_compositing(match value.to_ascii_lowercase().as_str() {
+        settings = settings.with_text_compositing(match value.to_ascii_lowercase().as_str() {
             "linear" => WindowTextCompositing::Linear,
             "srgb" => WindowTextCompositing::Srgb,
             _ => panic!("expected SUI_TEXT_COMPARE_COMPOSITING linear/srgb"),
@@ -307,11 +308,11 @@ fn render_options() -> WindowRenderOptions {
             None
         };
         if let Some(order) = order {
-            options = options.with_text_subpixel_order(order);
+            settings.options.text_subpixel_order = order;
         }
     }
 
-    options
+    settings
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -324,8 +325,8 @@ fn main() -> sui::Result<()> {
         ))
     })?;
 
-    let options = render_options();
-    let mut app = Application::new().with_window_render_options(options);
+    let settings = render_settings();
+    let mut app = Application::new().with_window_render_settings(settings);
     let font_bytes = match env::var_os("SUI_TEXT_COMPARE_FONT") {
         Some(path) => std::fs::read(path)
             .map_err(|error| sui::Error::new(format!("reading comparison font: {error}")))?,
@@ -383,7 +384,7 @@ fn main() -> sui::Result<()> {
         )
         .build()?;
     for window_id in runtime.window_ids() {
-        set_window_render_options(window_id, options);
+        set_window_render_settings(window_id, settings);
     }
     let window = TestApp::from_runtime(runtime)?.main_window()?;
     let scale = dpi_scale();

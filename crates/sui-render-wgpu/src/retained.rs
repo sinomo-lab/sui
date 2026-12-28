@@ -41,7 +41,7 @@ use sui_scene::SceneFrame;
 use sui_scene::SceneLayer;
 use sui_scene::SceneLayerId;
 use sui_scene::SceneLayerUpdateKind;
-use sui_scene::TextRenderPolicy;
+use sui_scene::{TextCompositing, TextRenderSettings};
 #[cfg(test)]
 use sui_text::TextStyle;
 use web_time::Instant;
@@ -370,8 +370,8 @@ pub(crate) struct ResolvedRasterState {
     pub(crate) text_background: crate::text_background::TextBackground,
     pub(crate) text_lcd_allowed: bool,
     pub(crate) transform_stack: Vec<Transform>,
-    pub(crate) text_render_policy: Option<TextRenderPolicy>,
-    pub(crate) text_render_policy_stack: Vec<Option<TextRenderPolicy>>,
+    pub(crate) text_render_policy: Option<TextRenderSettings>,
+    pub(crate) text_render_policy_stack: Vec<Option<TextRenderSettings>>,
     pub(crate) pixel_snap_offset: Vector,
     pub(crate) clip_stack: Vec<ResolvedClipPrimitive>,
     pub(crate) transform_node: TransformNodeId,
@@ -398,7 +398,8 @@ impl ResolvedRasterState {
         {
             policy.is_some().hash(&mut hasher);
             if let Some(policy) = policy {
-                hash_text_render_policy(*policy, &mut hasher);
+                policy.compositing.hash(&mut hasher);
+                hash_text_render_policy(policy.policy, &mut hasher);
             }
         }
         self.pixel_snap_offset.x.to_bits().hash(&mut hasher);
@@ -701,8 +702,8 @@ pub(crate) struct CompositionTraversalState {
     pub(crate) text_lcd_allowed: bool,
     pub(crate) transform_node: TransformNodeId,
     pub(crate) transform_stack: Vec<(Transform, TransformNodeId, ComposedLayer)>,
-    pub(crate) text_render_policy: Option<TextRenderPolicy>,
-    pub(crate) text_render_policy_stack: Vec<Option<TextRenderPolicy>>,
+    pub(crate) text_render_policy: Option<TextRenderSettings>,
+    pub(crate) text_render_policy_stack: Vec<Option<TextRenderSettings>>,
     pub(crate) clip_stack: Vec<(ResolvedClipPrimitive, ClipNodeId)>,
     pub(crate) effect_node: EffectNodeId,
     pub(crate) composed_layer_properties: ComposedLayer,
@@ -727,16 +728,32 @@ struct SnapshotSpanInput {
 #[derive(Debug)]
 enum SpanCommands {
     Flat(Box<Scene>),
-    Slice(Arc<[SceneCommand]>),
+    Slice {
+        commands: Arc<[SceneCommand]>,
+        compositing: Box<[(usize, TextCompositing)]>,
+    },
 }
 
 impl SpanCommands {
-    fn matches(&self, scene: &Scene, commands: &[SceneCommand]) -> bool {
+    fn matches(&self, scene: &Scene, start: usize, commands: &[SceneCommand]) -> bool {
         match self {
-            Self::Flat(old) => old.shares_commands_with(scene) || old.commands() == commands,
-            Self::Slice(old) => old.as_ref() == commands,
+            Self::Flat(old) => old.shares_commands_with(scene) || old.as_ref() == scene,
+            Self::Slice {
+                commands: old,
+                compositing,
+            } => {
+                old.as_ref() == commands
+                    && compositing.as_ref()
+                        == span_compositing(scene, start, start + commands.len())
+            }
         }
     }
+}
+
+fn span_compositing(scene: &Scene, start: usize, end: usize) -> &[(usize, TextCompositing)] {
+    let overrides = scene.text_compositing_overrides();
+    &overrides[overrides.partition_point(|&(i, _)| i < start)
+        ..overrides.partition_point(|&(i, _)| i < end)]
 }
 
 /// A run of direct commands between child layers. Property-node allocation
@@ -1118,7 +1135,7 @@ impl RetainedCompositorState {
         let mut normal_items = Vec::new();
         let mut overlay_items = Vec::new();
         let mut effect_items = Vec::new();
-        let mut segment = Vec::new();
+        let mut segment = PacketSegment::default();
         let mut segment_start = None::<ResolvedRasterState>;
         let mut draws = 0usize;
         let mut scopes = [0usize; 3]; // transform, clip, text render policy
@@ -1236,7 +1253,7 @@ impl RetainedCompositorState {
                         *margin == viewport.margin
                             && layouts.as_ptr() == Arc::as_ptr(viewport.layouts)
                     })
-                    && cached.commands.matches(scene, span_commands)
+                    && cached.commands.matches(scene, start, span_commands)
                 {
                     for node in &cached.transforms {
                         self.transforms.insert(node.id, node.clone());
@@ -1291,6 +1308,7 @@ impl RetainedCompositorState {
                 let mut culled_text = false;
                 let mut remaining = span_commands.iter();
                 while let Some(command) = remaining.next() {
+                    let index = cursor - remaining.len() - 1;
                     if let Some(view) = root
                         && state.current_transform.is_identity()
                         && view.skip(command, &mut remaining)
@@ -1333,7 +1351,16 @@ impl RetainedCompositorState {
                     if segment_start.is_none() {
                         segment_start = Some(state.resolved_state());
                     }
-                    segment.push(command);
+                    let settings = if matches!(command, SceneCommand::PushTextRenderPolicy { .. }) {
+                        scene.text_render_settings(index)
+                    } else {
+                        None
+                    };
+                    if let Some(space) = settings.and_then(|settings| settings.compositing) {
+                        // Culling and packet boundaries change command indices.
+                        segment.compositing.push((segment.commands.len(), space));
+                    }
+                    segment.commands.push(command);
                     if !matches!(command, SceneCommand::DrawShapedText(_)) {
                         let clip = state
                             .clip_stack
@@ -1356,7 +1383,7 @@ impl RetainedCompositorState {
                             clip,
                             rectangular_clip,
                         );
-                        self.apply_command_to_traversal_state(command, &mut state);
+                        self.apply_command_to_traversal_state(command, settings, &mut state);
                     }
                     match command {
                         SceneCommand::PushTransform { .. } => scopes[0] += 1,
@@ -1417,7 +1444,10 @@ impl RetainedCompositorState {
                             commands: if span_commands.len() == commands.len() {
                                 SpanCommands::Flat(Box::new(scene.clone()))
                             } else {
-                                SpanCommands::Slice(Arc::from(span_commands))
+                                SpanCommands::Slice {
+                                    commands: Arc::from(span_commands),
+                                    compositing: span_compositing(scene, start, cursor).into(),
+                                }
                             },
                             culled_text: culled_text
                                 .then(|| (viewport.margin, Arc::downgrade(viewport.layouts))),
@@ -1568,6 +1598,7 @@ impl RetainedCompositorState {
     pub(crate) fn apply_command_to_traversal_state(
         &mut self,
         command: &SceneCommand,
+        settings: Option<TextRenderSettings>,
         state: &mut CompositionTraversalState,
     ) {
         match command {
@@ -1627,13 +1658,13 @@ impl RetainedCompositorState {
             SceneCommand::PopClip => {
                 let _ = state.clip_stack.pop();
             }
-            SceneCommand::PushTextRenderPolicy { policy } => {
+            SceneCommand::PushTextRenderPolicy { .. } => {
                 state
                     .text_render_policy_stack
                     .push(state.text_render_policy);
                 state.text_render_policy = Some(crate::text_policy::scoped_text_policy(
                     state.text_render_policy,
-                    *policy,
+                    settings.expect("text scope"),
                 ));
             }
             SceneCommand::PopTextRenderPolicy => {
@@ -2215,20 +2246,52 @@ pub(crate) fn push_composition_item(
     }
 }
 
+#[derive(Default)]
+struct PacketSegment<'a> {
+    commands: Vec<&'a SceneCommand>,
+    compositing: Vec<(usize, TextCompositing)>,
+}
+
+impl PacketSegment<'_> {
+    fn clear(&mut self) {
+        self.commands.clear();
+        self.compositing.clear();
+    }
+
+    fn to_scene(&self) -> Scene {
+        if self.compositing.is_empty() {
+            return self.commands.iter().copied().cloned().collect();
+        }
+        let mut scene = Scene::new();
+        let mut start = 0;
+        for &(index, space) in &self.compositing {
+            scene.extend(self.commands[start..index].iter().copied().cloned());
+            let SceneCommand::PushTextRenderPolicy { policy } = self.commands[index] else {
+                unreachable!("compositing belongs to a text scope");
+            };
+            scene.push_text_render_settings(policy.with_compositing(space));
+            start = index + 1;
+        }
+        scene.extend(self.commands[start..].iter().copied().cloned());
+        scene
+    }
+}
+
 fn flush_container_segment(
     previous: &FxHashMap<RetainedPacketId, RetainedDirectPacket>,
     container: CompositionContainerId,
     result: &mut RootSnapshot,
     normal_items: &mut Vec<CompositionItem>,
-    commands: &mut Vec<&SceneCommand>,
+    segment: &mut PacketSegment<'_>,
     segment_start: &mut Option<ResolvedRasterState>,
     inherited_clip_count: usize,
 ) {
-    if !commands
+    if !segment
+        .commands
         .iter()
         .any(|command| command_has_draw_content(command))
     {
-        commands.clear();
+        segment.clear();
         *segment_start = None;
         return;
     }
@@ -2244,12 +2307,19 @@ fn flush_container_segment(
     // selected commands before cloning paths or computing bounds. Only the
     // command storage is shared; the new raster state is always evaluated.
     let scene = match previous.get(&id) {
-        Some(packet) if packet.scene.commands().iter().eq(commands.iter().copied()) => {
+        Some(packet)
+            if packet.scene.text_compositing_overrides() == segment.compositing
+                && packet
+                    .scene
+                    .commands()
+                    .iter()
+                    .eq(segment.commands.iter().copied()) =>
+        {
             packet.scene.clone()
         }
-        _ => commands.iter().copied().cloned().collect(),
+        _ => segment.to_scene(),
     };
-    commands.clear();
+    segment.clear();
     // Direct content is in the local normal phase. Its effect-node chain
     // still determines the global phase at submission.
     normal_items.push(CompositionItem::Packet(id));
@@ -2638,6 +2708,7 @@ pub(crate) fn packet_signature(
 
 #[cfg(test)]
 pub(crate) fn hash_scene(scene: &Scene, hasher: &mut DefaultHasher) {
+    scene.text_compositing_overrides().hash(hasher);
     for command in scene.commands() {
         hash_scene_command(command, hasher);
     }
@@ -2980,7 +3051,6 @@ pub(crate) fn hash_text_render_policy(
         None => 0u8.hash(hasher),
     }
 
-    policy.compositing.hash(hasher);
     match policy.coverage_policy {
         Some(sui_scene::TextRenderCoveragePolicy::Perceptual) => {
             1u8.hash(hasher);

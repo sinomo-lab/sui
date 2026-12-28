@@ -205,7 +205,7 @@ impl BindingRuntime {
                 window_id.get()
             ));
         }
-        sui::set_window_render_options(window_id.into_sui(), options.into_sui());
+        sui::set_window_render_settings(window_id.into_sui(), options.into_settings());
         self.request_redraw(window_id)
     }
 
