@@ -8072,6 +8072,9 @@ struct ShortenedValue {
     /// Which layout of the whole value `line` was fitted from. Laid out
     /// again with another font or style, the value has another one.
     whole: TextLayoutMetadata,
+    /// A font can supply the ellipsis without supplying any character of
+    /// the whole value, leaving its layout metadata unchanged.
+    fonts: std::sync::Weak<sui_text::FontRegistry>,
     /// The width of the text area `line` was fitted to.
     width: f32,
     /// Which part of the value `line` leaves out.
@@ -9201,6 +9204,7 @@ impl Widget for TextInput {
                 .filter(|shown| {
                     shown.text == display_text
                         && shown.whole == whole
+                        && std::ptr::eq(shown.fonts.as_ptr(), Arc::as_ptr(ctx.font_registry()))
                         && shown.width == width
                         && shown.elision == elision
                 })
@@ -9210,6 +9214,7 @@ impl Widget for TextInput {
                         line: ElidedLine::with_elision(ctx, &display_text, style, width, elision),
                         text: display_text.clone(),
                         whole,
+                        fonts: Arc::downgrade(ctx.font_registry()),
                         width,
                         elision,
                     })

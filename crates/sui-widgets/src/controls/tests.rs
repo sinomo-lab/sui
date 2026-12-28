@@ -6864,6 +6864,75 @@ fn renamed_font(font: &[u8], name: &str, family: &str) -> Vec<u8> {
 }
 
 #[test]
+fn a_shortened_value_refits_when_a_font_supplies_only_the_ellipsis() -> Result<()> {
+    const FAMILY: &str = "Sui Probe";
+    let mut font = renamed_font(
+        include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf"),
+        "Noto Sans",
+        FAMILY,
+    );
+    // Restrict the test face to a single mapping. Its ellipsis uses the
+    // bundled A outline, deliberately different from a normal ellipsis.
+    let cmap = font[12..]
+        .chunks_exact(16)
+        .find(|entry| &entry[..4] == b"cmap")
+        .unwrap();
+    let start = u32::from_be_bytes(cmap[8..12].try_into().unwrap()) as usize;
+    let mapping = [
+        0x0000_0001_u32, // One encoding record.
+        0x0003_000a,     // Microsoft Unicode, full repertoire.
+        12,              // Offset of the subtable.
+        0x000c_0000,     // Format 12.
+        28,
+        0,
+        1, // Length, language, group count.
+        0x2026,
+        0x2026,
+        36, // First and last code point, first glyph.
+    ];
+    for (bytes, word) in font[start..].chunks_exact_mut(4).zip(mapping) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let field = |width| -> Result<_> {
+        let field = TextInput::new("Name")
+            .value("AAAAAAAgAgAgAgAgAgAgAgAgAgAgAgAgAgAgAgAgAg")
+            .text_style(TextStyle {
+                font_families: Some(sui_text::FontFamilyStack::new(FAMILY, &[])),
+                font_size: 15.0,
+                line_height: 22.0,
+                ..TextStyle::default()
+            })
+            .text_overflow(TextOverflow::Ellipsis);
+        let (mut runtime, id) = build_runtime(field);
+        runtime.handle_event(
+            id,
+            Event::Window(WindowEvent::Resized(Size::new(width, 55.0))),
+        )?;
+        Ok((runtime, id))
+    };
+    let drawn = |output: &RenderOutput| {
+        let text = shown_text(output);
+        assert!(text.ends_with(ELLIPSIS));
+        let layout = shaped_text_layout_for(output, &text);
+        (text, layout.measurement().width, layout.glyphs().to_vec())
+    };
+    // A narrower ellipsis can also leave room for another character.
+    for width in [154.0, 159.5] {
+        let (mut runtime, id) = field(width)?;
+        let before = drawn(&runtime.render(id)?);
+        runtime.register_font_bytes(font.clone())?;
+        let updated = drawn(&runtime.render(id)?);
+        let (mut fresh, id) = field(width)?;
+        fresh.register_font_bytes(font.clone())?;
+        let expected = drawn(&fresh.render(id)?);
+        assert_eq!(expected.2.last().unwrap().glyph_id, 36);
+        assert_ne!(before, expected);
+        assert_eq!(updated, expected, "at {width} px");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     // The field asks for a family that an application registers later. Until
     // then its text is shaped with the next family of its theme. Both are
