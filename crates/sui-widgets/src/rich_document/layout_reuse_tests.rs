@@ -330,7 +330,7 @@ impl TestBlock {
             Rc::clone(&handle),
             Rc::new(theme),
             Rc::new(RichDocumentStyle::article(theme)),
-            highlighter,
+            Rc::new(RefCell::new(highlighter)),
             None,
             None,
             None,
@@ -907,16 +907,74 @@ fn a_registered_font_lays_out_again() {
         .runtime
         .register_font_bytes(BUNDLED_NOTO_SANS_REGULAR_FONT)
         .unwrap();
-    // Registering asks for no layout by itself. The next measure of the
-    // blocks asks the text system again: the paragraph, and the table for
-    // each of its four cells.
-    assert_eq!(window.frame().asked, NOTHING);
-    assert_eq!(window.measured_again().asked.layouts, 5);
+    // Registration schedules the next measure. The paragraph and all four
+    // table cells must resolve their fonts before that frame is drawn.
+    assert!(window.runtime.needs_render(window.id).unwrap());
+    assert_eq!(window.frame().asked.layouts, 5);
     assert_eq!(window.measured_again().asked, NOTHING);
 }
 
-// Another highlighter lays a code block out again. A view never gives the
-// blocks it has built another highlighter, so this is on the block itself.
+#[test]
+fn replacing_the_views_highlighter_updates_retained_code_at_the_same_revision() {
+    struct Restyle {
+        view: Option<RichDocumentView>,
+        next: Rc<RefCell<Option<CountingHighlighter>>>,
+    }
+
+    impl Widget for Restyle {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            if let Some(next) = self.next.take() {
+                self.view = Some(self.view.take().unwrap().syntax_highlighter(next));
+            }
+            self.view.as_mut().unwrap().measure(ctx, constraints)
+        }
+
+        fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+            self.view.as_mut().unwrap().arrange(ctx, bounds);
+        }
+
+        fn semantics(&self, ctx: &mut SemanticsCtx) {
+            self.view.as_ref().unwrap().semantics(ctx);
+        }
+
+        fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+            self.view.as_ref().unwrap().visit_children(visitor);
+        }
+
+        fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+            self.view.as_mut().unwrap().visit_children_mut(visitor);
+        }
+    }
+
+    let first = CountingHighlighter::default();
+    let next = Rc::new(RefCell::new(None));
+    let model = RichDocumentModel::from_markdown(
+        "A paragraph\n\n```rust\nlet n = 1;\n```\n\n```rust\nlet m = 2;\n```",
+    );
+    let subject = Restyle {
+        view: Some(RichDocumentView::new(model).syntax_highlighter(first.clone())),
+        next: Rc::clone(&next),
+    };
+    let (mut window, original) = Window::open(
+        Subject::View(WidgetPod::new(subject)),
+        false,
+        Controls::new(),
+    );
+    assert_eq!(first.calls.get(), 2);
+    assert_eq!(window.measured_again().asked, NOTHING);
+    let second = CountingHighlighter::default();
+    next.replace(Some(second.clone()));
+    window.send(Event::Custom(CustomEvent::new(MEASURE_VIEW)));
+    let changed = window.frame();
+    assert_eq!(second.calls.get(), 2);
+    assert_eq!(first.calls.get(), 2);
+    assert_eq!(changed.asked.layouts, 2, "the paragraph keeps its layout");
+    assert_eq!(changed.output.semantics, original.output.semantics);
+    assert_eq!(window.measured_again().asked, NOTHING);
+    assert_eq!(second.calls.get(), 2);
+}
+
+// A block checks the identity as well as the highlighter's own revision.
 #[test]
 fn a_replaced_highlighter_lays_out_again() {
     let first = CountingHighlighter::default();
@@ -930,7 +988,7 @@ fn a_replaced_highlighter_lays_out_again() {
     let second = CountingHighlighter::default();
     window.controls.edit({
         let second = second.clone();
-        move |block| block.highlighter = Rc::new(second)
+        move |block| *block.highlighter.borrow_mut() = Rc::new(second)
     });
     assert_eq!(window.measured_again().asked.layouts, 1);
     assert_eq!(first.calls.get(), highlighted);
@@ -942,7 +1000,7 @@ fn a_replaced_highlighter_lays_out_again() {
     let (mut window, _) = Window::block(TestBlock::new("A paragraph"));
     window
         .controls
-        .edit(|block| block.highlighter = Rc::new(CountingHighlighter::default()));
+        .edit(|block| *block.highlighter.borrow_mut() = Rc::new(CountingHighlighter::default()));
     assert_eq!(window.measured_again().asked, NOTHING);
 }
 

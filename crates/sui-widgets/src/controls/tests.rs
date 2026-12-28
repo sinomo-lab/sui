@@ -6772,10 +6772,13 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
     let before = runtime.render(window_id)?;
     assert!(shown_text(&before).starts_with(ELLIPSIS));
 
-    // The font arrives. The text system goes on handing out the layouts it
-    // made without it, until others have taken their place and a few frames
-    // have passed in which nobody asked for them.
+    // The first frame after registration must use the new family even
+    // while the previous frame is holding the old layout.
     runtime.register_font_bytes(font.clone())?;
+    assert!(runtime.needs_render(window_id)?);
+    let immediate = runtime.render(window_id)?;
+
+    // Force eviction as well, then request the same value again.
     runtime.handle_event(
         window_id,
         Event::Custom(CustomEvent::new(FLOOD_TEXT_LAYOUT_CACHE_KIND)),
@@ -6808,9 +6811,7 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
 
     // What this test stands on: the first frame was drawn with the font that
     // stands in, which is another than the one that arrives, and the whole
-    // value was laid out again with that one. Unless the layout made without
-    // the font had left the cache, the text system would have handed it out
-    // once more.
+    // value was laid out again with that one.
     assert_eq!(
         drawn(&before),
         drawn(&with_stand_in),
@@ -6832,6 +6833,7 @@ fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
         "the whole value was laid out again with the font"
     );
 
+    assert_eq!(drawn(&immediate), drawn(&fresh));
     assert_eq!(drawn(&after), drawn(&fresh));
     Ok(())
 }

@@ -62,6 +62,8 @@ type StringAction = Rc<RefCell<Box<dyn FnMut(&mut EventCtx, &str)>>>;
 type BlockAction = Rc<RefCell<Box<dyn FnMut(&mut EventCtx, RichBlockId)>>>;
 type ImageResolver = Rc<dyn Fn(&RichInlineImage) -> Option<ImageHandle>>;
 type StyleSource = Rc<dyn Fn(DefaultTheme) -> RichDocumentStyle>;
+// A restyled view keeps its mounted blocks and their selection and scroll state.
+type SharedHighlighter = Rc<RefCell<Rc<dyn RichSyntaxHighlighter>>>;
 
 /// Context passed to an application-defined rich-document block renderer.
 ///
@@ -481,7 +483,7 @@ pub struct RichDocumentView {
     /// What makes the document's style from its theme, and the style made.
     style_source: Option<StyleSource>,
     style: Rc<RichDocumentStyle>,
-    highlighter: Rc<dyn RichSyntaxHighlighter>,
+    highlighter: SharedHighlighter,
     // Every traversal uses document order. Only a structural edit needs
     // to look up retained blocks by ID while reconciling the changed tail.
     blocks: Vec<RetainedBlock>,
@@ -510,7 +512,7 @@ impl RichDocumentView {
             block_theme: Rc::new(DefaultTheme::default()),
             style_source: None,
             style: Rc::new(RichDocumentStyle::article(DefaultTheme::default())),
-            highlighter: Rc::new(BasicSyntaxHighlighter),
+            highlighter: Rc::new(RefCell::new(Rc::new(BasicSyntaxHighlighter))),
             blocks: Vec::new(),
             synced_revision: None,
             viewport_paint: true,
@@ -580,11 +582,20 @@ impl RichDocumentView {
         self
     }
 
-    pub fn syntax_highlighter<H>(mut self, highlighter: H) -> Self
+    /// Set the highlighter for code blocks, including code already on screen.
+    /// A retained view uses the replacement the next time it is measured.
+    pub fn syntax_highlighter<H>(self, highlighter: H) -> Self
     where
         H: RichSyntaxHighlighter + 'static,
     {
-        self.highlighter = Rc::new(highlighter);
+        self.highlighter.replace(Rc::new(highlighter));
+        // Revisions are local to one highlighter. Even two revisions of zero
+        // can produce different spans when the highlighter itself changes.
+        for block in &self.blocks {
+            if block.highlighted {
+                block.text.borrow_mut().highlighted = None;
+            }
+        }
         self
     }
 
@@ -852,15 +863,10 @@ impl RichDocumentView {
     /// Whether the highlighter has another revision than the one that
     /// some code block was last highlighted under.
     fn highlighting_is_stale(&self) -> bool {
-        let revision = self.highlighter.revision();
-        self.blocks.iter().any(|block| {
-            block.highlighted
-                && block
-                    .text
-                    .borrow()
-                    .highlighted
-                    .is_some_and(|seen| seen != revision)
-        })
+        let revision = self.highlighter.borrow().revision();
+        self.blocks
+            .iter()
+            .any(|block| block.highlighted && block.text.borrow().highlighted != Some(revision))
     }
 
     fn index_of(&self, id: RichBlockId) -> Option<usize> {
@@ -1375,7 +1381,7 @@ struct DefaultBlockView {
     text_handle: Rc<RefCell<BlockTextHandle>>,
     theme: Rc<DefaultTheme>,
     style: Rc<RichDocumentStyle>,
-    highlighter: Rc<dyn RichSyntaxHighlighter>,
+    highlighter: SharedHighlighter,
     layout: Option<PersistentTextLayout>,
     /// A table's cells, which each have a layout in place of `layout`.
     table: Option<TableLayout>,
@@ -1502,7 +1508,7 @@ impl DefaultBlockView {
         text_handle: Rc<RefCell<BlockTextHandle>>,
         theme: Rc<DefaultTheme>,
         style: Rc<RichDocumentStyle>,
-        highlighter: Rc<dyn RichSyntaxHighlighter>,
+        highlighter: SharedHighlighter,
         on_link: Option<StringAction>,
         on_image: Option<StringAction>,
         image_resolver: Option<ImageResolver>,
@@ -1837,8 +1843,8 @@ impl DefaultBlockView {
                 .highlighter
                 .as_ref()
                 .is_none_or(|(highlighter, revision)| {
-                    Rc::ptr_eq(highlighter, &self.highlighter)
-                        && *revision == self.highlighter.revision()
+                    let current = self.highlighter.borrow();
+                    Rc::ptr_eq(highlighter, &current) && *revision == current.revision()
                 })
             && kept.unfolded.is_none_or(|(block, initially, unfolded)| {
                 self.is_unfolded(block, initially) == unfolded
@@ -1902,7 +1908,8 @@ impl DefaultBlockView {
         // Code alone is highlighted. The revision is read before the code
         // is, so a highlighter that changes meanwhile is asked once more.
         let code = matches!(block.kind, RichDocumentBlockKind::CodeBlock { .. });
-        let highlighter = code.then(|| (Rc::clone(&self.highlighter), self.highlighter.revision()));
+        let current = Rc::clone(&self.highlighter.borrow());
+        let highlighter = code.then(|| (Rc::clone(&current), current.revision()));
         self.text_handle.borrow_mut().highlighted =
             highlighter.as_ref().map(|(_, revision)| *revision);
         let sideways = scrolls_sideways(&block.kind);
@@ -1925,7 +1932,7 @@ impl DefaultBlockView {
                 &block.kind,
                 *self.theme,
                 &self.style,
-                self.highlighter.as_ref(),
+                current.as_ref(),
                 unfolded.is_some_and(|(.., unfolded)| unfolded),
                 self.list_column,
             );
