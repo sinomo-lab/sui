@@ -38,6 +38,13 @@ Versioning, with the usual expectation that the API may change during the
 
 ### Custom widgets
 
+- `LayoutContext::font_registry` is new: it returns the fonts that a measure
+  lays text out with, as `PaintCtx::font_registry` does for a paint. A
+  widget that keeps a text layout across measures needs it to see that a
+  font was registered. Hold a `Weak` of the registry beside the layout: the
+  runtime gives its contexts a new registry when a font is registered, and
+  the weak reference then no longer points at the registry of the context.
+
 - `ElidedLine::with_elision` can leave out the start of a text up to a
   separator you choose.
 
@@ -68,6 +75,85 @@ Versioning, with the usual expectation that the API may change during the
   does not wrap.
 - A `TextInput` that is disabled while a selection is dragged in it ends the
   drag when the button is released.
+
+### Rich documents
+
+- A block of a `RichDocumentView` keeps its text layout from one measure to
+  the next. A block that is measured again asks the text system for nothing
+  while its content, its width, the document's style and theme and the
+  registered fonts are as they were. Until now it built its text again and
+  looked its layout up on every measure: when a widget above it asked for a
+  layout, when a container probed its size, and when the selection changed.
+  A code block is laid out without a width and keeps its layout at any
+  width. A change of the window's scale factor lays the blocks out again as
+  well. A table now lays all of its cells out again after a font is
+  registered or the scale factor changes, where 0.9.0 kept the layout of
+  every cell whose text and column width were unchanged.
+- `RichSyntaxHighlighter::revision` tells a view when the same code can be
+  highlighted differently than before, for example once a grammar has
+  loaded. A code block now calls its highlighter when it lays its code out
+  again, and no longer each time it is measured, so a highlighter whose
+  answers change over time returns a new revision and asks for a measure of
+  the view. The default revision is `0`, which suits a highlighter that
+  always answers the same for the same code.
+
+### Text
+
+- The text layout cache keeps finding the layouts that widgets and frames
+  hold beyond its own limits. It keeps up to 4,096 layouts and 32 MiB of
+  them alive itself, and remembers the key of a layout that it gives up
+  while something still holds it. 0.9.0 remembered such a key for one frame
+  without a request, kept at most 4,096 keys and 4 MiB of them, and kept
+  none in a text system that was told of no frame. So a layout that a widget
+  still held was shaped again when it was asked for after a frame in which
+  nothing had asked for it, or when more layouts or bytes were held beyond
+  the cache's limits than it kept keys for. A key now lasts for as long as
+  its layout is held, whatever the number of keys and of frames that do not
+  ask for it, while the keys together fit in `max_held_key_bytes`, 4 MiB by
+  default. Beyond that limit layouts are still shaped again when asked for.
+  A long document can reach it: the keys of a document of 1.1 MiB of text
+  with highlighted code took 11.1 MiB. Raise the limit for such documents
+  with `App::text_layout_cache_limits`. The cache keeps no reference of its
+  own to these layouts, so their memory is freed with their last holder as
+  before.
+  This changes a default. The keys of held layouts were part of the 32 MiB
+  the cache may use and are now 4 MiB on top of it, so the cache is bounded
+  by 36 MiB where it was by 32 MiB. When the keys take more than their
+  limit, the cache forgets the keys of layouts that are gone and then the
+  least recently used ones, and a layout whose key was forgotten is shaped
+  again when asked for.
+- `TextLayoutCacheLimits` sets how much the layout cache of a text system
+  keeps: `max_entries` and `max_bytes` for the layouts it keeps alive on its
+  own, and `max_held_key_bytes` for the keys of layouts it gave up while a
+  widget or a frame still held them. An application sets them on its builder
+  with `App::text_layout_cache_limits`, which `Application` has too, so that
+  they hold from the first frame on. `Runtime::text_layout_cache_limits`
+  reads them and `Runtime::set_text_layout_cache_limits` changes them for a
+  runtime that is built. `TextSystem::layout_cache_limits` and
+  `TextSystem::set_layout_cache_limits` do the same for a text system used on
+  its own. The defaults are the limits the cache had: 4,096 layouts, 32 MiB
+  and 4 MiB. New limits take effect at the next layout the cache takes in,
+  and lower ones evict then.
+
+### Runtime measurements
+
+A layout pass that reaches a long rich document no longer costs the document
+its text again.
+
+| Workload | 0.9.0 median | Unreleased median |
+| --- | ---: | ---: |
+| Forced layout of an unchanged document of 1,024 paragraphs | 1.64 ms | 0.44 ms |
+| Forced layout of a document of 6,000 blocks after two frames without a layout | 151.93 ms | 6.19 ms |
+
+These are local [`sui-bench` runtime measurements](crates/sui-bench/README.md#fixtures-and-mutations)
+of the `streaming-document` fixture with the `relayout` and
+`relayout-after-idle` mutations, on Windows x86-64 with an AMD Ryzen 9 7950X.
+Each is the median of three runs of 400 and of 60 layouts. Timing starts with
+the request for the layout and includes accessibility output. GPU rendering
+and presentation are excluded. The change to the layout cache alone brings
+the second workload to 19.99 ms. In the `held_lookup` workload of the
+`text_layout` bench, asking for one of 6,000 held layouts again takes 0.3 to
+0.4 microseconds where it took 46.
 
 ## [0.9.0] - 2026-12-26
 

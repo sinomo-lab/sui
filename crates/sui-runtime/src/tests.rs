@@ -3646,6 +3646,185 @@ fn runtime_attaches_registered_fonts_to_render_output() {
 }
 
 #[test]
+fn a_registered_font_gives_measure_contexts_another_registry() {
+    use std::sync::Weak;
+    use sui_text::FontRegistry;
+
+    // A widget that keeps a weak reference to the fonts it was measured
+    // with, as one that keeps a text layout from one measure to the next
+    // does to tell when a font was registered.
+    struct KeepsFonts {
+        changed: Signal<u64>,
+        seen: Rc<RefCell<Vec<Weak<FontRegistry>>>>,
+    }
+    impl Widget for KeepsFonts {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            let _ = ctx.observe(&self.changed);
+            self.seen
+                .borrow_mut()
+                .push(Arc::downgrade(ctx.layout().font_registry()));
+            constraints.clamp(Size::new(10.0, 10.0))
+        }
+    }
+
+    let changed = Signal::new(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut runtime = Application::new()
+        .window(WindowBuilder::new().title("Fonts").root(KeepsFonts {
+            changed: changed.clone(),
+            seen: Rc::clone(&seen),
+        }))
+        .build()
+        .unwrap();
+    let window_id = runtime.window_ids()[0];
+    let points_at = |fonts: &Weak<FontRegistry>, runtime: &Runtime| {
+        std::ptr::eq(fonts.as_ptr(), Arc::as_ptr(runtime.font_registry()))
+    };
+    runtime.render(window_id).unwrap();
+    let first = seen.borrow().last().unwrap().clone();
+    assert!(points_at(&first, &runtime));
+
+    // Measured again with no font registered: the same registry.
+    changed.set(1);
+    runtime.render(window_id).unwrap();
+    assert!(points_at(seen.borrow().last().unwrap(), &runtime));
+    assert!(Weak::ptr_eq(&first, seen.borrow().last().unwrap()));
+
+    // A font is registered: the contexts have another registry from then
+    // on, which the weak reference no longer points at.
+    let handle = FontHandle::new(33);
+    runtime
+        .register_font(handle, RegisteredFont::from_bytes(vec![0, 1, 2, 3]))
+        .unwrap();
+    assert!(!points_at(&first, &runtime));
+    changed.set(2);
+    runtime.render(window_id).unwrap();
+    let last = seen.borrow().last().unwrap().clone();
+    assert!(!Weak::ptr_eq(&first, &last));
+    assert!(points_at(&last, &runtime));
+    assert!(last.upgrade().unwrap().contains(handle));
+
+    // The weak reference alone is enough for that: nothing else refers to
+    // the registry of a runtime that has drawn no frame.
+    let mut runtime = Runtime::new();
+    let before = Arc::downgrade(runtime.font_registry());
+    runtime
+        .register_font(handle, RegisteredFont::from_bytes(vec![0, 1, 2, 3]))
+        .unwrap();
+    assert!(!points_at(&before, &runtime));
+    assert!(before.upgrade().is_none());
+}
+
+#[test]
+fn the_text_layout_cache_limits_of_one_runtime_do_not_reach_another() {
+    use sui_text::TextLayoutCacheLimits;
+
+    // Measures a few texts, each a layout in the runtime's cache.
+    struct Texts;
+    impl Widget for Texts {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            for row in 0..6 {
+                ctx.layout()
+                    .measure_text(format!("Row {row}"), TextStyle::default())
+                    .unwrap();
+            }
+            constraints.clamp(Size::new(10.0, 10.0))
+        }
+    }
+    let build = || {
+        let runtime = Application::new()
+            .window(WindowBuilder::new().title("Texts").root(Texts))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        set_window_scene_statistics_detail_mode(window_id, SceneStatisticsDetailMode::Detailed);
+        (runtime, window_id)
+    };
+    let cached = |runtime: &mut Runtime, window_id| {
+        let output = runtime.render(window_id).unwrap();
+        output.diagnostics.text_caches.runtime_layout.entries
+    };
+
+    let (mut limited, limited_window) = build();
+    let (mut other, other_window) = build();
+    let defaults = TextLayoutCacheLimits::default();
+    let mut limits = defaults;
+    limits.max_entries = 2;
+    limits.max_bytes = 1 << 20;
+    limits.max_held_key_bytes = 1 << 16;
+    limited.set_text_layout_cache_limits(limits);
+    assert_eq!(limited.text_system.layout_cache_limits(), limits);
+    assert_eq!(other.text_system.layout_cache_limits(), defaults);
+    assert_eq!(Runtime::new().text_system.layout_cache_limits(), defaults);
+
+    // And each runtime's windows lay text out under its own limits.
+    assert_eq!(cached(&mut limited, limited_window), 2);
+    assert_eq!(cached(&mut other, other_window), 6);
+}
+
+#[test]
+fn a_runtime_tells_the_text_layout_cache_limits_it_was_set() {
+    use sui_text::TextLayoutCacheLimits;
+
+    let defaults = TextLayoutCacheLimits::default();
+    let mut limits = defaults;
+    limits.max_entries = 16;
+    limits.max_bytes = 1 << 20;
+    limits.max_held_key_bytes = 1 << 16;
+    let mut runtime = Runtime::new();
+    assert_eq!(runtime.text_layout_cache_limits(), defaults);
+    runtime.set_text_layout_cache_limits(limits);
+    assert_eq!(runtime.text_layout_cache_limits(), limits);
+    runtime.set_text_layout_cache_limits(defaults);
+    assert_eq!(runtime.text_layout_cache_limits(), defaults);
+}
+
+#[test]
+fn an_application_builds_its_runtime_with_the_text_layout_cache_limits_it_was_given() {
+    use sui_text::TextLayoutCacheLimits;
+
+    // Measures a few texts, each a layout in the runtime's cache.
+    struct Texts;
+    impl Widget for Texts {
+        fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+            for row in 0..6 {
+                ctx.layout()
+                    .measure_text(format!("Row {row}"), TextStyle::default())
+                    .unwrap();
+            }
+            constraints.clamp(Size::new(10.0, 10.0))
+        }
+    }
+    let defaults = TextLayoutCacheLimits::default();
+    let mut limits = defaults;
+    limits.max_entries = 2;
+    limits.max_held_key_bytes = 1 << 16;
+
+    let mut runtime = Application::new()
+        .text_layout_cache_limits(limits)
+        .window(WindowBuilder::new().title("Texts").root(Texts))
+        .build()
+        .unwrap();
+    assert_eq!(runtime.text_layout_cache_limits(), limits);
+    // They hold from the first frame on.
+    let window_id = runtime.window_ids()[0];
+    set_window_scene_statistics_detail_mode(window_id, SceneStatisticsDetailMode::Detailed);
+    let first = runtime.render(window_id).unwrap();
+    assert_eq!(first.diagnostics.text_caches.runtime_layout.entries, 2);
+
+    // The last limits given are the ones built with, and an application
+    // that is given none builds its runtime with the defaults.
+    let runtime = Application::new()
+        .text_layout_cache_limits(limits)
+        .text_layout_cache_limits(defaults)
+        .build()
+        .unwrap();
+    assert_eq!(runtime.text_layout_cache_limits(), defaults);
+    let runtime = Application::new().build().unwrap();
+    assert_eq!(runtime.text_layout_cache_limits(), defaults);
+}
+
+#[test]
 fn runtime_attaches_registered_images_to_render_output() {
     let (mut runtime, window_id, _, _) = build_runtime();
     let handle = ImageHandle::new(7);

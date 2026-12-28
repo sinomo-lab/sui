@@ -24,6 +24,7 @@ pub struct Fixture {
     selected: Signal<usize>,
     collection: VirtualCollectionModel<u64, String>,
     document: RichDocumentModel,
+    relayout: Signal<usize>,
     next_key: u64,
     pub expected_label: Option<String>,
 }
@@ -187,6 +188,36 @@ impl Widget for Child {
     }
 }
 
+// A widget above the document whose input changed. The runtime measures
+// everything below it again, as it does below any widget that asked for a
+// layout, while the document itself is as it was.
+struct Relayout {
+    epoch: Signal<usize>,
+    child: SingleChild,
+}
+
+impl Widget for Relayout {
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let _ = ctx.observe(&self.epoch);
+        self.child.measure(ctx, constraints)
+    }
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.child.arrange(ctx, bounds);
+    }
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.child.paint(ctx);
+    }
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics(ctx);
+    }
+    fn visit_children(&self, visitor: &mut dyn WidgetPodVisitor) {
+        self.child.visit_children(visitor);
+    }
+    fn visit_children_mut(&mut self, visitor: &mut dyn WidgetPodMutVisitor) {
+        self.child.visit_children_mut(visitor);
+    }
+}
+
 fn control_pair(index: usize, text: &Signal<String>, style: &TextStyle) -> Stack {
     Stack::horizontal()
         .gap(4.0)
@@ -308,6 +339,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
         VirtualCollectionModel::new()
     };
     let document = RichDocumentModel::new();
+    let relayout = Signal::new(0);
     let style = TextStyle {
         font: Some(FontHandle::new(1)),
         font_size: 16.0,
@@ -388,9 +420,15 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
         ),
         "streaming-document" => {
             document.set_markdown(input.labels.join("\n\n"));
-            boxed(ScrollView::vertical(RichDocumentView::new(
-                document.clone(),
-            )))
+            let view = ScrollView::vertical(RichDocumentView::new(document.clone()));
+            if config.forces_layout() {
+                boxed(Relayout {
+                    epoch: relayout.clone(),
+                    child: boxed(view),
+                })
+            } else {
+                boxed(view)
+            }
         }
         "overlays-and-dialogs" => boxed(
             SwitchView::new()
@@ -467,6 +505,7 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
             selected,
             collection,
             document,
+            relayout,
             next_key: config.size as u64,
             expected_label: None,
         },
@@ -474,6 +513,23 @@ pub fn build(config: &Config, input: Input) -> Result<(AppBuilder, Fixture), Str
 }
 
 impl Fixture {
+    /// What a step needs before its timing starts. `relayout-after-idle`
+    /// draws two frames in which nothing changed, so the layout pass that
+    /// follows is the first after frames that asked for no text.
+    pub fn prepare(
+        &self,
+        config: &Config,
+        runtime: &mut Runtime,
+        window: WindowId,
+    ) -> Result<(), String> {
+        if config.mutation == "relayout-after-idle" {
+            for _ in 0..2 {
+                runtime.render(window).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn mutate(
         &mut self,
         config: &Config,
@@ -554,6 +610,9 @@ impl Fixture {
                 } else {
                     Color::rgba(0.15, 0.1, 0.2, 1.0)
                 });
+            }
+            "relayout" | "relayout-after-idle" => {
+                self.relayout.set(step + 1);
             }
             _ if config.fixture == "streaming-document" => {
                 self.document.append_markdown(&format!(

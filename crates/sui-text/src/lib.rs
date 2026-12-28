@@ -9,7 +9,7 @@ mod prepared;
 mod style;
 mod system;
 
-pub use cache::TextLayoutCacheSnapshot;
+pub use cache::{TextLayoutCacheLimits, TextLayoutCacheSnapshot};
 pub use font::{FontRegistry, RegisteredFont, ResolvedTextFace};
 pub use model::{
     FontFamilyStack, PersistentTextLayout, ShapedGlyph, ShapedText, ShapedTextWindow, TextAffinity,

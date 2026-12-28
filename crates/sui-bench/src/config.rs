@@ -152,6 +152,11 @@ pub fn parse(args: &[String]) -> Result<(Config, String), String> {
 }
 
 impl Config {
+    /// Whether the mutation changes nothing and forces a layout pass instead.
+    pub fn forces_layout(&self) -> bool {
+        matches!(self.mutation.as_str(), "relayout" | "relayout-after-idle")
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !["runtime", "public"].contains(&self.builder.as_str()) {
             return Err(format!("unknown builder {}", self.builder));
@@ -176,6 +181,8 @@ impl Config {
             "paint",
             "reorder",
             "scroll",
+            "relayout",
+            "relayout-after-idle",
             "idle",
         ]
         .contains(&self.mutation.as_str())
@@ -214,6 +221,12 @@ impl Config {
         {
             return Err(format!(
                 "{} requires the controls-grid fixture",
+                self.mutation
+            ));
+        }
+        if self.forces_layout() && self.fixture != "streaming-document" {
+            return Err(format!(
+                "{} requires the streaming-document fixture",
                 self.mutation
             ));
         }
@@ -264,11 +277,16 @@ mod tests {
                 .0
                 .viewport_paint
         );
+        for mutation in ["relayout", "relayout-after-idle"] {
+            let document = ["--fixture", "streaming-document", "--mutation", mutation];
+            assert!(parse(&document.map(String::from)).is_ok());
+        }
         for args in [
             vec!["--size", "0"],
             vec!["--dpr", "NaN"],
             vec!["--mode", "fallback"],
             vec!["--size"],
+            vec!["--fixture", "controls-grid", "--mutation", "relayout"],
         ] {
             assert!(parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
         }

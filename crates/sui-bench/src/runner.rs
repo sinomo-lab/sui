@@ -389,6 +389,7 @@ fn run_inner(
     if c.preset != "startup" {
         begin(c)?;
         for step in 0..c.warmup {
+            fixture.prepare(c, &mut runtime, window)?;
             fixture.mutate(c, step, &mut runtime, window)?;
             runtime.tick(step as f64 / 60.0);
             for (target, event) in runtime.drain_ready_events() {
@@ -413,6 +414,7 @@ fn run_inner(
             if let Some(wait) = due.checked_sub(trace_started.elapsed()) {
                 std::thread::sleep(wait);
             }
+            fixture.prepare(c, &mut runtime, window)?;
             let operation_started = Instant::now();
             begin(c)?;
             let mut offered = 1;
@@ -616,6 +618,50 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn forced_layouts_leave_the_document_as_it_was() {
+        for mutation in ["relayout", "relayout-after-idle"] {
+            let config = Config {
+                fixture: "streaming-document".into(),
+                mutation: mutation.into(),
+                size: 16,
+                steps: 4,
+                warmup: 1,
+                ..Default::default()
+            };
+            let result = run(&config, 0);
+            assert_eq!(result.status, "ok", "{mutation}: {:?}", result.error);
+            assert_eq!(result.samples.len(), 5);
+            // One frame redraws the document, whose blocks are all there.
+            for sample in result.samples.iter().skip(1) {
+                assert_eq!(sample.frames, 1, "{mutation}");
+                assert_eq!(sample.mounted_widgets, result.samples[0].mounted_widgets);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "diagnostics")]
+    fn forced_layouts_measure_every_block_of_the_document() {
+        for mutation in ["relayout", "relayout-after-idle"] {
+            let config = Config {
+                fixture: "streaming-document".into(),
+                mutation: mutation.into(),
+                size: 16,
+                steps: 2,
+                warmup: 0,
+                diagnostics: true,
+                ..Default::default()
+            };
+            let result = run(&config, 0);
+            assert_eq!(result.status, "ok", "{mutation}: {:?}", result.error);
+            for sample in result.samples.iter().skip(1) {
+                assert!(sample.work["measure_executions"].as_u64().unwrap() >= 16);
+                assert_eq!(sample.work["constructed"], 0);
+            }
+        }
+    }
+
     #[test]
     fn idle_control_does_not_claim_new_frames() {
         let config = Config {

@@ -142,11 +142,11 @@ pub use sui_text::{
     FontFamilyStack, FontFeature, FontFeatures, FontRegistry, FontStretch, FontStyle, FontWeight,
     PersistentTextLayout, RegisteredFont, ResolvedTextFace, ShapedGlyph, ShapedText,
     ShapedTextWindow, TextAffinity, TextAlign, TextCluster, TextCursor, TextDirection,
-    TextDocument, TextFlowDirection, TextGlyphInstance, TextLayout, TextLayoutHandle, TextLayoutId,
-    TextLayoutMetadata, TextLayoutRegistry, TextLayoutRequest, TextLayoutRun, TextLayoutVersion,
-    TextLayoutView, TextLine, TextLineWindow, TextMeasurement, TextParagraph, TextParagraphLayout,
-    TextParagraphStyle, TextRun, TextRunView, TextSelection, TextSelectionGeometry, TextSpan,
-    TextSpanId, TextStyle, TextWrap, TextWritingMode,
+    TextDocument, TextFlowDirection, TextGlyphInstance, TextLayout, TextLayoutCacheLimits,
+    TextLayoutHandle, TextLayoutId, TextLayoutMetadata, TextLayoutRegistry, TextLayoutRequest,
+    TextLayoutRun, TextLayoutVersion, TextLayoutView, TextLine, TextLineWindow, TextMeasurement,
+    TextParagraph, TextParagraphLayout, TextParagraphStyle, TextRun, TextRunView, TextSelection,
+    TextSelectionGeometry, TextSpan, TextSpanId, TextStyle, TextWrap, TextWritingMode,
 };
 pub use sui_widgets::SignalMeter;
 pub use sui_widgets::animation::{
@@ -279,6 +279,14 @@ impl Application {
     /// [`UrlPolicy`].
     pub fn url_policy(mut self, policy: UrlPolicy) -> Self {
         self.inner = self.inner.url_policy(policy);
+        self
+    }
+
+    /// Set the limits of the cache of text layouts that the application's
+    /// widgets measure and paint with, in place of the defaults. See
+    /// [`App::text_layout_cache_limits`].
+    pub fn text_layout_cache_limits(mut self, limits: TextLayoutCacheLimits) -> Self {
+        self.inner = self.inner.text_layout_cache_limits(limits);
         self
     }
 

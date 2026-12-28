@@ -147,11 +147,54 @@ its geometry after unrelated registrations. Registering a font on a running
 `Runtime` schedules fresh layout, paint and accessibility output for windows
 that have already completed layout.
 
+`TextLayoutCacheLimits` holds the cache's limits: `max_entries` and
+`max_bytes` for the layouts it keeps alive on its own, 4,096 and 32 MiB by
+default, and `max_held_key_bytes`, 4 MiB by default and on top of
+`max_bytes`, for the keys of layouts it gave up while a widget or a frame
+still held them. When those keys take more than their limit, the cache
+forgets keys: first those of layouts that their holders have dropped, then the
+least recently used ones. A layout whose key was forgotten is shaped again
+when it is asked for. The cache looks through all of its keys for dropped
+layouts only when at least one key in sixteen is new since it last did, so
+that taking a layout in never costs a pass over every key; in between, the
+least recently used keys go, held or not.
+
+An application sets the limits on its builder, with
+`App::text_layout_cache_limits` or the same method of `Application`. Its
+runtime is built with them, so they hold from the first frame on, also when
+the builder runs the event loop itself. `Runtime::text_layout_cache_limits`
+reads the limits of the text system that the widgets of a runtime measure and
+paint with, and `Runtime::set_text_layout_cache_limits` changes them later.
+`TextSystem::layout_cache_limits` and `TextSystem::set_layout_cache_limits`
+do the same for a text system used on its own. New limits take effect at the
+next layout the cache takes in; lower ones evict then. Each text system has
+its own limits, and a renderer's text system keeps the defaults.
+
+```rust
+let mut limits = TextLayoutCacheLimits::default();
+limits.max_held_key_bytes = 16 * 1024 * 1024;
+App::new()
+    .text_layout_cache_limits(limits)
+    .main_window("Reader", reader)
+    .run()?;
+```
+
 The cache keeps what recent frames used and a few megabytes of older layouts.
 A `TextSystem` used outside the runtime has no frames of its own and keeps
 layouts up to its entry and byte limits; call `TextSystem::begin_frame` once
 for each frame of each window to have it drop the layouts that changing text
 leaves behind.
+
+A layout that a widget or a frame still holds when the cache gives it up for
+those limits stays findable for as long as it is held, whatever the number of
+such layouts and of frames in which nothing asks for them, while the keys of
+these layouts fit in `max_held_key_bytes`. The cache keeps the layout's key
+and no reference of its own, so the memory of the layout is its holders'
+alone and is freed with the last of them. A request for the same text then
+gets the held layout without shaping. A layout whose key did not fit is
+shaped again when it is asked for. The keys of a long document take several
+times its text, more when it has highlighted code, so an application that
+shows such documents may need a higher limit than the default.
 
 Shaping is retained separately from final layout. Each font context owns an LRU
 of prepared paragraphs with exact typed text/style keys, plus an LRU of intrinsic

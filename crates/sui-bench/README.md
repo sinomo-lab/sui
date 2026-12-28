@@ -81,7 +81,8 @@ the runtime's default output reuse and viewport behavior.
 | `application-shell` | Split workspace with search/actions and a scrollable controls grid. |
 
 `--mutation` overrides the fixture default with `local`, `distributed`, `all`,
-`resize`, `paint`, `reorder`, `scroll`, `rebuild`, `replace`, or `idle`.
+`resize`, `paint`, `reorder`, `scroll`, `rebuild`, `replace`, `relayout`,
+`relayout-after-idle`, or `idle`.
 For `controls-grid`, compare three ways to apply the same local text edit.
 
 - `local` keeps every widget.
@@ -89,6 +90,15 @@ For `controls-grid`, compare three ways to apply the same local text edit.
   groups on each updated frame, rounded up to whole groups. The grid survives
   even at a fraction of 1. Each replacement creates fresh widget IDs.
 - `rebuild` recreates the entire grid and all its children.
+
+For `streaming-document`, two mutations change nothing and force a layout
+pass instead, the way a widget above the document does when it asks for one.
+
+- `relayout` measures every block of the unchanged document again.
+- `relayout-after-idle` first draws two frames in which nothing changed, so
+  the pass is the first after frames that asked for no text. The two frames
+  are not part of the step's time. Use it with more blocks than the text
+  layout cache holds entries, such as `--size 6000`.
 
 The reported changed-item count tracks logical edits. Use diagnostics for
 widget construction and drop counts. For `distributed`, `--change-fraction`
