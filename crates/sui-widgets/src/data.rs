@@ -9303,9 +9303,7 @@ mod tests {
     {
         let mut application = Application::new();
         application
-            .register_font_bytes(
-                include_bytes!("../../sui-text/assets/NotoSans-Regular.ttf").as_slice(),
-            )
+            .register_font_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT)
             .expect("the bundled font registers");
         let runtime = application
             .window(WindowBuilder::new().title("Data widgets").root(root))

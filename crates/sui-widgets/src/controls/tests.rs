@@ -6831,13 +6831,12 @@ impl Widget for FieldInCacheFlood {
     }
 }
 
-/// A font whose family `name` is renamed to `family`, a name of the same
-/// length that no machine has a font of. Text that asks for `family` is
-/// shaped with this font once it is registered, and with no other font
-/// before, wherever the test runs.
-fn renamed_font(font: &[u8], name: &str, family: &str) -> Vec<u8> {
+/// Give the bundled font a family that only becomes available when the
+/// test registers it, even on machines that already have Noto Sans.
+fn renamed_sans(family: &str) -> Vec<u8> {
+    let name = "Noto Sans";
     assert_eq!(family.len(), name.len(), "a name of the same length");
-    let mut font = font.to_vec();
+    let mut font = sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT.to_vec();
     // The names of a font are text in two bytes a character, or in one.
     let wide = |name: &str| {
         name.encode_utf16()
@@ -6863,21 +6862,26 @@ fn renamed_font(font: &[u8], name: &str, family: &str) -> Vec<u8> {
     font
 }
 
+/// A table in the known, uncompressed TrueType fixture.
+fn font_table_mut<'a>(font: &'a mut [u8], tag: &[u8; 4]) -> &'a mut [u8] {
+    let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let (records, _) = font[12..].as_chunks::<16>();
+    let record = records[..count]
+        .iter()
+        .find(|entry| &entry[..4] == tag)
+        .unwrap();
+    let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+    let len = u32::from_be_bytes(record[12..16].try_into().unwrap()) as usize;
+    &mut font[start..start + len]
+}
+
 #[test]
 fn a_shortened_value_refits_when_a_font_supplies_only_the_ellipsis() -> Result<()> {
     const FAMILY: &str = "Sui Probe";
-    let mut font = renamed_font(
-        include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf"),
-        "Noto Sans",
-        FAMILY,
-    );
+    let mut font = renamed_sans(FAMILY);
     // Restrict the test face to a single mapping. Its ellipsis uses the
     // bundled A outline, deliberately different from a normal ellipsis.
-    let cmap = font[12..]
-        .chunks_exact(16)
-        .find(|entry| &entry[..4] == b"cmap")
-        .unwrap();
-    let start = u32::from_be_bytes(cmap[8..12].try_into().unwrap()) as usize;
+    let cmap = font_table_mut(&mut font, b"cmap");
     let mapping = [
         0x0000_0001_u32, // One encoding record.
         0x0003_000a,     // Microsoft Unicode, full repertoire.
@@ -6890,7 +6894,8 @@ fn a_shortened_value_refits_when_a_font_supplies_only_the_ellipsis() -> Result<(
         0x2026,
         36, // First and last code point, first glyph.
     ];
-    for (bytes, word) in font[start..].chunks_exact_mut(4).zip(mapping) {
+    let (words, _) = cmap.as_chunks_mut::<4>();
+    for (bytes, word) in words.iter_mut().zip(mapping) {
         bytes.copy_from_slice(&word.to_be_bytes());
     }
     let field = |width| -> Result<_> {
@@ -6934,22 +6939,13 @@ fn a_shortened_value_refits_when_a_font_supplies_only_the_ellipsis() -> Result<(
 
 #[test]
 fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
-    // The field asks for a family that an application registers later. Until
-    // then its text is shaped with the next family of its theme. Both are
-    // bundled fonts under names that no machine has, so that no frame of
-    // this test is drawn with a font of the machine.
+    // Two private families avoid platform font fallback. Give the stand-in
+    // narrower metrics by changing units per em from 1000 to 1250.
     const FAMILY: &str = "Sui Probe";
-    const STAND_IN: &str = "Sui Before";
-    let font = renamed_font(
-        include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf"),
-        "Noto Sans",
-        FAMILY,
-    );
-    let stand_in = renamed_font(
-        include_bytes!("../../../sui-text/assets/NotoSerif-Variable.ttf"),
-        "Noto Serif",
-        STAND_IN,
-    );
+    const STAND_IN: &str = "Sui Prior";
+    let font = renamed_sans(FAMILY);
+    let mut stand_in = renamed_sans(STAND_IN);
+    font_table_mut(&mut stand_in, b"head")[18..20].copy_from_slice(&1250_u16.to_be_bytes());
     let theme_with = |sans: crate::ThemeFontStack| {
         let mut theme = DefaultTheme::default();
         theme.fonts.sans = sans;

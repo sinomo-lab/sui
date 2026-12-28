@@ -2662,9 +2662,7 @@ mod tests {
         let seen = Rc::clone(&ran);
         let mut application = Application::new();
         let font = application
-            .register_font_bytes(
-                include_bytes!("../../sui-text/assets/NotoSans-Regular.ttf").as_slice(),
-            )
+            .register_font_bytes(sui_text::BUNDLED_NOTO_SANS_REGULAR_FONT)
             .expect("the bundled font registers");
         let style = TextStyle {
             font: Some(font),
