@@ -69,7 +69,10 @@ fn account_form() -> impl Widget {
 
 `TextInput` is single-line and owns its editing selection, caret, clipboard,
 and IME state. `TextArea` is the multiline editor. `PasswordInput` masks rendering, but its callback and stored
-value are the real string; masking is not secret-memory protection.
+value are the real string; masking is not secret-memory protection. A
+`TextInput` can show a value too wide for it shortened with "…" while it
+does not have the focus; see
+[long values in a narrow field](input-and-editing.md#long-values-in-a-narrow-field).
 
 `DateTimeInput` is deliberately a lightweight string field. Its suggested
 format is `YYYY-MM-DD HH:MM`; the application owns parsing, validation,
@@ -327,6 +330,35 @@ let content = ScrollView::vertical(log_rows)
     .overlay_scroll_bars(false);
 let gutter = ScrollBar::vertical(state);
 ```
+
+### A Trail That Fits Its Width
+
+A `Breadcrumb` asks for the width of all its items. In less room it starts
+scrolled to its end, and the wheel or a drag brings earlier items back. With
+`BreadcrumbOverflow::CollapseStart` it shows whole items only: the items at
+the start that do not fit give way to one "…", which opens the nearest of
+them.
+
+```rust
+use sui::prelude::*;
+
+fn folder_trail(folders: Vec<String>, open: impl Fn(usize) + 'static) -> impl Widget {
+    let current = folders.len().saturating_sub(1);
+    Breadcrumb::new("Path")
+        .items(folders.into_iter().map(BreadcrumbItem::new))
+        .current(current)
+        .overflow(BreadcrumbOverflow::CollapseStart)
+        .on_activate(move |index, _label| open(index))
+}
+```
+
+`current` and `on_activate` count the items given to the widget, whichever
+of them are shown, and assistive technology gets the whole label of the
+current item. Where "…" and the last item do not fit together, the last label
+is shortened with a "…" of its own. A collapsed trail does not scroll, so the
+items before the one "…" stands for come back only when the trail changes, as
+it does when activating an item opens that folder. Keep the default for a
+trail whose items stay the same.
 
 ## Responsive Structure
 

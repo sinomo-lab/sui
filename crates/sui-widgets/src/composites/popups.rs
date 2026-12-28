@@ -29,7 +29,7 @@ use crate::overlay::OverlaySide;
 use crate::overlay::place_overlay;
 use crate::paint_theme_shadow;
 use crate::resolve_widget_hdr_style;
-use crate::text_align::{paint_text, paint_text_line};
+use crate::text_align::{paint_measured_label, paint_text, paint_text_line};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -856,7 +856,10 @@ impl Widget for TooltipOverlay {
         let text_style = text_token_style(&theme, theme.text.sm, theme.surfaces.tooltip_text);
         let text_slot = inset_rect(bubble, metrics.tooltip_padding);
         ctx.push_clip_rect(text_slot);
-        paint_text(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
+        // The bubble is as wide as its text and its padding, so the slot is
+        // the text's own width but for a rounding step. A window narrower
+        // than the text makes the bubble narrower, and the text wraps.
+        paint_measured_label(ctx, text_slot, &state.text, &text_style, TextAlign::Start);
         ctx.pop_clip();
     }
 

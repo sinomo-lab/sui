@@ -36,7 +36,10 @@ use crate::{
     },
     containers::{ScrollAxes, ScrollBarColorSource, ScrollBarColors, ScrollBarPart, ScrollState},
     controls::{IconGlyph, draw_icon_glyph},
-    text_align::{paint_text, vertically_centered_text_rect_y},
+    text_align::{
+        ELLIPSIS, ElidedLine, FIT_TOLERANCE, least_elided_width, paint_measured_label, paint_text,
+        paint_text_line, vertically_centered_text_rect_y,
+    },
 };
 
 pub struct ListItem {
@@ -5789,12 +5792,142 @@ impl BreadcrumbItem {
     }
 }
 
+/// What a [`Breadcrumb`] does with items that do not fit its width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum BreadcrumbOverflow {
+    /// Keep every item in a row that starts scrolled to its end and is cut
+    /// at the edges. The wheel and a drag scroll it.
+    #[default]
+    Scroll,
+    /// Show whole items only. Items at the start that do not fit give way to
+    /// one "…", which stands for the last of them and activates it.
+    ///
+    /// Nothing scrolls, so items before that one cannot be reached until the
+    /// trail changes. Keep [`Scroll`](Self::Scroll) for a trail whose items
+    /// stay the same when one is activated.
+    CollapseStart,
+}
+
+/// How far the items of a [`Breadcrumb`] may be wider than the widget and
+/// still count as fitting it.
+const BREADCRUMB_FIT_SLACK: f32 = 0.5;
+
+/// Which items a [`Breadcrumb`] shows in the width it is arranged with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrailFit {
+    /// The first item shown. Every item after it is shown too.
+    first: usize,
+    /// Whether "…" stands before the first item, for the items left out.
+    ellipsis: bool,
+    /// The width for the text of the last label, without its padding, where
+    /// the whole label does not fit.
+    last_room: Option<f32>,
+}
+
+impl TrailFit {
+    /// Every item, each as wide as it was measured.
+    const ALL: Self = Self {
+        first: 0,
+        ellipsis: false,
+        last_room: None,
+    };
+
+    /// The index of the first thing in the row: the item "…" stands for,
+    /// which is the one directly before the first item shown, or that item.
+    fn start(self) -> usize {
+        self.first - usize::from(self.ellipsis)
+    }
+}
+
+/// Fit a trail of items to `width`.
+///
+/// `item_widths` are the items with their padding, `ellipsis_width` is the
+/// text "…" without padding, and `last_minimum` is the least text of the last
+/// label worth showing: its first character and "…", or the whole label if
+/// that is narrower. It is infinite for a label that shows no character in
+/// any width. `padding` is that of one item. The row has the same
+/// padding around it once more, and `gap` between its items.
+///
+/// As few items as possible are left out, from the start, and one "…" stands
+/// for them. Where "…" and the last item do not fit together, the last label
+/// is shortened. Where that label would not keep `last_minimum` beside "…",
+/// the "…" goes and the label takes its room, so the row never shows a "…"
+/// for the items left out next to a label that is only "…".
+fn trail_fit(
+    overflow: BreadcrumbOverflow,
+    item_widths: &[f32],
+    ellipsis_width: f32,
+    last_minimum: f32,
+    gap: f32,
+    padding: Insets,
+    width: f32,
+) -> TrailFit {
+    let Some(last) = item_widths.len().checked_sub(1) else {
+        return TrailFit::ALL;
+    };
+    if overflow == BreadcrumbOverflow::Scroll {
+        return TrailFit::ALL;
+    }
+    let item_padding = padding.left + padding.right;
+    // The room "…" takes before the first item shown.
+    let lead = |ellipsis: bool| {
+        if ellipsis {
+            ellipsis_width + item_padding + gap
+        } else {
+            0.0
+        }
+    };
+    // The width of a row of `count` items that are `items` wide together.
+    let row = |items: f32, count: usize, ellipsis: bool| {
+        item_padding + lead(ellipsis) + items + count.saturating_sub(1) as f32 * gap
+    };
+    let fits = |row: f32| row <= width + BREADCRUMB_FIT_SLACK;
+
+    if fits(row(item_widths.iter().sum(), item_widths.len(), false)) {
+        return TrailFit::ALL;
+    }
+    // A row with "…" gets wider with every item it shows, so the first row
+    // that does not fit ends the search.
+    let mut first = None;
+    let mut items = 0.0;
+    for index in (1..=last).rev() {
+        items += item_widths[index];
+        if !fits(row(items, item_widths.len() - index, true)) {
+            break;
+        }
+        first = Some(index);
+    }
+    if let Some(first) = first {
+        return TrailFit {
+            first,
+            ellipsis: true,
+            last_room: None,
+        };
+    }
+
+    // Not even the last item fits whole beside "…", or there is only one.
+    let label_room = |ellipsis: bool| width - (item_padding * 2.0 + lead(ellipsis));
+    let ellipsis = last > 0 && label_room(true) + FIT_TOLERANCE >= last_minimum;
+    let last_room = if !ellipsis && fits(row(item_widths[last], 1, false)) {
+        None
+    } else {
+        Some(label_room(ellipsis).max(0.0))
+    };
+    TrailFit {
+        first: last,
+        ellipsis,
+        last_room,
+    }
+}
+
 #[doc(alias = "PathBar")]
 pub struct Breadcrumb {
     theme: WidgetTheme,
     name: String,
     name_reader: Option<Box<dyn Fn() -> String>>,
     items: Vec<BreadcrumbItem>,
+    overflow: BreadcrumbOverflow,
     current: usize,
     current_reader: Option<Box<dyn Fn() -> Option<usize>>>,
     focused_index: usize,
@@ -5804,6 +5937,13 @@ pub struct Breadcrumb {
     press_motion: IndexedInteractionMotion<usize>,
     focus_animation: AnimatedScalar,
     measured_widths: Vec<f32>,
+    /// The width of the text "…", measured while items collapse.
+    ellipsis_width: f32,
+    /// The least room in which the last label shows a character of its own
+    /// beside a "…" for the items left out: that of its first character and
+    /// "…", or of the whole label if that is narrower. Measured while items
+    /// collapse.
+    last_minimum: f32,
     content_width: f32,
     scroll_x: f32,
     auto_scroll_to_end: bool,
@@ -5820,6 +5960,7 @@ impl Breadcrumb {
             name: name.into(),
             name_reader: None,
             items: Vec::new(),
+            overflow: BreadcrumbOverflow::default(),
             current: 0,
             current_reader: None,
             focused_index: 0,
@@ -5829,6 +5970,8 @@ impl Breadcrumb {
             press_motion: IndexedInteractionMotion::new(),
             focus_animation: AnimatedScalar::new(0.0),
             measured_widths: Vec::new(),
+            ellipsis_width: 0.0,
+            last_minimum: 0.0,
             content_width: 0.0,
             scroll_x: 0.0,
             auto_scroll_to_end: true,
@@ -5869,6 +6012,16 @@ impl Breadcrumb {
         self.current = current;
         self.current_reader = None;
         self.focused_index = current;
+        self
+    }
+
+    /// Set what happens to items that do not fit. They scroll by default.
+    ///
+    /// [`current`](Self::current) and [`on_activate`](Self::on_activate)
+    /// always count the items given to the widget, not the ones shown, and
+    /// `on_activate` gets the whole label.
+    pub fn overflow(mut self, overflow: BreadcrumbOverflow) -> Self {
+        self.overflow = overflow;
         self
     }
 
@@ -5944,11 +6097,30 @@ impl Breadcrumb {
     }
 
     fn max_scroll_x(&self, bounds: Rect) -> f32 {
-        (self.content_width - bounds.width()).max(0.0)
+        match self.overflow {
+            BreadcrumbOverflow::Scroll => (self.content_width - bounds.width()).max(0.0),
+            // Items that do not fit are left out, so there is nothing to
+            // scroll to, by wheel, by drag or to the end.
+            BreadcrumbOverflow::CollapseStart => 0.0,
+        }
     }
 
     fn content_overflows(&self, bounds: Rect) -> bool {
-        self.max_scroll_x(bounds) > 0.5
+        self.max_scroll_x(bounds) > BREADCRUMB_FIT_SLACK
+    }
+
+    /// Which items show in `bounds`. It follows from the width the widget is
+    /// arranged with, whatever widths it was measured at.
+    fn trail_fit(&self, bounds: Rect, theme: &DefaultTheme) -> TrailFit {
+        trail_fit(
+            self.overflow,
+            &self.measured_widths,
+            self.ellipsis_width,
+            self.last_minimum,
+            theme.metrics.breadcrumb_gap,
+            theme.metrics.breadcrumb_item_padding,
+            bounds.width(),
+        )
     }
 
     fn sync_scroll_to_bounds(&mut self, bounds: Rect) {
@@ -5980,6 +6152,9 @@ impl Breadcrumb {
         }
     }
 
+    /// Where the item at `index` is in `bounds`, or `None` for an item that
+    /// is left out. The "…" for the items left out has the index of the item
+    /// it stands for.
     fn item_rect(&self, bounds: Rect, index: usize) -> Option<Rect> {
         let widths = &self.measured_widths;
         if index >= widths.len() {
@@ -5988,18 +6163,32 @@ impl Breadcrumb {
         let theme = self.resolved_theme();
         let padding = theme.metrics.breadcrumb_item_padding;
         let gap = theme.metrics.breadcrumb_gap;
+        let fit = self.trail_fit(bounds, &theme);
+        let start = fit.start();
+        if index < start {
+            return None;
+        }
+        let last = widths.len() - 1;
         let mut x = bounds.x() + padding.left - self.scroll_x;
-        for (current, width) in widths.iter().enumerate() {
+        for (current, width) in widths.iter().enumerate().skip(start) {
+            let width = if fit.ellipsis && current == start {
+                self.ellipsis_width + padding.left + padding.right
+            } else if let Some(room) = fit.last_room.filter(|_| current == last) {
+                // A shortened label ends with its item, inside the widget.
+                room + padding.left + padding.right
+            } else {
+                *width
+            };
             let rect = Rect::new(
                 x,
                 bounds.y() + padding.top,
-                *width,
+                width,
                 (bounds.height() - padding.top - padding.bottom).max(0.0),
             );
             if current == index {
                 return Some(rect);
             }
-            x += *width + gap;
+            x += width + gap;
         }
         None
     }
@@ -6137,16 +6326,24 @@ impl Widget for Breadcrumb {
                 if self.items.is_empty() {
                     return;
                 }
+                // The keys move over what is shown. A chosen item that is
+                // left out shows as the first thing in the row, the "…", and
+                // the keys act from there, so none of them chooses an item
+                // that has no place on screen.
+                let theme = self.resolved_theme();
+                let start = self.trail_fit(ctx.bounds(), &theme).start();
+                let last = self.items.len() - 1;
+                let place = self.focused_index.max(start);
                 match key.key.as_str() {
                     "ArrowLeft" => {
-                        self.focused_index = self.focused_index.saturating_sub(1);
+                        self.focused_index = place.saturating_sub(1).max(start);
                     }
                     "ArrowRight" => {
-                        self.focused_index = (self.focused_index + 1).min(self.items.len() - 1);
+                        self.focused_index = (place + 1).min(last);
                     }
-                    "Enter" | " " => self.activate(ctx, self.focused_index),
-                    "Home" => self.focused_index = 0,
-                    "End" => self.focused_index = self.items.len() - 1,
+                    "Enter" | " " => self.activate(ctx, place),
+                    "Home" => self.focused_index = start,
+                    "End" => self.focused_index = last,
                     _ => return,
                 }
                 ctx.request_paint();
@@ -6170,6 +6367,16 @@ impl Widget for Breadcrumb {
                     + theme.metrics.breadcrumb_item_padding.right
             })
             .collect();
+        if self.overflow == BreadcrumbOverflow::CollapseStart {
+            // Natural widths only: what is shown follows from the width the
+            // widget is arranged with, which a parent settles after this.
+            self.ellipsis_width = measure_text_or_estimate(ctx, ELLIPSIS, &text_style).width;
+            // The line that paints a shortened label says what the least of
+            // it is, so that the two cannot disagree.
+            self.last_minimum = self.items.last().map_or(0.0, |item| {
+                least_elided_width(&*ctx, &item.label, &text_style)
+            });
+        }
         let desired_width = self.measured_widths.iter().sum::<f32>()
             + (self.items.len().saturating_sub(1) as f32 * theme.metrics.breadcrumb_gap)
             + theme.metrics.breadcrumb_item_padding.left
@@ -6195,6 +6402,13 @@ impl Widget for Breadcrumb {
         let bounds = ctx.bounds();
         draw_surface(ctx, bounds, &theme, self.focus_animation.get(ctx));
 
+        // While the current or the chosen item is left out, the "…" that
+        // stands for the items left out shows its highlight.
+        let fit = self.trail_fit(bounds, &theme);
+        let start = fit.start();
+        let current_index = self.normalized_current().max(start);
+        let focused_index = self.focused_index.max(start);
+
         ctx.push_clip_rect(bounds);
         for (index, item) in self.items.iter().enumerate() {
             let Some(rect) = self.item_rect(bounds, index) else {
@@ -6204,8 +6418,8 @@ impl Widget for Breadcrumb {
                 continue;
             }
 
-            let current = self.normalized_current() == index;
-            let focused = ctx.is_focused() && self.focused_index == index;
+            let current = current_index == index;
+            let focused = ctx.is_focused() && focused_index == index;
             let hover_amount = self.hover_motion.amount_for(&index, ctx);
             let press_amount = self.press_motion.amount_for(&index, ctx);
 
@@ -6220,14 +6434,32 @@ impl Widget for Breadcrumb {
                 );
             }
 
+            // The item is as wide as its label and its padding. Taking the
+            // padding off again can leave a rounding step less than the
+            // label needs.
             let style = theme.body_text_style();
-            draw_aligned_text(
-                ctx,
-                horizontal_inset_rect(rect, 8.0),
-                &item.label,
-                &style,
-                TableColumnAlignment::Start,
+            let padding = theme.metrics.breadcrumb_item_padding;
+            let label_rect = Rect::new(
+                rect.x() + padding.left,
+                rect.y(),
+                (rect.width() - padding.left - padding.right).max(0.0),
+                rect.height(),
             );
+            ctx.push_clip_rect(label_rect);
+            if fit.ellipsis && index == start {
+                paint_text_line(ctx, label_rect, ELLIPSIS, &style, TextAlign::Start);
+            } else if let Some(room) = fit.last_room.filter(|_| index + 1 == self.items.len()) {
+                // Fitted to the room the fit left for it, which the rect has
+                // but for a rounding step.
+                ElidedLine::new(ctx, &item.label, &style, room).paint(
+                    ctx,
+                    label_rect,
+                    TextAlign::Start,
+                );
+            } else {
+                paint_measured_label(ctx, label_rect, &item.label, &style, TextAlign::Start);
+            }
+            ctx.pop_clip();
 
             if index + 1 < self.items.len() {
                 let separator = chevron_path(Rect::new(
@@ -7525,10 +7757,10 @@ mod tests {
     use crate::draw::rect_center;
 
     use super::{
-        Breadcrumb, BreadcrumbItem, DefaultTheme, LayerList, LayerListItem, LayerListReorderChange,
-        LeadingLabelCellPaint, ListItem, ListView, Table, TableColumn, TableColumnAlignment,
-        TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView, VirtualTable,
-        VirtualTableColumn, VirtualTableState,
+        Breadcrumb, BreadcrumbItem, BreadcrumbOverflow, DefaultTheme, LayerList, LayerListItem,
+        LayerListReorderChange, LeadingLabelCellPaint, ListItem, ListView, Table, TableColumn,
+        TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
+        VirtualTable, VirtualTableColumn, VirtualTableState,
     };
     use crate::{
         Button, CollectionWindow, Label, ScrollAlignment, ScrollView, SizedBox, Stack,
@@ -7728,6 +7960,20 @@ mod tests {
             });
 
         runs
+    }
+
+    /// Each layout drawn for `text`, with the origin it is drawn at.
+    fn shaped_layouts_for(output: &RenderOutput, text: &str) -> Vec<(Point, sui_text::TextLayout)> {
+        let mut layouts = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(run) = command
+                && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+                && layout.text() == text
+            {
+                layouts.push((run.origin, layout.clone()));
+            }
+        });
+        layouts
     }
 
     fn draw_clip_rects_for(output: &RenderOutput, text: &str) -> Vec<Rect> {
@@ -8627,6 +8873,127 @@ mod tests {
     }
 
     #[test]
+    fn breadcrumb_labels_stay_on_one_line_at_every_text_size() {
+        // An item is as wide as its label and its padding, and the label is
+        // painted in what is left when the padding comes off again. A
+        // rounding step can leave that narrower than the label, which must
+        // not send its last letter or word to a second line.
+        let labels = [
+            "node_modules",
+            "two words",
+            "sinomo",
+            "website",
+            "\u{dc}bergr\u{f6}\u{df}en",
+        ];
+        // Sizes off the eighths of a pixel, where label widths use every bit.
+        for step in 0..120 {
+            let mut theme = DefaultTheme::default();
+            let size = 9.0 + step as f32 * 0.13;
+            theme.typography.body_font_size = size;
+            let output = render(
+                Breadcrumb::new("Path")
+                    .theme(theme)
+                    .items(labels.map(BreadcrumbItem::new)),
+            );
+            for label in labels {
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once at {size} px: {layouts:?}");
+                };
+                assert_eq!(layout.lines().len(), 1, "{label:?} at {size} px");
+            }
+        }
+    }
+
+    #[test]
+    fn breadcrumb_labels_follow_the_item_padding() {
+        for (left, right) in [(4.0, 4.0), (8.0, 8.0), (10.0, 10.0), (4.0, 12.0)] {
+            let mut theme = DefaultTheme::default();
+            theme.metrics.breadcrumb_item_padding.left = left;
+            theme.metrics.breadcrumb_item_padding.right = right;
+            let gap = theme.metrics.breadcrumb_gap;
+            let output = render(Breadcrumb::new("Path").theme(theme).items([
+                BreadcrumbItem::new("Workspace"),
+                BreadcrumbItem::new("two words"),
+            ]));
+            let width_of = |label: &str| {
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once: {layouts:?}");
+                };
+                assert_eq!(
+                    layout.lines().len(),
+                    1,
+                    "{label:?} with padding {left} and {right}"
+                );
+                layout.measurement().width
+            };
+            let first_width = width_of("Workspace");
+            width_of("two words");
+
+            // The row starts one padding inside the control, and the ink of
+            // each label one padding inside its item.
+            let first_item = left;
+            let second_item = first_item + left + first_width + right + gap;
+            for (label, item) in [("Workspace", first_item), ("two words", second_item)] {
+                let ink = text_rects_for(&output, label)[0].x();
+                assert!(
+                    (ink - (item + left)).abs() < 0.01,
+                    "{label:?} with padding {left} and {right}: ink at {ink}, item at {item}"
+                );
+            }
+        }
+    }
+
+    /// Check that `layout` draws every byte of its text, on one line.
+    fn assert_draws_all_of_its_text(layout: &sui_text::TextLayout) {
+        let text = layout.text();
+        assert_eq!(layout.lines().len(), 1, "{text:?}");
+        let mut drawn = vec![false; text.len()];
+        for cluster in layout.clusters() {
+            drawn[cluster.byte_range.clone()].fill(true);
+        }
+        let missing = drawn
+            .iter()
+            .enumerate()
+            .filter(|(_, drawn)| !**drawn)
+            .map(|(offset, _)| offset)
+            .collect::<Vec<_>>();
+        assert!(
+            missing.is_empty(),
+            "{text:?} is drawn without bytes {missing:?}"
+        );
+    }
+
+    #[test]
+    fn breadcrumb_labels_keep_digits_before_hebrew_or_arabic() {
+        // Digits read left to right, also in a label that reads right to
+        // left because of the word after them. A line that is not wrapped
+        // used to lose such a first run.
+        for label in [
+            "2024 \u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea}",
+            "12 \u{635}\u{648}\u{631}",
+        ] {
+            for overflow in [
+                BreadcrumbOverflow::Scroll,
+                BreadcrumbOverflow::CollapseStart,
+            ] {
+                let output = render(
+                    Breadcrumb::new("Path")
+                        .items([BreadcrumbItem::new("Home"), BreadcrumbItem::new(label)])
+                        .current(1)
+                        .overflow(overflow),
+                );
+                let layouts = shaped_layouts_for(&output, label);
+                let [(_, layout)] = &layouts[..] else {
+                    panic!("{label:?} is drawn once: {layouts:?}");
+                };
+                assert_draws_all_of_its_text(layout);
+            }
+        }
+    }
+
+    #[test]
     fn breadcrumb_overflow_clips_and_defaults_to_trailing_items() {
         let output = render(
             SizedBox::new()
@@ -8724,6 +9091,805 @@ mod tests {
             "dragging right should reveal earlier breadcrumb items by moving content right"
         );
         Ok(())
+    }
+
+    const TRAIL: [&str; 4] = ["sinomo", "website", "assets", "images"];
+    const ELLIPSIS: &str = "\u{2026}";
+
+    /// The trail over [`TRAIL`] that leaves out the items that do not fit.
+    fn collapsing_trail(current: usize) -> Breadcrumb {
+        Breadcrumb::new("Path")
+            .items(TRAIL.map(BreadcrumbItem::new))
+            .current(current)
+            .overflow(BreadcrumbOverflow::CollapseStart)
+    }
+
+    /// The width each of `texts` takes in the default theme's body style.
+    fn body_text_widths(texts: &[&str]) -> Vec<f32> {
+        let output = render(
+            Breadcrumb::new("Widths").items(texts.iter().map(|text| BreadcrumbItem::new(*text))),
+        );
+        texts
+            .iter()
+            .map(|text| shaped_layouts_for(&output, text)[0].1.measurement().width)
+            .collect()
+    }
+
+    /// The width [`TRAIL`] needs to show its items from `first` on, with a
+    /// "…" before them unless `first` is 0.
+    fn trail_row_width(first: usize) -> f32 {
+        let theme = DefaultTheme::default();
+        let padding = theme.metrics.breadcrumb_item_padding;
+        let item_padding = padding.left + padding.right;
+        let gap = theme.metrics.breadcrumb_gap;
+        let widths = body_text_widths(&TRAIL);
+        let lead = if first > 0 {
+            body_text_widths(&[ELLIPSIS])[0] + item_padding + gap
+        } else {
+            0.0
+        };
+        item_padding
+            + lead
+            + widths[first..]
+                .iter()
+                .map(|width| width + item_padding)
+                .sum::<f32>()
+            + (TRAIL.len() - first - 1) as f32 * gap
+    }
+
+    /// The texts a frame draws, in order, each with its ink and the clip it
+    /// is drawn in.
+    fn drawn_texts(output: &RenderOutput) -> Vec<(String, Rect, Option<Rect>)> {
+        let mut drawn = Vec::new();
+        let mut clips = Vec::new();
+        output
+            .frame
+            .scene
+            .visit_commands(&mut |command| match command {
+                SceneCommand::PushClip { rect } => clips.push(*rect),
+                SceneCommand::PopClip => {
+                    clips.pop();
+                }
+                SceneCommand::DrawShapedText(run) => {
+                    if let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref()) {
+                        drawn.push((
+                            layout.text().to_string(),
+                            shaped_text_run_rect(run.origin, layout),
+                            clips.last().copied(),
+                        ));
+                    }
+                }
+                _ => {}
+            });
+        drawn
+    }
+
+    fn drawn_labels(output: &RenderOutput) -> Vec<String> {
+        drawn_texts(output)
+            .into_iter()
+            .map(|(text, _, _)| text)
+            .collect()
+    }
+
+    fn key(key: &str) -> Event {
+        Event::Keyboard(KeyboardEvent::new(key, KeyState::Pressed))
+    }
+
+    fn resize(runtime: &mut Runtime, window_id: sui_core::WindowId, width: f32) -> Result<()> {
+        runtime.handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(width, 80.0))),
+        )
+    }
+
+    #[test]
+    fn trail_fit_leaves_out_as_few_items_as_it_can() {
+        use super::{TrailFit, trail_fit};
+
+        // Seven units a character, "…" included: "sinomo", "website",
+        // "assets" and "images" with a padding of 8 on each side.
+        let padding = Insets {
+            left: 8.0,
+            top: 4.0,
+            right: 8.0,
+            bottom: 4.0,
+        };
+        let trail = [58.0, 65.0, 58.0, 58.0];
+        let fit = |items: &[f32], last_minimum: f32, width: f32| {
+            trail_fit(
+                BreadcrumbOverflow::CollapseStart,
+                items,
+                7.0,
+                last_minimum,
+                20.0,
+                padding,
+                width,
+            )
+        };
+        let shows = |first: usize, ellipsis: bool, last_room: Option<f32>| TrailFit {
+            first,
+            ellipsis,
+            last_room,
+        };
+
+        // Each row at the least width that shows it, and just below it.
+        for (width, expected) in [
+            (1000.0, shows(0, false, None)),
+            (315.0, shows(0, false, None)),
+            (314.0, shows(1, true, None)),
+            (280.0, shows(1, true, None)),
+            (279.0, shows(2, true, None)),
+            (195.0, shows(2, true, None)),
+            (194.0, shows(3, true, None)),
+            (117.0, shows(3, true, None)),
+            // "…" and the last item no longer fit together: the label is
+            // shortened, down to its first character and its own "…".
+            (116.0, shows(3, true, Some(41.0))),
+            (89.0, shows(3, true, Some(14.0))),
+            // Below that the "…" for the items left out goes, and the label
+            // takes its room.
+            (88.0, shows(3, false, None)),
+            (74.0, shows(3, false, None)),
+            (73.0, shows(3, false, Some(41.0))),
+            (32.0, shows(3, false, Some(0.0))),
+            (0.0, shows(3, false, Some(0.0))),
+        ] {
+            assert_eq!(fit(&trail, 14.0, width), expected, "four items in {width}");
+        }
+
+        // The widget's own half unit of slack, and no more.
+        assert_eq!(fit(&trail, 14.0, 314.5), shows(0, false, None));
+        assert_eq!(fit(&trail, 14.0, 314.4), shows(1, true, None));
+        // The last label keeps its "…" neighbour within the tolerance an
+        // elided line fits its text with.
+        let within = fit(&trail, 14.0, 88.995);
+        assert!(within.ellipsis && within.last_room.is_some(), "{within:?}");
+        assert_eq!(fit(&trail, 14.0, 88.9), shows(3, false, None));
+
+        // One item has nothing to leave out, and no item nothing to show.
+        assert_eq!(fit(&[58.0], 14.0, 74.0), shows(0, false, None));
+        assert_eq!(fit(&[58.0], 14.0, 73.0), shows(0, false, Some(41.0)));
+        assert_eq!(fit(&[], 0.0, 0.0), shows(0, false, None));
+
+        // A last label of one character is its own minimum: it is never
+        // shortened beside the "…", which goes first.
+        let short = [58.0, 23.0];
+        assert_eq!(fit(&short, 7.0, 117.0), shows(0, false, None));
+        assert_eq!(fit(&short, 7.0, 116.0), shows(1, true, None));
+        assert_eq!(fit(&short, 7.0, 82.0), shows(1, true, None));
+        assert_eq!(fit(&short, 7.0, 81.0), shows(1, false, None));
+        assert_eq!(fit(&short, 7.0, 39.0), shows(1, false, None));
+        assert_eq!(fit(&short, 7.0, 38.0), shows(1, false, Some(6.0)));
+
+        // A first item narrower than "…" is left out with its neighbour,
+        // because the "…" in its place would not fit either.
+        let narrow_first = [17.0, 58.0, 58.0];
+        assert_eq!(fit(&narrow_first, 14.0, 189.0), shows(0, false, None));
+        assert_eq!(fit(&narrow_first, 14.0, 188.0), shows(2, true, None));
+
+        // A trail that scrolls shows every item at any width.
+        for width in [0.0, 100.0, 1000.0] {
+            assert_eq!(
+                trail_fit(
+                    BreadcrumbOverflow::Scroll,
+                    &trail,
+                    7.0,
+                    14.0,
+                    20.0,
+                    padding,
+                    width
+                ),
+                TrailFit::ALL
+            );
+        }
+    }
+
+    /// The default theme with the bundled Noto Sans for its text, so that
+    /// what fits does not depend on the fonts of the machine. Its letters
+    /// kern with "…", which the fonts of some platforms do not.
+    fn bundled_font_theme() -> DefaultTheme {
+        let mut theme = DefaultTheme::default();
+        theme.fonts.sans = crate::ThemeFontStack {
+            primary: "Noto Sans",
+            fallbacks: &[],
+        };
+        theme
+    }
+
+    /// A runtime that has the bundled Noto Sans to shape text with.
+    fn build_runtime_with_bundled_font<W>(root: W) -> (Runtime, sui_core::WindowId)
+    where
+        W: Widget + 'static,
+    {
+        let mut application = Application::new();
+        application
+            .register_font_bytes(
+                include_bytes!("../../sui-text/assets/NotoSans-Regular.ttf").as_slice(),
+            )
+            .expect("the bundled font registers");
+        let runtime = application
+            .window(WindowBuilder::new().title("Data widgets").root(root))
+            .build()
+            .unwrap();
+        let window_id = runtime.window_ids()[0];
+        (runtime, window_id)
+    }
+
+    #[test]
+    fn collapsed_breadcrumb_shows_whole_items_at_every_width() -> Result<()> {
+        // Trails that differ in their last label: one whose first letter
+        // takes the room it has before "…", three whose first letter kerns
+        // with "…" and so takes less, and one that starts with a space.
+        for last in ["images", "Projects", "Videos", "Work", " drafts"] {
+            assert_whole_items_at_every_width(["sinomo", "website", "assets", last])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_collapsed_breadcrumb_shows_no_ellipsis_beside_an_ellipsis() -> Result<()> {
+        // A last label whose first line is empty or blank shows no character
+        // in any width. Shortened, it is the "…" for its other lines, and the
+        // "…" for the items left out must not stand beside that.
+        for last in ["\nReport", "  \nReport"] {
+            let (mut runtime, window_id) = build_runtime(
+                Breadcrumb::new("Path")
+                    .items(["sinomo", "website", last].map(BreadcrumbItem::new))
+                    .current(2)
+                    .overflow(BreadcrumbOverflow::CollapseStart),
+            );
+            let mut shortened = 0;
+            for step in 0..=300 {
+                let width = 20.0 + step as f32;
+                resize(&mut runtime, window_id, width)?;
+                let labels = drawn_labels(&runtime.render(window_id)?);
+                assert_ne!(
+                    labels,
+                    [ELLIPSIS, ELLIPSIS],
+                    "{last:?} in {width}: \"… > …\""
+                );
+                shortened += usize::from(labels == [ELLIPSIS]);
+            }
+            assert!(shortened > 0, "{last:?} was shortened at some width");
+        }
+        Ok(())
+    }
+
+    fn assert_whole_items_at_every_width(trail: [&str; 4]) -> Result<()> {
+        let theme = bundled_font_theme();
+        let padding = theme.metrics.breadcrumb_item_padding;
+        let item_padding = padding.left + padding.right;
+        let gap = theme.metrics.breadcrumb_gap;
+        // The width of each label and of "…", from a trail that shows all.
+        let texts = trail.into_iter().chain([ELLIPSIS]).collect::<Vec<_>>();
+        let (mut measuring, measuring_id) = build_runtime_with_bundled_font(
+            Breadcrumb::new("Widths")
+                .theme(theme)
+                .items(texts.iter().map(|text| BreadcrumbItem::new(*text))),
+        );
+        let measured = measuring.render(measuring_id)?;
+        let widths = texts
+            .iter()
+            .map(|text| shaped_layouts_for(&measured, text)[0].1.measurement().width)
+            .collect::<Vec<_>>();
+        let ellipsis_width = widths[trail.len()];
+        // The width the trail needs to show its items from `first` on, with
+        // a "…" before them unless `first` is 0.
+        let rows = [0, 1, 2, 3].map(|first: usize| {
+            let lead = if first > 0 {
+                ellipsis_width + item_padding + gap
+            } else {
+                0.0
+            };
+            item_padding
+                + lead
+                + widths[first..trail.len()]
+                    .iter()
+                    .map(|width| width + item_padding)
+                    .sum::<f32>()
+                + (trail.len() - first - 1) as f32 * gap
+        });
+
+        // From the least width in which a shortened label still shows its
+        // "…" to one that shows every item, in steps of half a pixel.
+        let narrowest = item_padding * 2.0 + ellipsis_width;
+        let steps = ((rows[0] + 4.0 - narrowest) * 2.0).ceil() as usize;
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut runtime, window_id) = build_runtime_with_bundled_font(
+            Breadcrumb::new("Path")
+                .theme(theme)
+                .items(trail.map(BreadcrumbItem::new))
+                .current(3)
+                .overflow(BreadcrumbOverflow::CollapseStart),
+        );
+        for step in 0..=steps {
+            let width = narrowest + step as f32 * 0.5;
+            resize(&mut runtime, window_id, width)?;
+            let output = runtime.render(window_id)?;
+            let bounds = semantic_bounds(&output, SemanticsRole::Breadcrumb, "Path");
+            assert_eq!((bounds.x(), bounds.width()), (0.0, width));
+            let drawn = drawn_texts(&output);
+            let labels = drawn_labels(&output);
+
+            // No ink crosses the clip of its label, and no label the widget.
+            for (text, ink, clip) in &drawn {
+                let clip = clip.unwrap_or_else(|| panic!("{text:?} is clipped in {width}"));
+                assert!(
+                    ink.x() >= clip.x() - 0.01 && ink.max_x() <= clip.max_x() + 0.01,
+                    "{text:?} in {width}: ink {ink:?} leaves its clip {clip:?}"
+                );
+                assert!(
+                    clip.x() >= -0.01 && clip.max_x() <= width + 0.01,
+                    "{text:?} in {width}: {clip:?} leaves the widget"
+                );
+            }
+
+            // One "…" at most stands for the items left out, and never next
+            // to a label that is nothing but "…".
+            let collapsed = labels.len() > 1 && labels[0] == ELLIPSIS;
+            let shown = &labels[usize::from(collapsed)..];
+            assert!(
+                !(collapsed && shown == [ELLIPSIS]),
+                "\"… > …\" in {width}: {labels:?}"
+            );
+            let first = trail.len() - shown.len();
+            // Items go without a "…" only where the last label takes its
+            // room.
+            assert!(
+                collapsed || first == 0 || first == trail.len() - 1,
+                "in {width}: {labels:?}"
+            );
+            let (last, whole) = shown.split_last().expect("the last item is always shown");
+            assert_eq!(
+                whole,
+                &trail[first..trail.len() - 1],
+                "in {width}: {labels:?}"
+            );
+            let shortened = last != trail[trail.len() - 1];
+            if shortened {
+                assert!(last.ends_with(ELLIPSIS), "in {width}: {labels:?}");
+                assert_eq!(first, trail.len() - 1, "in {width}: {labels:?}");
+            } else if collapsed {
+                // The items shown fit, and one more would not have.
+                assert!(rows[first] <= width + 0.51, "in {width}: {labels:?}");
+                assert!(rows[first - 1] > width + 0.49, "in {width}: {labels:?}");
+            } else if first == 0 {
+                assert!(rows[0] <= width + 0.51, "in {width}: {labels:?}");
+            }
+
+            // The fill of the current item, the last one, ends inside the
+            // widget, also when its label is shortened.
+            let fills = selected_highlight_rects(&output);
+            let [fill] = &fills[..] else {
+                panic!("one item is current in {width}: {fills:?}");
+            };
+            assert!(
+                fill.max_x() <= width + 0.01 && fill.x() >= -0.01,
+                "in {width}: the current fill {fill:?} leaves the widget"
+            );
+            let ink = drawn.last().expect("the last label is drawn").1;
+            assert!(
+                fill.x() <= ink.x() && ink.max_x() <= fill.max_x() + 0.01,
+                "in {width}: the current fill {fill:?} is not around {ink:?}"
+            );
+
+            seen.insert((first, collapsed, shortened));
+        }
+        // Every row was on screen at some width.
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [
+                (0, false, false),
+                (1, true, false),
+                (2, true, false),
+                (3, false, false),
+                (3, false, true),
+                (3, true, false),
+                (3, true, true),
+            ],
+            "{trail:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_breadcrumb_activates_the_item_its_ellipsis_stands_for() -> Result<()> {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let on_activate = Rc::clone(&activated);
+        let (mut runtime, window_id) = build_runtime(
+            SizedBox::new()
+                .width(trail_row_width(2) + 1.0)
+                .child(collapsing_trail(3).on_activate(move |index, label| {
+                    on_activate.borrow_mut().push((index, label))
+                })),
+        );
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+        let website = (1, "website".to_string());
+
+        // A press on "…" opens the nearest item left out, with its real
+        // index and its whole label.
+        let ellipsis = rect_center(text_rects_for(&output, ELLIPSIS)[0]);
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Down, ellipsis, true),
+        )?;
+        runtime.handle_event(
+            window_id,
+            primary_pointer(PointerEventKind::Up, ellipsis, false),
+        )?;
+        assert_eq!(
+            activated.borrow().as_slice(),
+            std::slice::from_ref(&website)
+        );
+
+        // So do Enter and Space with the keys on it.
+        for (keys, activate) in [
+            (&["End", "Home"][..], "Enter"),
+            (&["End", "ArrowLeft", "ArrowLeft"], " "),
+        ] {
+            activated.borrow_mut().clear();
+            for name in keys {
+                runtime.handle_event(window_id, key(name))?;
+            }
+            runtime.handle_event(window_id, key(activate))?;
+            assert_eq!(
+                activated.borrow().as_slice(),
+                std::slice::from_ref(&website),
+                "{keys:?} then {activate:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_breadcrumb_keys_move_over_the_items_shown() -> Result<()> {
+        let narrow = trail_row_width(2) + 1.0;
+        let wide = trail_row_width(0) + 20.0;
+        let trail = |current: usize| -> Result<_> {
+            let activated = Rc::new(RefCell::new(Vec::new()));
+            let on_activate = Rc::clone(&activated);
+            let (mut runtime, window_id) = build_runtime(
+                collapsing_trail(current)
+                    .on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+            );
+            resize(&mut runtime, window_id, narrow)?;
+            let output = runtime.render(window_id)?;
+            assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+            // Focus without a press, which would activate an item.
+            runtime.handle_event(window_id, key("Tab"))?;
+            Ok((runtime, window_id, activated))
+        };
+        // The item Enter activates after `keys`, which the keys are on.
+        let chosen = |current: usize, keys: &[&str]| -> Result<usize> {
+            let (mut runtime, window_id, activated) = trail(current)?;
+            for name in keys {
+                runtime.handle_event(window_id, key(name))?;
+            }
+            runtime.handle_event(window_id, key("Enter"))?;
+            let activated = activated.borrow();
+            assert_eq!(activated.len(), 1, "{keys:?}");
+            Ok(activated[0])
+        };
+
+        // "…" stands in the place of "website", and is one stop.
+        assert_eq!(chosen(3, &[])?, 3);
+        assert_eq!(chosen(3, &["ArrowLeft"])?, 2);
+        assert_eq!(chosen(3, &["ArrowLeft", "ArrowLeft"])?, 1);
+        assert_eq!(chosen(3, &["ArrowLeft", "ArrowLeft", "ArrowLeft"])?, 1);
+        assert_eq!(chosen(3, &["Home"])?, 1);
+        assert_eq!(chosen(3, &["Home", "ArrowRight"])?, 2);
+        assert_eq!(chosen(3, &["Home", "End"])?, 3);
+        assert_eq!(chosen(3, &["ArrowRight"])?, 3);
+        // An item that is left out acts from the "…".
+        assert_eq!(chosen(0, &[])?, 1);
+        assert_eq!(chosen(0, &["ArrowRight"])?, 2);
+        assert_eq!(chosen(0, &["End"])?, 3);
+
+        // Left and Home on "…" keep the keys there and choose the item it
+        // stands for, which a wider trail then shows as chosen. No key
+        // chooses an item that is not on screen.
+        for name in ["ArrowLeft", "Home"] {
+            let (mut runtime, window_id, activated) = trail(0)?;
+            runtime.handle_event(window_id, key(name))?;
+            resize(&mut runtime, window_id, wide)?;
+            let output = runtime.render(window_id)?;
+            assert_eq!(drawn_labels(&output), TRAIL);
+            let website = text_rects_for(&output, "website")[0];
+            assert!(
+                selected_highlight_rects(&output)
+                    .iter()
+                    .any(|fill| fill.contains(rect_center(website))),
+                "{name}: \"website\" shows as chosen"
+            );
+            runtime.handle_event(window_id, key("Enter"))?;
+            assert_eq!(activated.borrow().as_slice(), [1], "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resizing_a_collapsed_breadcrumb_keeps_the_chosen_item() -> Result<()> {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let on_activate = Rc::clone(&activated);
+        let (mut runtime, window_id) = build_runtime(
+            collapsing_trail(0).on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+        );
+        runtime.handle_event(window_id, key("Tab"))?;
+        // The fill behind the label `text`, if it shows as current or chosen.
+        let highlighted = |output: &RenderOutput, text: &str| {
+            let label = rect_center(text_rects_for(output, text)[0]);
+            selected_highlight_rects(output)
+                .iter()
+                .any(|fill| fill.contains(label))
+        };
+
+        // While "sinomo" is left out, the "…" shows its highlight.
+        resize(&mut runtime, window_id, trail_row_width(2) + 1.0)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+        assert!(highlighted(&output, ELLIPSIS));
+        assert_eq!(selected_highlight_rects(&output).len(), 1);
+
+        // Wide again, it is "sinomo" that is chosen, as before.
+        resize(&mut runtime, window_id, trail_row_width(0) + 20.0)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), TRAIL);
+        assert!(highlighted(&output, "sinomo"));
+        assert_eq!(selected_highlight_rects(&output).len(), 1);
+        runtime.handle_event(window_id, key("Enter"))?;
+        assert_eq!(activated.borrow().as_slice(), [0]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_resize_under_a_held_press_activates_nothing() -> Result<()> {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let on_activate = Rc::clone(&activated);
+        let (mut runtime, window_id) = build_runtime(
+            collapsing_trail(3).on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+        );
+        let narrow = trail_row_width(2) + 1.0;
+        let wide = trail_row_width(0) + 20.0;
+        // Where the label of each item is, by the index of the item. The
+        // "…" is where the item it stands for would be.
+        let labels = |output: &RenderOutput, shown: &[(usize, &str)]| {
+            shown
+                .iter()
+                .map(|(index, label)| (*index, text_rects_for(output, label)[0]))
+                .collect::<Vec<_>>()
+        };
+        resize(&mut runtime, window_id, narrow)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+        let collapsed = labels(&output, &[(1, ELLIPSIS), (2, "assets"), (3, "images")]);
+        resize(&mut runtime, window_id, wide)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), TRAIL);
+        let whole = labels(
+            &output,
+            &[(0, "sinomo"), (1, "website"), (2, "assets"), (3, "images")],
+        );
+
+        // A point on one item of the wide trail that is on another item of
+        // the narrow one.
+        let (pressed, released, at) = whole
+            .iter()
+            .flat_map(|(pressed, before)| {
+                collapsed.iter().filter_map(move |(released, after)| {
+                    let left = before.x().max(after.x()) + 1.0;
+                    let right = before.max_x().min(after.max_x()) - 1.0;
+                    (pressed != released && left < right).then(|| {
+                        let at = Point::new((left + right) * 0.5, rect_center(*before).y);
+                        (*pressed, *released, at)
+                    })
+                })
+            })
+            .next()
+            .expect("the two trails have different items at some point");
+
+        // Press there, hold, and let the trail get narrower.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+        resize(&mut runtime, window_id, narrow)?;
+        let output = runtime.render(window_id)?;
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "assets", "images"]);
+
+        // The release is on another item than the press, so it opens none.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+        assert_eq!(
+            activated.borrow().as_slice(),
+            [] as [usize; 0],
+            "pressed on item {pressed}, released on item {released}"
+        );
+
+        // A press and release on what is there now opens it.
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+        assert_eq!(activated.borrow().as_slice(), [released]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_drag_that_ends_on_its_item_activates_it_in_a_collapsed_breadcrumb() -> Result<()> {
+        // What a press on "assets", a movement of 10 px and back, and a
+        // release at the place of the press activate, in a trail too narrow
+        // for its items.
+        let activated_by_drag = |overflow: BreadcrumbOverflow| -> Result<Vec<usize>> {
+            let activated = Rc::new(RefCell::new(Vec::new()));
+            let on_activate = Rc::clone(&activated);
+            let (mut runtime, window_id) = build_runtime(
+                collapsing_trail(3)
+                    .overflow(overflow)
+                    .on_activate(move |index, _| on_activate.borrow_mut().push(index)),
+            );
+            resize(&mut runtime, window_id, trail_row_width(2) + 1.0)?;
+            let output = runtime.render(window_id)?;
+            let at = rect_center(text_rects_for(&output, "assets")[0]);
+            let away = Point::new(at.x + 10.0, at.y);
+            for (kind, position, pressed) in [
+                (PointerEventKind::Down, at, true),
+                (PointerEventKind::Move, away, true),
+                (PointerEventKind::Move, at, true),
+                (PointerEventKind::Up, at, false),
+            ] {
+                runtime.handle_event(window_id, primary_pointer(kind, position, pressed))?;
+            }
+            let activated = activated.borrow().clone();
+            Ok(activated)
+        };
+
+        // Nothing scrolls in a collapsed trail, so a drag is no scroll: the
+        // release on the pressed item activates it.
+        assert_eq!(activated_by_drag(BreadcrumbOverflow::CollapseStart)?, [2]);
+        // A trail that scrolls takes such a drag for a scroll, as it always
+        // has, and activates nothing.
+        assert!(activated_by_drag(BreadcrumbOverflow::Scroll)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_breadcrumb_leaves_the_wheel_to_its_container() -> Result<()> {
+        // How far the container is scrolled after a wheel step over a trail
+        // that does not fit. The container starts 10 down, so it can follow
+        // the wheel either way.
+        let scrolled_to = |overflow: BreadcrumbOverflow| -> Result<f32> {
+            let state = crate::ScrollState::new();
+            let (mut runtime, window_id) = build_runtime(
+                SizedBox::new().width(180.0).height(80.0).child(
+                    ScrollView::vertical(
+                        Stack::vertical()
+                            .with_child(collapsing_trail(3).overflow(overflow))
+                            .with_child(SizedBox::new().height(400.0)),
+                    )
+                    .state(state.clone()),
+                ),
+            );
+            runtime.render(window_id)?;
+            runtime.handle_event(
+                window_id,
+                wheel_scroll(Point::new(90.0, 70.0), Vector::new(0.0, -10.0)),
+            )?;
+            let output = runtime.render(window_id)?;
+            assert_eq!(state.current_offset().y, 10.0);
+            let trail = semantic_bounds(&output, SemanticsRole::Breadcrumb, "Path");
+            assert!(trail.width() < trail_row_width(0), "the trail does not fit");
+            runtime.handle_event(
+                window_id,
+                wheel_scroll(
+                    Point::new(90.0, trail.max_y() - 4.0),
+                    Vector::new(0.0, 24.0),
+                ),
+            )?;
+            runtime.render(window_id)?;
+            Ok(state.current_offset().y)
+        };
+
+        assert_eq!(
+            scrolled_to(BreadcrumbOverflow::CollapseStart)?,
+            0.0,
+            "the container scrolls, not the trail"
+        );
+        // A trail that scrolls takes the wheel for its items, as it always
+        // has.
+        assert_eq!(scrolled_to(BreadcrumbOverflow::Scroll)?, 10.0);
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_breadcrumb_reads_the_whole_label() {
+        let theme = DefaultTheme::default();
+        let padding = theme.metrics.breadcrumb_item_padding;
+        // Room for "…", and for two characters and a "…" of the last label.
+        let width = trail_row_width(3) - body_text_widths(&["images"])[0]
+            + body_text_widths(&["im\u{2026}"])[0]
+            + 1.0;
+        let output = render(SizedBox::new().width(width).child(collapsing_trail(3)));
+        assert_eq!(drawn_labels(&output), [ELLIPSIS, "im\u{2026}"]);
+        assert!(padding.left > 0.0);
+
+        let nodes = output
+            .semantics
+            .iter()
+            .filter(|node| node.role == SemanticsRole::Breadcrumb)
+            .collect::<Vec<_>>();
+        let [trail] = &nodes[..] else {
+            panic!("one trail is read out: {nodes:?}");
+        };
+        assert_eq!(trail.name.as_deref(), Some("Path"));
+        assert_eq!(
+            trail.value,
+            Some(SemanticsValue::Text("images".to_string()))
+        );
+        // Neither "…" is read out.
+        assert!(
+            output
+                .semantics
+                .iter()
+                .all(|node| !format!("{:?} {:?}", node.name, node.value).contains(ELLIPSIS)),
+            "{:?}",
+            output.semantics
+        );
+    }
+
+    /// Measures its child in one width and arranges it in another, as a
+    /// parent may.
+    struct MeasuredElsewhere {
+        child: sui_runtime::SingleChild,
+        measured: f32,
+        arranged: f32,
+    }
+
+    impl Widget for MeasuredElsewhere {
+        fn measure(&mut self, ctx: &mut sui_runtime::MeasureCtx, constraints: Constraints) -> Size {
+            let offer =
+                Constraints::new(Size::ZERO, Size::new(self.measured, constraints.max.height));
+            let size = self.child.measure(ctx, offer);
+            Size::new(self.arranged, size.height)
+        }
+
+        fn arrange(&mut self, ctx: &mut sui_runtime::ArrangeCtx, bounds: Rect) {
+            self.child.arrange(
+                ctx,
+                Rect::new(bounds.x(), bounds.y(), self.arranged, bounds.height()),
+            );
+        }
+
+        fn paint(&self, ctx: &mut PaintCtx) {
+            self.child.paint(ctx);
+        }
+
+        fn visit_children(&self, visitor: &mut dyn sui_runtime::WidgetPodVisitor) {
+            self.child.visit_children(visitor);
+        }
+
+        fn visit_children_mut(&mut self, visitor: &mut dyn sui_runtime::WidgetPodMutVisitor) {
+            self.child.visit_children_mut(visitor);
+        }
+    }
+
+    #[test]
+    fn the_arranged_width_decides_what_a_collapsed_breadcrumb_shows() {
+        let narrow = trail_row_width(2) + 1.0;
+        let wide = trail_row_width(0) + 20.0;
+        // The first frame shows what fits the width the trail is arranged
+        // with, whatever width it was measured in.
+        for (measured, arranged, expected) in [
+            (wide, narrow, &[ELLIPSIS, "assets", "images"][..]),
+            (f32::INFINITY, narrow, &[ELLIPSIS, "assets", "images"]),
+            (narrow, wide, &TRAIL),
+            (40.0, wide, &TRAIL),
+        ] {
+            let output = render(MeasuredElsewhere {
+                child: sui_runtime::SingleChild::new(collapsing_trail(3)),
+                measured,
+                arranged,
+            });
+            assert_eq!(
+                drawn_labels(&output),
+                expected,
+                "measured in {measured}, arranged in {arranged}"
+            );
+        }
     }
 
     #[test]

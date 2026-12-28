@@ -17,10 +17,11 @@ use crate::{
     paint_theme_glow, paint_theme_shadow, resolve_luminance_role, resolve_widget_hdr_style,
     selection::{SelectionChange, SelectionClipboardBehavior, SelectionOwnerId, SelectionScope},
     text_align::{
-        HorizontalTextAlignmentMode, VerticalAlign, aligned_text_rect_for_layout,
-        aligned_text_rect_for_layout_with_mode, aligned_text_rect_for_text, alignment_fraction,
-        centered_line_baseline, paint_text, paint_text_line, paragraph_first_baseline,
-        paragraph_origin,
+        ElidedLine, Elision, FIT_TOLERANCE, HorizontalTextAlignmentMode, TextOverflow,
+        VerticalAlign, aligned_text_rect_for_layout, aligned_text_rect_for_layout_with_mode,
+        aligned_text_rect_for_text, alignment_fraction, centered_line_baseline,
+        measured_label_baseline, paint_measured_label, paint_text, paint_text_line,
+        paragraph_first_baseline, paragraph_origin,
     },
     text_command::TextCommand,
 };
@@ -44,8 +45,8 @@ use sui_runtime::{
 };
 use sui_scene::{LayerCompositionMode, LayerProperties, StrokeStyle};
 use sui_text::{
-    FontFeature, PersistentTextLayout, TextAlign, TextCursor, TextMeasurement, TextSelection,
-    TextStyle,
+    FontFeature, PersistentTextLayout, TextAlign, TextCursor, TextLayout, TextLayoutMetadata,
+    TextMeasurement, TextSelection, TextStyle,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2068,6 +2069,16 @@ impl Button {
             }
         }
     }
+
+    /// Whether the label has text on a line after its first. A line break
+    /// at its end, or before nothing but white space, adds a line and no
+    /// text.
+    fn label_has_later_text(&self) -> bool {
+        self.label
+            .split('\n')
+            .skip(1)
+            .any(|line| !line.trim().is_empty())
+    }
 }
 
 impl Widget for Button {
@@ -2175,16 +2186,36 @@ impl Widget for Button {
         if self.label.is_empty() {
             return None;
         }
-        let measurement = self
-            .label_layout
-            .as_ref()
-            .map(|layout| layout.layout().measurement())
-            .or(self.label_measurement)?;
-        let (_, slot, _) = self.button_content_rects(
+        let (_, slot, label_alignment) = self.button_content_rects(
             Rect::from_origin_size(Point::ZERO, size),
             self.resolved_padding(),
         );
-        Some(slot.y() + centered_line_baseline(ctx.window_id(), slot.height(), measurement))
+        // A label with text on several lines is wrapped in its slot, and its
+        // baseline is that of the first line paint draws there.
+        let wrapped = if self.label_has_later_text() {
+            measured_label_baseline(
+                ctx,
+                slot.size,
+                &self.label,
+                &self.resolved_text_style(),
+                label_alignment,
+            )
+        } else {
+            None
+        };
+        // Any other label reports the baseline of one line, centered.
+        let baseline = match wrapped {
+            Some(baseline) => baseline,
+            None => {
+                let measurement = self
+                    .label_layout
+                    .as_ref()
+                    .map(|layout| layout.layout().measurement())
+                    .or(self.label_measurement)?;
+                centered_line_baseline(ctx.window_id(), slot.height(), measurement)
+            }
+        };
+        Some(slot.y() + baseline)
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -2221,8 +2252,11 @@ impl Widget for Button {
             draw_icon_glyph(ctx, icon, icon_rect, visuals.label_color);
         }
         ctx.push_clip_rect(label_slot);
+        // An enabled button draws a label with text on one line as `measure`
+        // laid it out, placed by that line, and never wraps it.
         if self.is_enabled()
             && let Some(layout) = &self.label_layout
+            && !self.label_has_later_text()
         {
             let layout_rect = aligned_text_rect_for_layout_with_mode(
                 ctx,
@@ -2241,11 +2275,14 @@ impl Widget for Button {
             ctx.pop_clip();
             return;
         }
+        // A disabled button wraps its label in the slot. So does an enabled
+        // one whose label has text on several lines: placed by its first
+        // line, such a label lost its last line below the bottom edge.
         let paint_style = TextStyle {
             color: visuals.label_color,
             ..text_style
         };
-        paint_text(ctx, label_slot, &self.label, &paint_style, label_alignment);
+        paint_measured_label(ctx, label_slot, &self.label, &paint_style, label_alignment);
         ctx.pop_clip();
     }
 
@@ -8021,6 +8058,26 @@ impl Widget for Select {
 
 const PASSWORD_MASK: &str = "•";
 
+/// How far to the side of a press on a shortened value the pointer moves
+/// before it starts a selection: the distance a [`crate::Breadcrumb`] takes
+/// for a drag.
+const SHORTENED_PRESS_SLOP: f32 = 3.0;
+
+/// What a [`TextInput`] shows of a value too wide for it, and what that was
+/// fitted from.
+struct ShortenedValue {
+    line: ElidedLine,
+    /// The value as it is rendered, which `line` was fitted for.
+    text: String,
+    /// Which layout of the whole value `line` was fitted from. Laid out
+    /// again with another font or style, the value has another one.
+    whole: TextLayoutMetadata,
+    /// The width of the text area `line` was fitted to.
+    width: f32,
+    /// Which part of the value `line` leaves out.
+    elision: Elision,
+}
+
 /// A single-line text field. Text wider than the field scrolls sideways
 /// inside it, keeping the caret in view while the field has focus.
 pub struct TextInput {
@@ -8056,6 +8113,16 @@ pub struct TextInput {
     on_focus_change: Option<Box<dyn FnMut(bool)>>,
     on_focus_change_with_ctx: Option<Box<dyn FnMut(&mut EventCtx, bool)>>,
     preview: InteractionPreview,
+    text_overflow: Option<TextOverflow>,
+    elision: Option<Elision>,
+    /// Where a press landed on a shortened value. The whole value that then
+    /// shows may not have the pressed character under the pointer, so the
+    /// pointer selects nothing until it moves off this point.
+    press_anchor: Option<Point>,
+    /// The shortened value the last paint drew, and `None` where it drew
+    /// anything else. Events cannot shape text, so they read the place of a
+    /// press from what is on screen.
+    shortened: RefCell<Option<ShortenedValue>>,
 }
 
 impl TextInput {
@@ -8091,6 +8158,10 @@ impl TextInput {
             on_submit_with_ctx: None,
             on_focus_change: None,
             on_focus_change_with_ctx: None,
+            text_overflow: None,
+            elision: None,
+            press_anchor: None,
+            shortened: RefCell::new(None),
         }
     }
 
@@ -8190,6 +8261,28 @@ impl TextInput {
 
     pub fn leading_icon(mut self, icon: IconGlyph) -> Self {
         self.leading_icon = Some(icon);
+        self
+    }
+
+    /// Set what a value or placeholder too wide for the field does. It is
+    /// cut at the edge by default. With [`TextOverflow::Ellipsis`] the value
+    /// is shortened with "…" while the field is not focused; a focused field
+    /// shows and scrolls the whole value. A placeholder ends in "…", focused
+    /// or not, and never loses its start.
+    ///
+    /// Only the painted text changes. The value, the selection, the callbacks
+    /// and accessibility keep the whole text.
+    pub fn text_overflow(mut self, text_overflow: TextOverflow) -> Self {
+        self.text_overflow = Some(text_overflow);
+        self
+    }
+
+    /// Set which part of a value too wide for the field is left out: its end
+    /// by default. For a path, `.elision(Elision::PATH)` is all that is
+    /// needed. It turns on [`TextOverflow::Ellipsis`], unless
+    /// [`text_overflow`](Self::text_overflow) says otherwise, in either order.
+    pub fn elision(mut self, elision: Elision) -> Self {
+        self.elision = Some(elision);
         self
     }
 
@@ -8462,8 +8555,56 @@ impl TextInput {
         }
     }
 
+    /// What a value or placeholder too wide for the field does: what the
+    /// field was told, or an ellipsis where it was only told what to leave
+    /// out.
+    fn resolved_text_overflow(&self) -> TextOverflow {
+        self.text_overflow.unwrap_or(if self.elision.is_some() {
+            TextOverflow::Ellipsis
+        } else {
+            TextOverflow::Clip
+        })
+    }
+
+    /// Whether the field shows its value shortened in `bounds`, in place of
+    /// the whole value scrolled: where it is told to, has a value wider than
+    /// its text area, and nobody is editing it or dragging a selection in
+    /// it. A field that previews focus shows the whole value too.
+    ///
+    /// The text area is the field less its padding and icon, which a
+    /// rounding step can leave narrower than the text the field was measured
+    /// for, so a value at its natural width counts as fitting.
+    fn shows_shortened_value(&self, bounds: Rect) -> bool {
+        self.resolved_text_overflow() == TextOverflow::Ellipsis
+            && !self.focused
+            && !self.dragging_selection
+            && !self.preview.is_focused()
+            && !self.input_text().is_empty()
+            && self.display_layout.as_ref().is_some_and(|layout| {
+                layout.measurement().width > self.text_content_rect(bounds).width() + FIT_TOLERANCE
+            })
+    }
+
+    /// Whether the value on screen is the shortened one, which a press or a
+    /// drag then reads its place from. The last paint says so, unless the
+    /// value changed since.
+    fn shortened_value_is_shown(&self) -> bool {
+        self.shortened
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| shown.text == self.rendered_input_text())
+    }
+
     fn text_offset_at_position(&self, bounds: Rect, position: Point) -> usize {
         let content = self.text_content_rect(bounds);
+        if let Some(shown) = self.shortened.borrow().as_ref()
+            && shown.text == self.rendered_input_text()
+        {
+            // The shortened value starts at the left edge of the text area,
+            // whatever the whole value is scrolled to.
+            let rendered_offset = shown.line.source_offset_at(position.x - content.x());
+            return self.editor_offset(&self.input_text(), rendered_offset);
+        }
         let rendered_offset = self
             .input_layout
             .as_ref()
@@ -8525,6 +8666,7 @@ impl TextInput {
         extend: bool,
         ctx: &mut EventCtx,
     ) {
+        let on_shortened_value = self.shortened_value_is_shown();
         let offset = self.text_offset_at_position(bounds, position);
         let command = if extend {
             EditorCommand::SetSelection {
@@ -8539,7 +8681,39 @@ impl TextInput {
         };
         let result = self.editor.execute(command);
         self.apply_editor_result(ctx, result);
+        if on_shortened_value {
+            // The whole value shows next, in place of the shortened one.
+            // Scroll it so that the character at the caret is where the
+            // shortened value had it, as far as the scroll range allows.
+            // The letters then stay still under the pointer, wherever in
+            // one of them the press was.
+            let scroll = self.input_layout.as_ref().and_then(|layout| {
+                self.shortened.borrow().as_ref().and_then(|shown| {
+                    shown
+                        .line
+                        .scroll_to_keep(layout.layout(), self.display_caret_offset())
+                })
+            });
+            if let Some(scroll) = scroll {
+                self.editor.set_scroll(scroll, 0.0);
+            }
+            self.update_scroll(bounds, ctx.dpi(), true);
+        }
+        // Where that range moved the character away, the pointer rests on
+        // other text now, and must not select up to it by staying put.
+        self.press_anchor = on_shortened_value.then_some(position);
         self.caret.reset(ctx, self.focused, self.read_only);
+    }
+
+    /// Ends a selection drag. A field that never took the focus goes back to
+    /// its shortened value, which a drag shows whole.
+    fn end_selection_drag(&mut self, ctx: &mut EventCtx) {
+        self.dragging_selection = false;
+        self.press_anchor = None;
+        if self.resolved_text_overflow() == TextOverflow::Ellipsis {
+            ctx.request_paint();
+            ctx.request_semantics();
+        }
     }
 
     fn set_hovered(&mut self, hovered: bool, ctx: &mut EventCtx) {
@@ -8640,21 +8814,39 @@ impl Widget for TextInput {
         self.editor.sync_before_input();
         if !self.enabled.get() {
             // Disabled, the control takes no input, but it lets go of a
-            // pointer it captured while enabled.
+            // pointer it captured while enabled, and of the drag that
+            // pointer began.
             if let Event::Pointer(pointer) = event
-                && pointer.kind == PointerEventKind::Up
+                && matches!(
+                    pointer.kind,
+                    PointerEventKind::Up | PointerEventKind::Cancel
+                )
             {
-                ctx.release_pointer_capture(pointer.pointer_id);
+                if pointer.kind == PointerEventKind::Up {
+                    ctx.release_pointer_capture(pointer.pointer_id);
+                }
+                if self.dragging_selection {
+                    self.end_selection_drag(ctx);
+                }
             }
             return;
         }
         match event {
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Move => {
                 self.set_hovered(ctx.bounds().contains(pointer.position), ctx);
+                // After a press on a shortened value, the pointer selects
+                // nothing until it moves off the press. From then on it
+                // selects up to the character on screen under it, as in any
+                // drag.
+                let resting = self.press_anchor.is_some_and(|anchor| {
+                    (pointer.position.x - anchor.x).abs() <= SHORTENED_PRESS_SLOP
+                });
                 if self.dragging_selection
                     && ctx.phase() != EventPhase::Capture
                     && pointer.buttons.contains(PointerButton::Primary)
+                    && !resting
                 {
+                    self.press_anchor = None;
                     let offset = self.text_offset_at_position(ctx.bounds(), pointer.position);
                     let anchor = self.editor.selection().anchor.utf8_offset;
                     let result = self.editor.execute(EditorCommand::SetSelection {
@@ -8693,13 +8885,13 @@ impl Widget for TextInput {
                     && pointer.button == Some(PointerButton::Primary)
                     && self.dragging_selection =>
             {
-                self.dragging_selection = false;
+                self.end_selection_drag(ctx);
                 ctx.release_pointer_capture(pointer.pointer_id);
                 ctx.set_handled();
             }
             Event::Pointer(pointer) if pointer.kind == PointerEventKind::Cancel => {
                 if self.dragging_selection {
-                    self.dragging_selection = false;
+                    self.end_selection_drag(ctx);
                     ctx.release_pointer_capture(pointer.pointer_id);
                 }
             }
@@ -8903,6 +9095,11 @@ impl Widget for TextInput {
             ctx.request_paint();
             ctx.request_semantics();
         }
+        if self.resolved_text_overflow() == TextOverflow::Ellipsis {
+            // Another width can shorten the value or show it whole, and
+            // accessibility reports which.
+            ctx.request_semantics();
+        }
     }
 
     fn paint(&self, ctx: &mut PaintCtx) {
@@ -8958,36 +9155,103 @@ impl Widget for TextInput {
             );
             draw_icon_glyph(ctx, icon, icon_rect, icon_color);
         }
+        // What the field shows of a value too wide for it. Events read it
+        // back, so it is kept only where it is what this paint draws.
+        let mut shortened = None;
+        if let Some(layout) = &self.display_layout
+            && self.shows_shortened_value(ctx.bounds())
+        {
+            let whole = layout.metadata();
+            let width = content_rect.width();
+            let elision = self.elision.unwrap_or_default();
+            shortened = self
+                .shortened
+                .take()
+                .filter(|shown| {
+                    shown.text == display_text
+                        && shown.whole == whole
+                        && shown.width == width
+                        && shown.elision == elision
+                })
+                .or_else(|| {
+                    let style = layout.style();
+                    Some(ShortenedValue {
+                        line: ElidedLine::with_elision(ctx, &display_text, style, width, elision),
+                        text: display_text.clone(),
+                        whole,
+                        width,
+                        elision,
+                    })
+                })
+                .filter(|shown| shown.line.layout().is_some());
+        }
         ctx.push_clip_rect(content_rect);
         if let Some(layout) = &self.display_layout {
             let layout_rect =
                 self.single_line_layout_rect(ctx, content_rect, layout, layout.style().line_height);
-            // Entered text scrolls with the caret, and its advances line up
-            // with it. The placeholder never scrolls, so its ink starts at
-            // the content edge.
-            let layout_x = if placeholder {
-                layout_rect.x() - layout.measurement().bounds.x()
+            let color = if self.enabled.get() {
+                layout.style().color
             } else {
-                self.text_x(content_rect)
+                theme.palette.text_disabled
             };
-            let layout_origin = Point::new(layout_x, layout_rect.y());
-            if !placeholder {
-                let input = self.input_text();
-                let selection = self.rendered_selection_range(&input);
-                if !selection.is_empty() {
-                    for rect in layout.selection_rects(selection) {
-                        ctx.fill_rect(rect.translate(layout_origin.to_vector()), palette.selection);
+            // Where a line that stands in for the whole text goes, to sit on
+            // the baseline of that text.
+            let fitted_origin = |fitted: &TextLayout, x: f32| {
+                let baseline =
+                    |layout: &TextLayout| layout.lines().first().map_or(0.0, |line| line.baseline);
+                Point::new(x, layout_rect.y() + baseline(layout) - baseline(fitted))
+            };
+            // A placeholder too wide for the field ends in "…", whoever has
+            // the focus.
+            let placeholder_line = (placeholder
+                && self.resolved_text_overflow() == TextOverflow::Ellipsis
+                && layout.measurement().width > content_rect.width() + FIT_TOLERANCE)
+                .then(|| ElidedLine::new(ctx, &display_text, layout.style(), content_rect.width()));
+            if let Some(fitted) = shortened.as_ref().and_then(|shown| shown.line.layout()) {
+                // The shortened value starts where the whole one does when
+                // the field takes the focus: at the content edge, by its
+                // advances. Its first letter then stays in place, and a
+                // press reads the same origin. A selection is not painted
+                // over it.
+                let origin = fitted_origin(fitted, content_rect.x());
+                ctx.draw_text_layout_with_color(origin, fitted, color);
+            } else if let Some(fitted) = placeholder_line.as_ref().and_then(ElidedLine::layout) {
+                // Like the whole placeholder, its ink starts at the content
+                // edge.
+                let origin =
+                    fitted_origin(fitted, layout_rect.x() - fitted.measurement().bounds.x());
+                ctx.draw_text_layout_with_color(origin, fitted, color);
+            } else {
+                // Entered text scrolls with the caret, and its advances line
+                // up with it. The placeholder never scrolls, so its ink
+                // starts at the content edge.
+                let layout_x = if placeholder {
+                    layout_rect.x() - layout.measurement().bounds.x()
+                } else {
+                    self.text_x(content_rect)
+                };
+                let layout_origin = Point::new(layout_x, layout_rect.y());
+                if !placeholder {
+                    let input = self.input_text();
+                    let selection = self.rendered_selection_range(&input);
+                    if !selection.is_empty() {
+                        for rect in layout.selection_rects(selection) {
+                            ctx.fill_rect(
+                                rect.translate(layout_origin.to_vector()),
+                                palette.selection,
+                            );
+                        }
                     }
                 }
-            }
-            if self.enabled.get() {
-                ctx.draw_persistent_text_layout(layout_origin, layout);
-            } else {
-                ctx.draw_persistent_text_layout_with_color(
-                    layout_origin,
-                    layout,
-                    theme.palette.text_disabled,
-                );
+                if self.enabled.get() {
+                    ctx.draw_persistent_text_layout(layout_origin, layout);
+                } else {
+                    ctx.draw_persistent_text_layout_with_color(
+                        layout_origin,
+                        layout,
+                        theme.palette.text_disabled,
+                    );
+                }
             }
         } else {
             let display_style = if placeholder {
@@ -9006,6 +9270,7 @@ impl Widget for TextInput {
             );
         }
         ctx.pop_clip();
+        *self.shortened.borrow_mut() = shortened;
 
         if self.focused && !self.read_only {
             let caret_width = self.caret_width(ctx.dpi());
@@ -9079,7 +9344,13 @@ impl Widget for TextInput {
             multiline: false,
             password: self.password,
             readonly: self.read_only,
-            scroll_x: self.editor.scroll_x(),
+            // A shortened value starts at the content edge, wherever the
+            // whole one is scrolled to.
+            scroll_x: if self.shows_shortened_value(ctx.bounds()) {
+                0.0
+            } else {
+                self.editor.scroll_x()
+            },
             scroll_y: 0.0,
         });
         node.state.disabled = !self.enabled.get();

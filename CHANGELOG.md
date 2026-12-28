@@ -26,6 +26,49 @@ Versioning, with the usual expectation that the API may change during the
   Plain digits prefer text fonts during fallback, and the renderer can
   now draw layered COLR v1 emoji.
 
+### Widgets
+
+- `Breadcrumb::overflow(BreadcrumbOverflow::CollapseStart)` shows whole items
+  only, with one "…" for those that do not fit. It activates the nearest item
+  left out. Trails still scroll by default.
+- `TextInput::text_overflow(TextOverflow::Ellipsis)` shortens a long value
+  with "…" while the field is not focused. `TextInput::elision(Elision::PATH)`
+  keeps the end of a path, as in "…/assets/images". Editing and accessibility
+  keep the whole value.
+
+### Custom widgets
+
+- `ElidedLine::with_elision` can leave out the start of a text up to a
+  separator you choose.
+
+### Fixed
+
+- `Breadcrumb`, `TabBar`, `Tabs`, `Tooltip` and disabled buttons no longer
+  lose the last letter or word of a label at some text sizes.
+- `Breadcrumb` labels follow the theme's `breadcrumb_item_padding`. A padding
+  under 8 px no longer cuts them short, and in the touch density they move
+  2 px to the right.
+- An enabled `Button` whose label has text on several lines shows all of
+  them, as a disabled one does. It was placed by its first line, which cut
+  the last one off. A button with such a label reports the baseline of its
+  first line.
+- Text of two lines keeps both in a rect that is a rounding step lower than
+  the lines, as the label of a button is at some line heights. `paint_text`
+  and `Paragraph` centered the first line there and cut the second off.
+- A label shortened with "…" keeps its first character wherever that and "…"
+  fit. It showed "…" alone where the two kern and so take less room together.
+  This holds for `SegmentedControl`, `BrowserTabBar` and action tiles with
+  `TextOverflow::Ellipsis`, for `paint_text_line_elided` and for `ElidedLine`.
+- A label shortened with "…" keeps the direction of the whole text, in the
+  same widgets. What is left of a title that starts with digits and goes on
+  in Hebrew ran left to right.
+- A line that is not wrapped keeps digits that come before Hebrew or Arabic
+  text, as in "2024 תמונות". In 0.9.0 menus, links, single-line labels and
+  other text painted on one line lost them, and so did a `TextSurface` that
+  does not wrap.
+- A `TextInput` that is disabled while a selection is dragged in it ends the
+  drag when the button is released.
+
 ## [0.9.0] - 2026-12-26
 
 SUI 0.9.0 adds custom WGSL drawing, shader effects on live widgets and

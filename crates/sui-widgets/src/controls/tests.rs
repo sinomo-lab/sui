@@ -16,6 +16,7 @@ use crate::{
 use crate::{
     containers::{Align, SizedBox, Stack},
     selection::SelectionScope,
+    text_align::{Elision, TextOverflow},
     text_command::{TEXT_COMMAND, TextCommand},
 };
 use sui_core::{
@@ -2703,6 +2704,242 @@ fn draws_text_in(output: &RenderOutput, color: Color) -> bool {
 }
 
 #[test]
+fn a_disabled_button_draws_its_label_as_an_enabled_one_does() {
+    // A button is as wide as its label and its padding. A disabled one lays
+    // the label out again in what is left when the padding comes off, where
+    // a rounding step must not wrap it.
+    const LABEL: &str = "Export all selected layers";
+    for icon in [false, true] {
+        // Sizes off the eighths of a pixel, where label widths use every bit.
+        for step in 0..120 {
+            let mut theme = DefaultTheme::default();
+            let size = 9.0 + step as f32 * 0.13;
+            theme.typography.body_font_size = size;
+            let drawn = |enabled: bool| {
+                let mut button = Button::new(LABEL).theme(theme).enabled(enabled);
+                if icon {
+                    button = button.icon(IconGlyph::Search);
+                }
+                let output = render(button);
+                (
+                    shaped_text_origin_for(&output, LABEL),
+                    shaped_text_layout_for(&output, LABEL).lines().len(),
+                    text_run_for(&output, LABEL).style.color,
+                )
+            };
+            let (origin, lines, color) = drawn(true);
+            let (disabled_origin, disabled_lines, disabled_color) = drawn(false);
+            let case = format!("at {size} px, icon: {icon}");
+            assert_eq!(lines, 1, "{case}");
+            assert_eq!(disabled_lines, 1, "{case}");
+            assert_eq!(disabled_origin, origin, "{case}");
+            assert_ne!(disabled_color, color, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_button_label_with_a_line_break_shows_all_its_lines() {
+    const LABEL: &str = "Export\nall selected layers";
+    for icon in [false, true] {
+        // Where the label is drawn, the slot it is clipped to, the top and
+        // bottom of each of its lines, and the middle of each from left to
+        // right.
+        let drawn = |enabled: bool| {
+            let mut button = Button::new(LABEL).enabled(enabled);
+            if icon {
+                button = button.icon(IconGlyph::Search);
+            }
+            let output = render(button);
+            let origin = shaped_text_origin_for(&output, LABEL);
+            let layout = shaped_text_layout_for(&output, LABEL);
+            let lines = layout
+                .lines()
+                .iter()
+                .map(|line| (origin.y + line.rect.y(), origin.y + line.rect.max_y()))
+                .collect::<Vec<_>>();
+            let middles = layout
+                .lines()
+                .iter()
+                .map(|line| {
+                    let clusters = &layout.clusters()[line.cluster_range.clone()];
+                    let left = clusters.iter().map(|cluster| cluster.rect.x());
+                    let right = clusters.iter().map(|cluster| cluster.rect.max_x());
+                    origin.x
+                        + (left.fold(f32::INFINITY, f32::min)
+                            + right.fold(f32::NEG_INFINITY, f32::max))
+                            * 0.5
+                })
+                .collect::<Vec<_>>();
+            (origin, draw_clip_rect_for(&output, LABEL), lines, middles)
+        };
+        let (origin, slot, lines, middles) = drawn(true);
+        let case = format!("icon: {icon}");
+        assert_eq!(lines.len(), 2, "{case}");
+        // The button is as tall as its two lines, and both are inside it.
+        for (top, bottom) in &lines {
+            assert!(
+                *top >= slot.y() - 0.01 && *bottom <= slot.max_y() + 0.01,
+                "{case}: a line from {top} to {bottom} in {slot:?}"
+            );
+        }
+        // The lines are centered as a block.
+        assert_close(
+            (lines[0].0 + lines[1].1) * 0.5,
+            super::rect_center(slot).y,
+            "the middle of the two lines",
+        );
+        // Beside an icon the lines start at the same place. Without one,
+        // each line is centered in the button.
+        if !icon {
+            for middle in &middles {
+                assert_close(*middle, super::rect_center(slot).x, "the middle of a line");
+            }
+        }
+        // A disabled button draws them where an enabled one does.
+        let (disabled_origin, disabled_slot, disabled_lines, disabled_middles) = drawn(false);
+        assert_eq!(disabled_origin, origin, "{case}");
+        assert_eq!(disabled_slot, slot, "{case}");
+        assert_eq!(disabled_lines, lines, "{case}");
+        assert_eq!(disabled_middles, middles, "{case}");
+    }
+}
+
+#[test]
+fn a_button_label_with_a_line_break_shows_all_its_lines_at_every_line_height() {
+    // The slot is the button less its padding, which can come out a few
+    // millionths lower than the two lines the button was measured for. That
+    // must not put the second line below the bottom edge.
+    const LABEL: &str = "Export\nall layers";
+    let theme = DefaultTheme::comfortable();
+    // Line heights that are no whole numbers: 15.6 for 12 px text is one
+    // that came out too low.
+    for size in 9..=24 {
+        let size = size as f32;
+        for factor in [1.2, 1.3, 1.45] {
+            let style = TextStyle {
+                font_size: size,
+                line_height: size * factor,
+                ..theme.button_text_style()
+            };
+            for enabled in [true, false] {
+                let output = render(
+                    Button::new(LABEL)
+                        .theme(theme)
+                        .text_style(style.clone())
+                        .min_height(0.0)
+                        .enabled(enabled),
+                );
+                let case = format!(
+                    "{size} px with lines {} high, enabled: {enabled}",
+                    style.line_height
+                );
+                let origin = shaped_text_origin_for(&output, LABEL);
+                let slot = draw_clip_rect_for(&output, LABEL);
+                let layout = shaped_text_layout_for(&output, LABEL);
+                assert_eq!(layout.lines().len(), 2, "{case}");
+                for line in layout.lines() {
+                    let (top, bottom) = (origin.y + line.rect.y(), origin.y + line.rect.max_y());
+                    assert!(
+                        top >= slot.y() - 0.01 && bottom <= slot.max_y() + 0.01,
+                        "{case}: a line from {top} to {bottom} in {slot:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A root that gives a button a size of its choice and notes the first
+/// baseline the button reports for it.
+struct BaselineOfButton {
+    button: Button,
+    width: Option<f32>,
+    height: Option<f32>,
+    reported: Rc<Cell<Option<f32>>>,
+}
+
+impl Widget for BaselineOfButton {
+    fn measure(&mut self, ctx: &mut MeasureCtx, _constraints: Constraints) -> Size {
+        let size = self.button.measure(
+            ctx,
+            Constraints::new(
+                Size::new(self.width.unwrap_or(0.0), self.height.unwrap_or(0.0)),
+                Size::new(
+                    self.width.unwrap_or(f32::INFINITY),
+                    self.height.unwrap_or(f32::INFINITY),
+                ),
+            ),
+        );
+        self.reported.set(self.button.first_baseline(ctx, size));
+        size
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.button.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.button.paint(ctx);
+    }
+}
+
+#[test]
+fn a_button_reports_the_baseline_of_the_first_line_it_draws() {
+    const ONE: &str = "Export";
+    const TWO: &str = "Export\nall selected layers";
+    // A line break at the end adds a line with no text on it.
+    const ENDS_IN_BREAK: &str = "Save\n";
+    // The label, the width and height the button is given where they are not
+    // its own, and whether a disabled button is in the table as well.
+    let cases = [
+        (ONE, None, None, true),
+        (ONE, None, Some(96.0), true),
+        (TWO, None, None, true),
+        (TWO, None, Some(140.0), true),
+        // Narrower than its label, which wraps it to three lines.
+        (TWO, Some(110.0), None, true),
+        (TWO, Some(110.0), Some(140.0), true),
+        // An enabled button draws this label by its one line of text. A
+        // disabled one draws both lines as a block and reports the baseline
+        // of one centered line, as it did in 0.9.0.
+        (ENDS_IN_BREAK, None, None, false),
+        (ENDS_IN_BREAK, None, Some(96.0), false),
+    ];
+    for (label, width, height, disabled_too) in cases {
+        for icon in [false, true] {
+            for enabled in [true, false] {
+                if !enabled && !disabled_too {
+                    continue;
+                }
+                let mut button = Button::new(label).enabled(enabled);
+                if icon {
+                    button = button.icon(IconGlyph::Search);
+                }
+                let reported = Rc::new(Cell::new(None));
+                let output = render(BaselineOfButton {
+                    button,
+                    width,
+                    height,
+                    reported: Rc::clone(&reported),
+                });
+                let case = format!(
+                    "{label:?} in {width:?} by {height:?}, enabled: {enabled}, icon: {icon}"
+                );
+                let reported = reported
+                    .get()
+                    .unwrap_or_else(|| panic!("{case}: a baseline"));
+                let drawn = drawn_baseline(&output, label);
+                assert!(
+                    (reported - drawn).abs() < 0.01,
+                    "{case}: reports {reported} and draws its first line at {drawn}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_disabled_text_field_cannot_take_focus() -> Result<()> {
     let (mut runtime, window_id) = build_runtime(TextInput::new("Name").enabled(false));
     let _ = runtime.render(window_id)?;
@@ -5297,6 +5534,1447 @@ fn unfocused_text_input_shows_the_start_of_a_long_value() -> Result<()> {
         text_input_content(&output).x(),
         "text origin",
     );
+    Ok(())
+}
+
+const LONG_PATH: &str = "/services/website/assets/images";
+const ELLIPSIS: &str = "\u{2026}";
+
+/// The width `text` takes in the default theme's body style.
+fn body_text_width(text: &str) -> f32 {
+    let style = DefaultTheme::default().body_text_style();
+    TextSystem::new()
+        .shape_text(
+            text.to_string(),
+            Size::new(f32::INFINITY, style.line_height),
+            style,
+            &FontRegistry::new(),
+        )
+        .expect("text should shape")
+        .measurement()
+        .width
+}
+
+/// The text a frame with one text input and nothing else that draws text
+/// shows in it.
+fn shown_text(output: &RenderOutput) -> String {
+    let mut texts = Vec::new();
+    output.frame.scene.visit_commands(&mut |command| {
+        if let SceneCommand::DrawShapedText(run) = command
+            && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+        {
+            texts.push(layout.text().to_string());
+        }
+    });
+    let [text] = &texts[..] else {
+        panic!("one text is drawn: {texts:?}");
+    };
+    text.clone()
+}
+
+/// Where the baseline of the drawn `text` is.
+fn drawn_baseline(output: &RenderOutput, text: &str) -> f32 {
+    shaped_text_origin_for(output, text).y
+        + shaped_text_layout_for(output, text).lines()[0].baseline
+}
+
+/// Check that `shown` is `path` with its start left out to fit `room`: "…"
+/// and the longest end of the path that starts at a separator and fits.
+fn assert_end_of_path(shown: &str, path: &str, room: f32) {
+    let end = shown
+        .strip_prefix(ELLIPSIS)
+        .unwrap_or_else(|| panic!("{shown:?} starts with an ellipsis"));
+    assert!(
+        path.ends_with(end) && end.starts_with('/') && end.len() < path.len(),
+        "{shown:?} shows an end of {path:?}"
+    );
+    assert!(
+        body_text_width(shown) <= room + 0.01,
+        "{shown:?} fits {room}"
+    );
+    let longer = path[..path.len() - end.len()]
+        .rfind('/')
+        .filter(|&start| start > 0)
+        .map(|start| format!("{ELLIPSIS}{}", &path[start..]));
+    if let Some(longer) = longer {
+        assert!(
+            body_text_width(&longer) > room,
+            "{longer:?} does not fit {room}, or {shown:?} would not be shown"
+        );
+    }
+}
+
+/// A field for [`LONG_PATH`] that shows the end of a path too wide for it.
+fn path_input() -> TextInput {
+    TextInput::new("Folder")
+        .value(LONG_PATH)
+        .elision(Elision::PATH)
+}
+
+/// A column with `field` in a box `width` wide over a button that takes the
+/// focus from it.
+fn field_and_button(width: f32, field: TextInput) -> (Runtime, sui_core::WindowId) {
+    build_runtime(
+        Stack::vertical()
+            .with_child(SizedBox::new().width(width).child(field))
+            .with_child(Button::new("Elsewhere")),
+    )
+}
+
+/// Presses the button under the field, which takes the focus.
+fn press_button(runtime: &mut Runtime, window_id: sui_core::WindowId) -> Result<()> {
+    let output = runtime.render(window_id)?;
+    let button = output
+        .semantics
+        .iter()
+        .find(|node| node.role == SemanticsRole::Button)
+        .expect("button semantics")
+        .bounds;
+    click(runtime, window_id, super::rect_center(button))
+}
+
+fn editable(output: &RenderOutput) -> sui_core::EditableTextSemantics {
+    text_input_semantics(output)
+        .editable_text
+        .clone()
+        .expect("text input should expose editable semantics")
+}
+
+fn select_range(
+    runtime: &mut Runtime,
+    window_id: sui_core::WindowId,
+    start: usize,
+    end: usize,
+) -> Result<()> {
+    let field = text_input_semantics(&runtime.render(window_id)?).id;
+    runtime.handle_semantics_action(
+        window_id,
+        field,
+        SemanticsActionRequest::SetSelection(SemanticsTextRange::new(start, end)),
+    )?;
+    Ok(())
+}
+
+/// The x of the place before the byte `offset` of the drawn `text`.
+fn drawn_x(output: &RenderOutput, text: &str, offset: usize) -> f32 {
+    shaped_text_origin_for(output, text).x
+        + shaped_text_layout_for(output, text).caret_rect(offset).x()
+}
+
+#[test]
+fn an_unfocused_text_input_shortens_a_long_value() -> Result<()> {
+    let theme = DefaultTheme::default();
+
+    // Cut at its end, with an ellipsis and nothing else said.
+    let (mut runtime, window_id) = narrow_text_input(
+        TextInput::new("Name")
+            .value(LONG_TEXT)
+            .text_overflow(TextOverflow::Ellipsis),
+    );
+    let output = runtime.render(window_id)?;
+    let content = text_input_content(&output);
+    let shown = shown_text(&output);
+    let start = shown
+        .strip_suffix(ELLIPSIS)
+        .unwrap_or_else(|| panic!("{shown:?} ends in an ellipsis"));
+    assert!(
+        !start.is_empty() && LONG_TEXT.starts_with(start),
+        "{shown:?}"
+    );
+    assert!(
+        body_text_width(&shown) <= content.width() + 0.01,
+        "{shown:?}"
+    );
+    // One more letter would not have fitted.
+    let rest = &LONG_TEXT[start.len()..];
+    let next = rest.len() - rest.trim_start().len() + 1;
+    let more = format!("{}{ELLIPSIS}", &LONG_TEXT[..start.len() + next]);
+    assert!(body_text_width(&more) > content.width(), "{more:?}");
+    assert_close(
+        shaped_text_origin_for(&output, &shown).x,
+        content.x(),
+        "a shortened value starts at the content edge",
+    );
+    assert_rect_approx_eq(draw_clip_rect_for(&output, &shown), content);
+    assert_eq!(
+        text_input_semantics(&output).value,
+        Some(SemanticsValue::Text(LONG_TEXT.to_string()))
+    );
+
+    // From its start, in every look a field has. Each with what it keeps
+    // free on the left and on the right of its text, and its text color.
+    let padding = theme.metrics.text_input_padding;
+    let own = TestPadding {
+        left: 4.0,
+        top: 4.0,
+        right: 30.0,
+        bottom: 4.0,
+    };
+    let disabled = theme.for_disabled_control().palette.text_disabled;
+    for (case, field, left, right, color) in [
+        (
+            "plain",
+            path_input(),
+            padding.left,
+            padding.right,
+            theme.palette.text,
+        ),
+        (
+            "with an icon",
+            path_input().leading_icon(IconGlyph::Search),
+            padding.left + 24.0,
+            padding.right,
+            theme.palette.text,
+        ),
+        (
+            "with its own padding",
+            path_input().padding(own),
+            own.left,
+            own.right,
+            theme.palette.text,
+        ),
+        (
+            "read only",
+            path_input().read_only(true),
+            padding.left,
+            padding.right,
+            theme.palette.text_muted,
+        ),
+        (
+            "disabled",
+            path_input().enabled(false),
+            padding.left,
+            padding.right,
+            disabled,
+        ),
+    ] {
+        let (mut runtime, window_id) = narrow_text_input(field);
+        let output = runtime.render(window_id)?;
+        let bounds = text_input_semantics(&output).bounds;
+        let shown = shown_text(&output);
+        assert_end_of_path(&shown, LONG_PATH, bounds.width() - left - right);
+        assert_close(
+            shaped_text_origin_for(&output, &shown).x,
+            bounds.x() + left,
+            case,
+        );
+        assert_color_approx_eq(text_run_for(&output, &shown).style.color, color);
+        assert_eq!(
+            text_input_semantics(&output).value,
+            Some(SemanticsValue::Text(LONG_PATH.to_string())),
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn elision_alone_shortens_and_an_explicit_clip_wins() {
+    let shown = |field: TextInput| {
+        let (mut runtime, window_id) = narrow_text_input(field);
+        shown_text(&runtime.render(window_id).unwrap())
+    };
+    let field = || TextInput::new("Folder").value(LONG_PATH);
+
+    // A field cuts its value at the edge unless told otherwise.
+    assert_eq!(shown(field()), LONG_PATH);
+    assert_eq!(shown(field().text_overflow(TextOverflow::Clip)), LONG_PATH);
+
+    // What to leave out is enough to have it left out.
+    let end = shown(field().elision(Elision::PATH));
+    assert!(end.starts_with(&format!("{ELLIPSIS}/")), "{end:?}");
+    assert_eq!(
+        shown(
+            field()
+                .elision(Elision::PATH)
+                .text_overflow(TextOverflow::Ellipsis)
+        ),
+        end
+    );
+    assert_eq!(
+        shown(
+            field()
+                .text_overflow(TextOverflow::Ellipsis)
+                .elision(Elision::PATH)
+        ),
+        end
+    );
+
+    // An ellipsis alone leaves out the end, as an elision that says so does.
+    let start = shown(field().text_overflow(TextOverflow::Ellipsis));
+    assert!(
+        start.starts_with("/services") && start.ends_with(ELLIPSIS),
+        "{start:?}"
+    );
+    assert_eq!(shown(field().elision(Elision::END)), start);
+
+    // A field that previews the focus shows what a focused one does, and
+    // one that previews a pointer what a field at rest does.
+    assert_eq!(
+        shown(
+            field()
+                .elision(Elision::PATH)
+                .interaction_preview(InteractionPreview::Focused)
+        ),
+        LONG_PATH
+    );
+    assert_eq!(
+        shown(
+            field()
+                .elision(Elision::PATH)
+                .interaction_preview(InteractionPreview::Hovered)
+        ),
+        end
+    );
+
+    // A field told to cut at the edge does, whichever was said first.
+    assert_eq!(
+        shown(
+            field()
+                .elision(Elision::PATH)
+                .text_overflow(TextOverflow::Clip)
+        ),
+        LONG_PATH
+    );
+    assert_eq!(
+        shown(
+            field()
+                .text_overflow(TextOverflow::Clip)
+                .elision(Elision::PATH)
+        ),
+        LONG_PATH
+    );
+}
+
+#[test]
+fn a_focused_text_input_shows_its_whole_value() -> Result<()> {
+    let (mut runtime, window_id) =
+        field_and_button(160.0, TextInput::new("Folder").elision(Elision::PATH));
+    let shown = |runtime: &mut Runtime| -> Result<String> {
+        let output = runtime.render(window_id)?;
+        let mut texts = Vec::new();
+        output.frame.scene.visit_commands(&mut |command| {
+            if let SceneCommand::DrawShapedText(run) = command
+                && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+                && layout.text() != "Elsewhere"
+            {
+                texts.push(layout.text().to_string());
+            }
+        });
+        Ok(texts.concat())
+    };
+
+    // Typed, the value scrolls with its caret, whole.
+    focus_text_input(&mut runtime, window_id)?;
+    type_text(&mut runtime, window_id, LONG_PATH)?;
+    assert_eq!(shown(&mut runtime)?, LONG_PATH);
+    assert!(text_input_scroll_x(&runtime.render(window_id)?) > 0.0);
+
+    // So does a composition, which only a focused field has.
+    let preedit = "\u{306b}\u{307b}\u{3093}\u{3054}";
+    runtime.handle_event(window_id, Event::Ime(ImeEvent::CompositionStart))?;
+    runtime.handle_event(
+        window_id,
+        Event::Ime(ImeEvent::CompositionUpdate {
+            text: preedit.to_string(),
+            cursor_range: Some(preedit.len()..preedit.len()),
+        }),
+    )?;
+    assert_eq!(shown(&mut runtime)?, format!("{LONG_PATH}{preedit}"));
+
+    // Without the focus the field shows the end of the path it holds.
+    press_button(&mut runtime, window_id)?;
+    let output = runtime.render(window_id)?;
+    assert!(!text_input_semantics(&output).state.focused);
+    assert_eq!(
+        text_input_semantics(&output).value,
+        Some(SemanticsValue::Text(LONG_PATH.to_string()))
+    );
+    let end = shown(&mut runtime)?;
+    assert_end_of_path(&end, LONG_PATH, text_input_content(&output).width());
+
+    // And with it again, all of it.
+    runtime.handle_event(window_id, shift_key("Tab"))?;
+    let output = runtime.render(window_id)?;
+    assert!(text_input_semantics(&output).state.focused);
+    assert_eq!(shown(&mut runtime)?, LONG_PATH);
+
+    // A window that loses the focus takes it from its widgets.
+    runtime.handle_event(window_id, Event::Window(WindowEvent::Focused(false)))?;
+    let output = runtime.render(window_id)?;
+    assert!(!text_input_semantics(&output).state.focused);
+    assert_eq!(shown(&mut runtime)?, end);
+    Ok(())
+}
+
+#[test]
+fn a_value_at_its_natural_width_is_not_shortened() -> Result<()> {
+    // A field is as wide as its value, its icon and its padding, and its
+    // text area is what is left when icon and padding come off again. A
+    // rounding step can leave that narrower than the value, which fits all
+    // the same.
+    const PATH: &str = "/services/website/assets/images/2026/originals";
+    // Sizes off the eighths of a pixel, where text widths use every bit.
+    for step in 0..120 {
+        let mut theme = DefaultTheme::default();
+        let size = 9.0 + step as f32 * 0.13;
+        theme.typography.body_font_size = size;
+        let (mut runtime, window_id) = build_runtime(
+            Stack::vertical()
+                .with_child(
+                    TextInput::new("Folder")
+                        .theme(theme)
+                        .value(PATH)
+                        .leading_icon(IconGlyph::Search)
+                        .elision(Elision::PATH),
+                )
+                .with_child(Button::new("Elsewhere")),
+        );
+        let output = runtime.render(window_id)?;
+        assert_eq!(
+            shaped_text_layout_for(&output, PATH).text(),
+            PATH,
+            "at {size} px"
+        );
+
+        // It is the whole value that is shown, not a line fitted to the
+        // field that happens to keep all of it: without the focus its
+        // selection is painted, and it is where the field was scrolled to,
+        // not at the edge.
+        focus_text_input(&mut runtime, window_id)?;
+        runtime.handle_event(window_id, key_without_text("End"))?;
+        let scrolled = text_input_scroll_x(&runtime.render(window_id)?);
+        assert!(scrolled > 0.0, "the caret behind the value needs room");
+        press_button(&mut runtime, window_id)?;
+        select_range(&mut runtime, window_id, 1, 9)?;
+        let output = runtime.render(window_id)?;
+        assert!(!text_input_semantics(&output).state.focused);
+        assert_eq!(text_input_scroll_x(&output), scrolled, "at {size} px");
+        assert_eq!(
+            solid_fill_rects(&output, theme.palette.selection).len(),
+            1,
+            "at {size} px"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn focusing_a_text_input_keeps_its_first_letter_in_place() -> Result<()> {
+    let (mut runtime, window_id) = narrow_text_input(
+        TextInput::new("Name")
+            .value(LONG_TEXT)
+            .text_overflow(TextOverflow::Ellipsis),
+    );
+    // With the caret at the start, the focus has nothing to scroll to.
+    select_range(&mut runtime, window_id, 0, 0)?;
+    let output = runtime.render(window_id)?;
+    let shown = shown_text(&output);
+    assert!(shown.ends_with(ELLIPSIS), "{shown:?}");
+    let x = shaped_text_origin_for(&output, &shown).x;
+    let baseline = drawn_baseline(&output, &shown);
+
+    runtime.handle_event(window_id, key_without_text("Tab"))?;
+    let output = runtime.render(window_id)?;
+    assert!(text_input_semantics(&output).state.focused);
+    assert_eq!(shown_text(&output), LONG_TEXT);
+    assert_close(
+        shaped_text_origin_for(&output, LONG_TEXT).x,
+        x,
+        "the first letter stays where it was",
+    );
+    assert_close(
+        drawn_baseline(&output, LONG_TEXT),
+        baseline,
+        "the line stays where it was",
+    );
+    Ok(())
+}
+
+/// A field for [`LONG_PATH`] whose text area is as wide as `shown` and half
+/// a pixel more, so it shows that.
+fn field_that_shows(shown: &str) -> Result<(Runtime, sui_core::WindowId, RenderOutput)> {
+    let padding = DefaultTheme::default().metrics.text_input_padding;
+    let width = padding.left + padding.right + body_text_width(shown) + 0.5;
+    let (mut runtime, window_id) = field_and_button(width, path_input());
+    let output = runtime.render(window_id)?;
+    Ok((runtime, window_id, output))
+}
+
+/// The texts a frame draws, without the label of the button.
+fn field_text(output: &RenderOutput) -> String {
+    let mut texts = Vec::new();
+    output.frame.scene.visit_commands(&mut |command| {
+        if let SceneCommand::DrawShapedText(run) = command
+            && let Some(layout) = run.resolve(output.frame.text_layout_registry.as_ref())
+            && layout.text() != "Elsewhere"
+        {
+            texts.push(layout.text().to_string());
+        }
+    });
+    let [text] = &texts[..] else {
+        panic!("the field draws one text: {texts:?}");
+    };
+    text.clone()
+}
+
+fn pointer_with_shift(kind: PointerEventKind, position: Point) -> Event {
+    let Event::Pointer(mut pointer) = primary_pointer(kind, position, true) else {
+        unreachable!("a pointer event");
+    };
+    pointer.modifiers.shift = true;
+    Event::Pointer(pointer)
+}
+
+#[test]
+fn a_press_on_a_shortened_value_puts_the_caret_where_it_was_pressed() -> Result<()> {
+    let shown = format!("{ELLIPSIS}/assets/images");
+    let assets = LONG_PATH.find("/assets").unwrap();
+    // The place in the whole path of the byte `offset` of what is shown.
+    let in_path = |offset: usize| LONG_PATH.len() - (shown.len() - offset);
+
+    // Between two letters of "images".
+    let pressed = shown.find("ages").unwrap();
+    let (mut runtime, window_id, output) = field_that_shows(&shown)?;
+    assert_eq!(field_text(&output), shown);
+    let y = super::rect_center(text_input_content(&output)).y;
+    let at = Point::new(drawn_x(&output, &shown, pressed), y);
+    click(&mut runtime, window_id, at)?;
+    let output = runtime.render(window_id)?;
+    let caret = editable(&output);
+    assert_eq!(caret.caret_offset, in_path(pressed));
+    assert_eq!(
+        caret.selection,
+        SemanticsTextRange::new(in_path(pressed), in_path(pressed))
+    );
+    // The whole value shows now, with that place still under the pointer:
+    // this field has no room to move it away.
+    assert_eq!(field_text(&output), LONG_PATH);
+    assert_close(
+        drawn_x(&output, LONG_PATH, in_path(pressed)),
+        at.x,
+        "the pressed place stays under the pointer",
+    );
+    assert_close(
+        output.ime_composition_rect.expect("caret").x(),
+        at.x,
+        "the caret is where the press was",
+    );
+
+    // On the "…": the nearest end of what is shown.
+    let (mut runtime, window_id, output) = field_that_shows(&shown)?;
+    let on_ellipsis = Point::new(drawn_x(&output, &shown, ELLIPSIS.len()) * 0.5 + 2.0, y);
+    click(&mut runtime, window_id, on_ellipsis)?;
+    assert_eq!(editable(&runtime.render(window_id)?).caret_offset, assets);
+
+    // With Shift, the selection reaches from where the caret was to the
+    // pressed place.
+    let (mut runtime, window_id, output) = field_that_shows(&shown)?;
+    select_range(&mut runtime, window_id, 3, 3)?;
+    let output_with_caret = runtime.render(window_id)?;
+    assert_eq!(field_text(&output_with_caret), shown);
+    let at = Point::new(drawn_x(&output, &shown, pressed), y);
+    runtime.handle_event(window_id, pointer_with_shift(PointerEventKind::Down, at))?;
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+    let selected = editable(&runtime.render(window_id)?);
+    assert_eq!(selected.caret_offset, in_path(pressed));
+    assert_eq!(
+        selected.selection,
+        SemanticsTextRange::new(3, in_path(pressed))
+    );
+
+    // Where only "…" has room, it stands at the start of the last part.
+    let padding = DefaultTheme::default().metrics.text_input_padding;
+    let width = padding.left + padding.right + body_text_width(ELLIPSIS) + 1.0;
+    let (mut runtime, window_id) = field_and_button(width, path_input().min_width(0.0));
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), ELLIPSIS);
+    click(
+        &mut runtime,
+        window_id,
+        super::rect_center(text_input_content(&output)),
+    )?;
+    assert_eq!(
+        editable(&runtime.render(window_id)?).caret_offset,
+        LONG_PATH.find("/images").unwrap()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_press_inside_a_letter_of_a_shortened_value_keeps_the_text_still() -> Result<()> {
+    // A press chooses the nearer edge of the letter it is on. The whole value
+    // that then shows has to stand where the shortened one stood, not with
+    // that edge under the pointer.
+
+    // Cut at its end, the value starts where the whole one does: it must not
+    // scroll at all, wherever the press is.
+    let field = || {
+        TextInput::new("Name")
+            .value(LONG_TEXT)
+            .text_overflow(TextOverflow::Ellipsis)
+    };
+    let (mut runtime, window_id) = narrow_text_input(field());
+    let output = runtime.render(window_id)?;
+    let shown = shown_text(&output);
+    let kept = shown.strip_suffix(ELLIPSIS).expect("cut at its end").len();
+    assert!(kept > 8, "{shown:?}");
+    let y = super::rect_center(text_input_content(&output)).y;
+    let edge = |offset: usize| drawn_x(&output, &shown, offset);
+    // The right half of a letter, the left half of the next one, and the "…".
+    for (at, chosen) in [
+        (edge(6) - (edge(6) - edge(5)) * 0.25, 6),
+        (edge(6) + (edge(7) - edge(6)) * 0.25, 6),
+        (edge(kept) + (edge(shown.len()) - edge(kept)) * 0.75, kept),
+    ] {
+        let (mut runtime, window_id) = narrow_text_input(field());
+        let before = runtime.render(window_id)?;
+        let origin = shaped_text_origin_for(&before, &shown);
+        click(&mut runtime, window_id, Point::new(at, y))?;
+        let after = runtime.render(window_id)?;
+        assert_eq!(shown_text(&after), LONG_TEXT);
+        assert_eq!(editable(&after).caret_offset, chosen, "a press at {at}");
+        assert_eq!(text_input_scroll_x(&after), 0.0, "a press at {at}");
+        assert_close(
+            shaped_text_origin_for(&after, LONG_TEXT).x,
+            origin.x,
+            "the first letter stays where it was",
+        );
+    }
+
+    // With its start left out, every letter that was shown stays where it
+    // was.
+    let shown = format!("{ELLIPSIS}/assets/images");
+    let in_path = |offset: usize| LONG_PATH.len() - (shown.len() - offset);
+    let pressed = shown.find("ages").unwrap();
+    let letters =
+        ["/assets", "ssets", "/images", "ages", "s"].map(|text| shown.rfind(text).unwrap());
+    for quarter in [-0.25, 0.25] {
+        let (mut runtime, window_id, before) = field_that_shows(&shown)?;
+        assert_eq!(field_text(&before), shown);
+        let y = super::rect_center(text_input_content(&before)).y;
+        let edge = |offset: usize| drawn_x(&before, &shown, offset);
+        // A quarter of a letter to one side of the edge between two letters.
+        let letter = if quarter < 0.0 {
+            edge(pressed) - edge(pressed - 1)
+        } else {
+            edge(pressed + 1) - edge(pressed)
+        };
+        let at = Point::new(edge(pressed) + letter * quarter, y);
+        click(&mut runtime, window_id, at)?;
+        let after = runtime.render(window_id)?;
+        assert_eq!(field_text(&after), LONG_PATH);
+        assert_eq!(editable(&after).caret_offset, in_path(pressed));
+        for offset in letters {
+            assert_close(
+                drawn_x(&after, LONG_PATH, in_path(offset)),
+                edge(offset),
+                "a letter of the shortened value stays where it was",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where a frame draws the character at the byte `offset` of `text`.
+fn drawn_character(output: &RenderOutput, text: &str, offset: usize) -> Rect {
+    let origin = shaped_text_origin_for(output, text);
+    let layout = shaped_text_layout_for(output, text);
+    let cluster = layout
+        .clusters()
+        .iter()
+        .find(|cluster| cluster.byte_range.contains(&offset))
+        .unwrap_or_else(|| panic!("{text:?} has a character at {offset}"));
+    cluster.rect.translate(Vector::new(origin.x, origin.y))
+}
+
+#[test]
+fn a_press_on_a_shortened_value_of_mixed_direction_keeps_the_text_still() -> Result<()> {
+    // Where the direction changes, the caret before a character stands at
+    // the end of the character before it, which can lie on the far side of
+    // the next name. The shortened and the whole value are lined up by where
+    // a character itself stands.
+    const HEBREW_FOLDER: &str = "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d5}\u{5ea} \u{5de}\u{5d4}\u{5d7}\u{5d5}\u{5e4}\u{5e9}\u{5d4} \u{5d1}\u{5d0}\u{5d9}\u{5dc}\u{5ea}";
+    const HEBREW_NAME: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    // The value, what the field shows of it, the character that is pressed
+    // and the side of it, from 0 at its left edge to 1 at its right one,
+    // the character the caret then stands before, and the room the field
+    // has beside what it shows: enough for a caret at the right end of the
+    // name, or so little that the end of the whole value can stand where
+    // the end of the shortened one stood.
+    let cases = [
+        // A Hebrew name in a Hebrew folder, pressed on the right half of its
+        // first letter, which is its rightmost one. In the whole value the
+        // "/" before it reads right to left and stands right of the name.
+        (
+            format!("/home/{HEBREW_FOLDER}/{HEBREW_NAME}"),
+            format!("{ELLIPSIS}/{HEBREW_NAME}"),
+            HEBREW_NAME,
+            0.75,
+            HEBREW_NAME,
+            4.0,
+        ),
+        // The same field, pressed on the "…": the "/" the caret goes before
+        // cannot stay where it was, and the name still does.
+        (
+            format!("/home/{HEBREW_FOLDER}/{HEBREW_NAME}"),
+            format!("{ELLIPSIS}/{HEBREW_NAME}"),
+            ELLIPSIS,
+            0.5,
+            "/",
+            // The "/" goes to the right of the name, and the caret with it.
+            12.0,
+        ),
+        // A value that reads right to left, with Latin names at its end,
+        // pressed on the left half of the first letter of the last name.
+        (
+            format!("{HEBREW_FOLDER}/docs/readme"),
+            format!("{ELLIPSIS}/readme"),
+            "readme",
+            0.25,
+            "readme",
+            4.0,
+        ),
+    ];
+    for (value, shown, pressed, side, chosen, spare) in cases {
+        let padding = DefaultTheme::default().metrics.text_input_padding;
+        let width = padding.left + padding.right + body_text_width(&shown) + spare;
+        let (mut runtime, window_id) = field_and_button(
+            width,
+            TextInput::new("Folder")
+                .value(value.clone())
+                .elision(Elision::PATH),
+        );
+        let before = runtime.render(window_id)?;
+        assert_eq!(field_text(&before), shown);
+        let in_value = |offset: usize| value.len() - (shown.len() - offset);
+        // The name: what the field shows behind the separator.
+        let name = ELLIPSIS.len() + 1;
+        let letters = shown[name..]
+            .char_indices()
+            .map(|(start, _)| name + start)
+            .collect::<Vec<_>>();
+        let places = letters
+            .iter()
+            .map(|offset| drawn_character(&before, &shown, *offset))
+            .collect::<Vec<_>>();
+
+        let on = drawn_character(&before, &shown, shown.rfind(pressed).unwrap());
+        let at = Point::new(on.x() + on.width() * side, super::rect_center(on).y);
+        click(&mut runtime, window_id, at)?;
+        let after = runtime.render(window_id)?;
+        let case = format!("{shown:?} pressed on {pressed:?}");
+        assert_eq!(field_text(&after), value, "{case}");
+        assert_eq!(
+            editable(&after).caret_offset,
+            in_value(shown.rfind(chosen).unwrap()),
+            "{case}"
+        );
+        for (offset, place) in letters.iter().zip(places) {
+            let now = drawn_character(&after, &value, in_value(*offset));
+            assert!(
+                (now.x() - place.x()).abs() < 0.01 && (now.max_x() - place.max_x()).abs() < 0.01,
+                "{case}: the character at {offset} went from {place:?} to {now:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A field 160 wide for a path whose last part alone fits it, with room to
+/// spare, and the frame that shows "…/images" in it.
+fn field_with_room_to_spare() -> Result<(Runtime, sui_core::WindowId, RenderOutput)> {
+    const PATH: &str = "/services/a-website-with-quite-a-long-name/images";
+    let (mut runtime, window_id) = field_and_button(
+        160.0,
+        TextInput::new("Folder").value(PATH).elision(Elision::PATH),
+    );
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), format!("{ELLIPSIS}/images"));
+    Ok((runtime, window_id, output))
+}
+
+const SPARE_PATH: &str = "/services/a-website-with-quite-a-long-name/images";
+
+#[test]
+fn a_second_press_reads_the_whole_value() -> Result<()> {
+    let (mut runtime, window_id, output) = field_with_room_to_spare()?;
+    let shown = format!("{ELLIPSIS}/images");
+    let content = text_input_content(&output);
+    let y = super::rect_center(content).y;
+    click(
+        &mut runtime,
+        window_id,
+        Point::new(drawn_x(&output, &shown, shown.len() - 2), y),
+    )?;
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), SPARE_PATH);
+
+    // The same place shows other text now, and a press reads that.
+    let at = Point::new(content.x() + 6.0, y);
+    let origin = shaped_text_origin_for(&output, SPARE_PATH);
+    let under_pointer = shaped_text_layout_for(&output, SPARE_PATH)
+        .hit_test_point(Point::new(at.x - origin.x, 0.0))
+        .utf8_offset;
+    assert_ne!(
+        under_pointer,
+        SPARE_PATH.find("/images").unwrap(),
+        "what the shortened value had there"
+    );
+    click(&mut runtime, window_id, at)?;
+    assert_eq!(
+        editable(&runtime.render(window_id)?).caret_offset,
+        under_pointer
+    );
+    Ok(())
+}
+
+#[test]
+fn a_small_movement_after_that_press_selects_nothing() -> Result<()> {
+    let (mut runtime, window_id, output) = field_with_room_to_spare()?;
+    let shown = format!("{ELLIPSIS}/images");
+    let pressed = SPARE_PATH.len() - 2;
+    let y = super::rect_center(text_input_content(&output)).y;
+    let at = Point::new(drawn_x(&output, &shown, shown.len() - 2), y);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    let output = runtime.render(window_id)?;
+    // The whole value ends at the far edge of the field, so the pressed
+    // place is no longer under the pointer.
+    assert_eq!(field_text(&output), SPARE_PATH);
+    assert!(
+        drawn_x(&output, SPARE_PATH, pressed) > at.x + 20.0,
+        "the pressed place moved away from the pointer"
+    );
+
+    for moved in [1.0, 3.0, -3.0] {
+        let to = Point::new(at.x + moved, y + 1.0);
+        runtime.handle_event(window_id, primary_pointer(PointerEventKind::Move, to, true))?;
+        let caret = editable(&runtime.render(window_id)?);
+        assert_eq!(
+            caret.selection,
+            SemanticsTextRange::new(pressed, pressed),
+            "moved by {moved}"
+        );
+        assert_eq!(caret.caret_offset, pressed, "moved by {moved}");
+    }
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+    let caret = editable(&runtime.render(window_id)?);
+    assert_eq!(caret.selection, SemanticsTextRange::new(pressed, pressed));
+    Ok(())
+}
+
+#[test]
+fn a_drag_from_a_shortened_value_ends_under_the_pointer() -> Result<()> {
+    let (mut runtime, window_id, output) = field_with_room_to_spare()?;
+    let shown = format!("{ELLIPSIS}/images");
+    let pressed = SPARE_PATH.len() - 2;
+    let content = text_input_content(&output);
+    let y = super::rect_center(content).y;
+    let at = Point::new(drawn_x(&output, &shown, shown.len() - 2), y);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), SPARE_PATH);
+
+    // To a letter of the whole value that is on screen, left of the press.
+    let to = Point::new(content.x() + 10.0, y);
+    assert!(at.x - to.x > 3.0);
+    let origin = shaped_text_origin_for(&output, SPARE_PATH);
+    let under_pointer = shaped_text_layout_for(&output, SPARE_PATH)
+        .hit_test_point(Point::new(to.x - origin.x, 0.0))
+        .utf8_offset;
+    assert!(under_pointer < pressed);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Move, to, true))?;
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, to, false))?;
+    let selected = editable(&runtime.render(window_id)?);
+    assert_eq!(selected.caret_offset, under_pointer);
+    assert_eq!(
+        selected.selection,
+        SemanticsTextRange::new(under_pointer, pressed)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_drag_that_is_cancelled_or_ends_in_a_disabled_field_ends() -> Result<()> {
+    // A field shows its whole value while a selection is dragged in it. A
+    // drag that never gets its release must not leave the field that way.
+    let shown = format!("{ELLIPSIS}/assets/images");
+    let press_at = |output: &RenderOutput| {
+        Point::new(
+            drawn_x(output, &shown, shown.len() - 3),
+            super::rect_center(text_input_content(output)).y,
+        )
+    };
+
+    // The pointer is taken away from the field, as it is when the window
+    // loses the focus.
+    let (mut runtime, window_id) = field_and_button(160.0, path_input());
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), shown);
+    let at = press_at(&output);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    assert_eq!(field_text(&runtime.render(window_id)?), LONG_PATH);
+    runtime.handle_event(
+        window_id,
+        primary_pointer(PointerEventKind::Cancel, at, false),
+    )?;
+    press_button(&mut runtime, window_id)?;
+    let output = runtime.render(window_id)?;
+    assert!(!text_input_semantics(&output).state.focused);
+    assert_eq!(field_text(&output), shown, "after a cancelled drag");
+
+    // The field is disabled while the button is down.
+    let enabled = Signal::new(true);
+    let (mut runtime, window_id) =
+        field_and_button(160.0, path_input().enabled_from(enabled.clone()));
+    let output = runtime.render(window_id)?;
+    assert_eq!(field_text(&output), shown);
+    let at = press_at(&output);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Down, at, true))?;
+    assert_eq!(field_text(&runtime.render(window_id)?), LONG_PATH);
+    enabled.set(false);
+    runtime.handle_event(window_id, primary_pointer(PointerEventKind::Up, at, false))?;
+    press_button(&mut runtime, window_id)?;
+    let output = runtime.render(window_id)?;
+    let field = text_input_semantics(&output);
+    assert!(field.state.disabled && !field.state.focused);
+    assert_eq!(
+        field_text(&output),
+        shown,
+        "after a drag in a disabled field"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shortened_text_input_reports_its_whole_value() -> Result<()> {
+    let (mut runtime, window_id) = field_and_button(160.0, path_input());
+    // Scroll the whole value to its end, then leave the field.
+    focus_text_input(&mut runtime, window_id)?;
+    runtime.handle_event(window_id, key_without_text("End"))?;
+    let scrolled = text_input_scroll_x(&runtime.render(window_id)?);
+    assert!(scrolled > 0.0);
+    press_button(&mut runtime, window_id)?;
+    select_range(&mut runtime, window_id, 2, 7)?;
+
+    let output = runtime.render(window_id)?;
+    assert!(field_text(&output).starts_with(ELLIPSIS));
+    let node = text_input_semantics(&output);
+    assert!(!node.state.focused);
+    assert_eq!(
+        node.value,
+        Some(SemanticsValue::Text(LONG_PATH.to_string()))
+    );
+    let caret = editable(&output);
+    assert_eq!(caret.selection, SemanticsTextRange::new(2, 7));
+    assert_eq!(caret.caret_offset, 7);
+    // What is on screen starts at the edge of the field.
+    assert_eq!(caret.scroll_x, 0.0);
+
+    // The whole value is still scrolled to where it was.
+    runtime.handle_event(window_id, shift_key("Tab"))?;
+    let output = runtime.render(window_id)?;
+    assert!(text_input_semantics(&output).state.focused);
+    assert!(text_input_scroll_x(&output) > 0.0);
+    Ok(())
+}
+
+#[test]
+fn a_shortened_value_hides_its_selection_until_focused() -> Result<()> {
+    let theme = DefaultTheme::default();
+    let selection = SelectionScope::new();
+    let (mut runtime, window_id) =
+        field_and_button(160.0, path_input().selectable(selection.clone()));
+    select_range(&mut runtime, window_id, 1, 9)?;
+
+    // The selection is kept and can be copied, but what is on screen is
+    // not the text it is in.
+    let output = runtime.render(window_id)?;
+    assert!(field_text(&output).starts_with(ELLIPSIS));
+    assert_eq!(editable(&output).selection, SemanticsTextRange::new(1, 9));
+    assert_eq!(selection.selected_text().as_deref(), Some("services"));
+    assert!(solid_fill_rects(&output, theme.palette.selection).is_empty());
+
+    runtime.handle_event(window_id, key_without_text("Tab"))?;
+    let output = runtime.render(window_id)?;
+    assert!(text_input_semantics(&output).state.focused);
+    assert_eq!(field_text(&output), LONG_PATH);
+    assert_eq!(editable(&output).selection, SemanticsTextRange::new(1, 9));
+    assert_eq!(solid_fill_rects(&output, theme.palette.selection).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_shortened_value_keeps_its_baseline() -> Result<()> {
+    // A path whose start is set in other fonts than its end, so what is left
+    // of it is not laid out as tall as the whole path.
+    const PATH: &str = "/\u{8cc7}\u{6599}/\u{5199}\u{771f}/\u{0e20}\u{0e32}\u{0e1e}/assets/images";
+    let field = || TextInput::new("Folder").value(PATH);
+    let frame = |field: TextInput| -> Result<RenderOutput> {
+        let (mut runtime, window_id) = narrow_text_input(field);
+        runtime.render(window_id)
+    };
+
+    let whole = frame(field())?;
+    let shortened = frame(field().elision(Elision::PATH))?;
+    let shown = shown_text(&shortened);
+    assert_eq!(shown_text(&whole), PATH);
+    assert!(
+        shown.starts_with(ELLIPSIS) && shown.ends_with("/images"),
+        "{shown:?}"
+    );
+    assert_close(
+        drawn_baseline(&shortened, &shown),
+        drawn_baseline(&whole, PATH),
+        "the baseline of the shortened value",
+    );
+    // The field is the size it has without the option.
+    assert_rect_approx_eq(
+        text_input_semantics(&shortened).bounds,
+        text_input_semantics(&whole).bounds,
+    );
+
+    let cut = frame(field().text_overflow(TextOverflow::Ellipsis))?;
+    let shown = shown_text(&cut);
+    assert!(shown.ends_with(ELLIPSIS), "{shown:?}");
+    assert_close(
+        drawn_baseline(&cut, &shown),
+        drawn_baseline(&whole, PATH),
+        "the baseline of the value cut at its end",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shortened_value_follows_its_signal_width_and_theme() -> Result<()> {
+    const OTHER_PATH: &str = "/services/website/reports/2026/quarterly";
+    let field = |value: Signal<String>| {
+        TextInput::new("Folder")
+            .bind_value(value)
+            .elision(Elision::PATH)
+    };
+    // What a field shows, and where.
+    let drawn = |output: &RenderOutput| {
+        let shown = shown_text(output);
+        let origin = shaped_text_origin_for(output, &shown);
+        (shown, origin)
+    };
+    // The first frame of a new field with this value, width and theme.
+    let fresh = |value: &str, width: f32, theme: DefaultTheme| -> Result<_> {
+        let (mut runtime, window_id) = build_runtime(crate::ThemeScope::fixed(
+            theme,
+            field(Signal::new(value.to_string())),
+        ));
+        runtime.handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(width, 60.0))),
+        )?;
+        Ok(drawn(&runtime.render(window_id)?))
+    };
+
+    let comfortable = DefaultTheme::default();
+    let compact = DefaultTheme::compact();
+    let value = Signal::new(LONG_PATH.to_string());
+    let theme = Signal::new(comfortable);
+    let (mut runtime, window_id) =
+        build_runtime(crate::ThemeScope::new(theme.clone(), field(value.clone())));
+    let resize = |runtime: &mut Runtime, width: f32| {
+        runtime.handle_event(
+            window_id,
+            Event::Window(WindowEvent::Resized(Size::new(width, 60.0))),
+        )
+    };
+    // Frames in which nothing changed, which keep what was painted.
+    let settle = |runtime: &mut Runtime| -> Result<RenderOutput> {
+        runtime.render(window_id)?;
+        runtime.render(window_id)?;
+        runtime.render(window_id)
+    };
+
+    resize(&mut runtime, 170.0)?;
+    let first = drawn(&settle(&mut runtime)?);
+    assert_eq!(first, fresh(LONG_PATH, 170.0, comfortable)?);
+    assert!(first.0.starts_with(ELLIPSIS), "{first:?}");
+
+    // Another value.
+    value.set(OTHER_PATH.to_string());
+    let other = drawn(&settle(&mut runtime)?);
+    assert_eq!(other, fresh(OTHER_PATH, 170.0, comfortable)?);
+    assert!(other.0.ends_with("/quarterly"), "{other:?}");
+    assert_ne!(other.0, first.0);
+
+    // Less room, then more.
+    resize(&mut runtime, 120.0)?;
+    let narrow = drawn(&settle(&mut runtime)?);
+    assert_eq!(narrow, fresh(OTHER_PATH, 120.0, comfortable)?);
+    assert!(narrow.0.len() < other.0.len(), "{narrow:?}");
+    resize(&mut runtime, 240.0)?;
+    let wide = drawn(&settle(&mut runtime)?);
+    assert_eq!(wide, fresh(OTHER_PATH, 240.0, comfortable)?);
+    assert!(wide.0.len() > other.0.len(), "{wide:?}");
+
+    // Another text size.
+    theme.set(compact);
+    let small = drawn(&settle(&mut runtime)?);
+    assert_eq!(small, fresh(OTHER_PATH, 240.0, compact)?);
+
+    // Room for all of it.
+    resize(&mut runtime, 600.0)?;
+    let whole = drawn(&settle(&mut runtime)?);
+    assert_eq!(whole.0, OTHER_PATH);
+    assert_eq!(whole, fresh(OTHER_PATH, 600.0, compact)?);
+    Ok(())
+}
+
+const FLOOD_TEXT_LAYOUT_CACHE_KIND: &str = "flood-text-layout-cache";
+
+/// A root with a text input that, when told to, lays out more texts than
+/// the text layout cache keeps, so that the cache drops what it held before.
+/// It notes which layout the field has of its whole value after each
+/// measure.
+struct FieldInCacheFlood {
+    field: TextInput,
+    pending: bool,
+    whole: Rc<RefCell<Vec<Option<sui_text::TextLayoutMetadata>>>>,
+}
+
+impl Widget for FieldInCacheFlood {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let Event::Custom(custom) = event
+            && custom.kind == FLOOD_TEXT_LAYOUT_CACHE_KIND
+        {
+            self.pending = true;
+            ctx.request_measure();
+            ctx.set_handled();
+        }
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        if std::mem::take(&mut self.pending) {
+            for index in 0..6_000 {
+                let document = sui_text::TextDocument::from_plain_text(
+                    index.to_string(),
+                    TextStyle::default(),
+                );
+                let request = sui_text::TextLayoutRequest::new(document);
+                ctx.layout().layout_document(request).unwrap();
+            }
+        }
+        let width = constraints.max.width.min(160.0);
+        let size = self.field.measure(
+            ctx,
+            Constraints::new(
+                Size::new(width, constraints.min.height),
+                Size::new(width, constraints.max.height),
+            ),
+        );
+        self.whole.borrow_mut().push(
+            self.field
+                .display_layout
+                .as_ref()
+                .map(|layout| layout.metadata()),
+        );
+        size
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.field.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.field.paint(ctx);
+    }
+}
+
+/// A font whose family `name` is renamed to `family`, a name of the same
+/// length that no machine has a font of. Text that asks for `family` is
+/// shaped with this font once it is registered, and with no other font
+/// before, wherever the test runs.
+fn renamed_font(font: &[u8], name: &str, family: &str) -> Vec<u8> {
+    assert_eq!(family.len(), name.len(), "a name of the same length");
+    let mut font = font.to_vec();
+    // The names of a font are text in two bytes a character, or in one.
+    let wide = |name: &str| {
+        name.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut renamed = 0;
+    for (from, to) in [
+        (wide(name), wide(family)),
+        (name.as_bytes().to_vec(), family.as_bytes().to_vec()),
+    ] {
+        let mut at = 0;
+        while let Some(found) = font[at..]
+            .windows(from.len())
+            .position(|bytes| bytes == from)
+        {
+            font[at + found..at + found + from.len()].copy_from_slice(&to);
+            at += found + from.len();
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the font names its family");
+    font
+}
+
+#[test]
+fn a_shortened_value_is_fitted_again_after_a_font_arrives() -> Result<()> {
+    // The field asks for a family that an application registers later. Until
+    // then its text is shaped with the next family of its theme. Both are
+    // bundled fonts under names that no machine has, so that no frame of
+    // this test is drawn with a font of the machine.
+    const FAMILY: &str = "Sui Probe";
+    const STAND_IN: &str = "Sui Before";
+    let font = renamed_font(
+        include_bytes!("../../../sui-text/assets/NotoSans-Regular.ttf"),
+        "Noto Sans",
+        FAMILY,
+    );
+    let stand_in = renamed_font(
+        include_bytes!("../../../sui-text/assets/NotoSerif-Variable.ttf"),
+        "Noto Serif",
+        STAND_IN,
+    );
+    let theme_with = |sans: crate::ThemeFontStack| {
+        let mut theme = DefaultTheme::default();
+        theme.fonts.sans = sans;
+        theme
+    };
+    let theme = theme_with(crate::ThemeFontStack {
+        primary: FAMILY,
+        fallbacks: &[STAND_IN],
+    });
+    let field = |theme: DefaultTheme, value: Signal<String>| {
+        let whole = Rc::new(RefCell::new(Vec::new()));
+        let root = FieldInCacheFlood {
+            field: TextInput::new("Folder")
+                .theme(theme)
+                .bind_value(value)
+                .elision(Elision::PATH),
+            pending: false,
+            whole: Rc::clone(&whole),
+        };
+        (root, whole)
+    };
+    // What a frame shows of the value: the text, and the glyphs it is drawn
+    // with.
+    let drawn = |output: &RenderOutput| {
+        let shown = shown_text(output);
+        let layout = shaped_text_layout_for(output, &shown);
+        (shown, layout.measurement(), layout.glyphs().to_vec())
+    };
+
+    let value = Signal::new(LONG_PATH.to_string());
+    let (root, whole) = field(theme, value.clone());
+    let (mut runtime, window_id) = build_runtime(root);
+    runtime.register_font_bytes(stand_in.clone())?;
+    let before = runtime.render(window_id)?;
+    assert!(shown_text(&before).starts_with(ELLIPSIS));
+
+    // The font arrives. The text system goes on handing out the layouts it
+    // made without it, until others have taken their place and a few frames
+    // have passed in which nobody asked for them.
+    runtime.register_font_bytes(font.clone())?;
+    runtime.handle_event(
+        window_id,
+        Event::Custom(CustomEvent::new(FLOOD_TEXT_LAYOUT_CACHE_KIND)),
+    )?;
+    for _ in 0..4 {
+        runtime.render(window_id)?;
+    }
+    // The value is laid out again, in the same width and with the same text.
+    value.mark_changed();
+    let after = runtime.render(window_id)?;
+
+    // A field that had the font from its first frame on.
+    let (fresh_root, _) = field(theme, Signal::new(LONG_PATH.to_string()));
+    let (mut fresh_runtime, fresh_window) = build_runtime(fresh_root);
+    fresh_runtime.register_font_bytes(stand_in.clone())?;
+    fresh_runtime.register_font_bytes(font)?;
+    let fresh = fresh_runtime.render(fresh_window)?;
+
+    // A field that asks for the font that stands in, and has no other.
+    let (stand_in_root, _) = field(
+        theme_with(crate::ThemeFontStack {
+            primary: STAND_IN,
+            fallbacks: &[],
+        }),
+        Signal::new(LONG_PATH.to_string()),
+    );
+    let (mut stand_in_runtime, stand_in_window) = build_runtime(stand_in_root);
+    stand_in_runtime.register_font_bytes(stand_in)?;
+    let with_stand_in = stand_in_runtime.render(stand_in_window)?;
+
+    // What this test stands on: the first frame was drawn with the font that
+    // stands in, which is another than the one that arrives, and the whole
+    // value was laid out again with that one. Unless the layout made without
+    // the font had left the cache, the text system would have handed it out
+    // once more.
+    assert_eq!(
+        drawn(&before),
+        drawn(&with_stand_in),
+        "the first frame was shaped with the font that stands in"
+    );
+    assert_ne!(
+        drawn(&before),
+        drawn(&fresh),
+        "the first frame was shaped without the font"
+    );
+    let whole = whole.borrow();
+    let (first, last) = (
+        whole.first().copied().flatten(),
+        whole.last().copied().flatten(),
+    );
+    assert!(first.is_some() && last.is_some(), "{whole:?}");
+    assert_ne!(
+        first, last,
+        "the whole value was laid out again with the font"
+    );
+
+    assert_eq!(drawn(&after), drawn(&fresh));
+    Ok(())
+}
+
+const CUT_AT_START_KIND: &str = "cut-at-start";
+const SHOW_WHOLE_KIND: &str = "show-whole";
+
+/// A widget that owns a text input and, when told to, tells it to leave out
+/// the start of its value, or to show the whole of it: what an application
+/// does that keeps the field as a part of its own widget and builds it anew.
+struct OwnsField {
+    field: TextInput,
+}
+
+impl Widget for OwnsField {
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let Event::Custom(custom) = event else {
+            return;
+        };
+        let field = std::mem::replace(&mut self.field, TextInput::new(""));
+        self.field = match custom.kind.as_str() {
+            CUT_AT_START_KIND => field.elision(Elision::PATH),
+            SHOW_WHOLE_KIND => field.text_overflow(TextOverflow::Clip),
+            _ => field,
+        };
+        ctx.request_paint();
+        ctx.set_handled();
+    }
+
+    fn measure(&mut self, ctx: &mut MeasureCtx, constraints: Constraints) -> Size {
+        let width = constraints.max.width.min(160.0);
+        self.field.measure(
+            ctx,
+            Constraints::new(
+                Size::new(width, constraints.min.height),
+                Size::new(width, constraints.max.height),
+            ),
+        )
+    }
+
+    fn arrange(&mut self, ctx: &mut ArrangeCtx, bounds: Rect) {
+        self.field.arrange(ctx, bounds);
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx) {
+        self.field.paint(ctx);
+    }
+}
+
+#[test]
+fn a_shortened_value_follows_a_changed_elision() -> Result<()> {
+    // The line a field keeps from one paint to the next was fitted with an
+    // elision. Told another, the field has to fit its value again, though
+    // the value, its layout and the width are what they were.
+    let (mut runtime, window_id) = build_runtime(OwnsField {
+        field: TextInput::new("Folder")
+            .value(LONG_PATH)
+            .text_overflow(TextOverflow::Ellipsis),
+    });
+    let before = shown_text(&runtime.render(window_id)?);
+    let start = before.strip_suffix(ELLIPSIS).expect("cut at its end");
+    assert!(
+        !start.is_empty() && LONG_PATH.starts_with(start),
+        "{before:?}"
+    );
+
+    runtime.handle_event(
+        window_id,
+        Event::Custom(CustomEvent::new(CUT_AT_START_KIND)),
+    )?;
+    let after = shown_text(&runtime.render(window_id)?);
+    let end = after
+        .strip_prefix(ELLIPSIS)
+        .unwrap_or_else(|| panic!("{after:?} leaves out its start"));
+    assert!(
+        end.starts_with('/') && LONG_PATH.ends_with(end),
+        "{after:?}"
+    );
+
+    // Built anew to cut its value at the edge, the field shows all of it,
+    // which is what the guide tells a widget with a field of its own to do.
+    runtime.handle_event(window_id, Event::Custom(CustomEvent::new(SHOW_WHOLE_KIND)))?;
+    assert_eq!(shown_text(&runtime.render(window_id)?), LONG_PATH);
+    Ok(())
+}
+
+#[test]
+fn a_long_placeholder_ends_in_an_ellipsis() -> Result<()> {
+    const HINT: &str = "Search every folder of the workspace by its name";
+    const PATH_HINT: &str = "/a/folder/of/the/workspace/or/another";
+    let field = |hint: &str| TextInput::new("Search").placeholder(hint);
+
+    // Cut at the edge unless told otherwise.
+    let (mut runtime, window_id) = narrow_text_input(field(HINT));
+    let whole = runtime.render(window_id)?;
+    assert_eq!(shown_text(&whole), HINT);
+
+    for (hint, field) in [
+        (HINT, field(HINT).text_overflow(TextOverflow::Ellipsis)),
+        // A placeholder never loses its start, whatever a value would.
+        (PATH_HINT, field(PATH_HINT).elision(Elision::PATH)),
+    ] {
+        let (mut runtime, window_id) = narrow_text_input(field);
+        let output = runtime.render(window_id)?;
+        let content = text_input_content(&output);
+        let shown = shown_text(&output);
+        let start = shown
+            .strip_suffix(ELLIPSIS)
+            .unwrap_or_else(|| panic!("{shown:?} ends in an ellipsis"));
+        assert!(!start.is_empty() && hint.starts_with(start), "{shown:?}");
+        assert!(
+            body_text_width(&shown) <= content.width() + 0.01,
+            "{shown:?}"
+        );
+        // Its ink starts at the content edge, on the baseline it has whole.
+        assert_close(
+            text_run_for(&output, &shown).rect.x(),
+            content.x(),
+            "the ink of the placeholder",
+        );
+        if hint == HINT {
+            assert_close(
+                drawn_baseline(&output, &shown),
+                drawn_baseline(&whole, HINT),
+                "the baseline of the placeholder",
+            );
+        }
+
+        // With the focus it reads the same, and a press finds no text.
+        click(
+            &mut runtime,
+            window_id,
+            Point::new(content.max_x() - 4.0, super::rect_center(content).y),
+        )?;
+        let output = runtime.render(window_id)?;
+        assert!(text_input_semantics(&output).state.focused);
+        assert_eq!(shown_text(&output), shown);
+        assert_eq!(editable(&output).caret_offset, 0);
+        assert_eq!(
+            text_input_semantics(&output).value,
+            Some(SemanticsValue::Text(String::new()))
+        );
+    }
     Ok(())
 }
 

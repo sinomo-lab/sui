@@ -558,6 +558,14 @@ by hand:
   line in `measure` and know whether it was cut, build an
   `ElidedLine::new(ctx, text, &style, max_width)` and call its `paint`. Give
   accessibility the full text, not `ElidedLine::text`.
+- `ElidedLine::with_elision(ctx, text, &style, max_width, Elision::PATH)`
+  keeps the end of a path instead of its start: "…" and the longest end that
+  fits and starts at a `/` or `\`, as in "…/assets/images". Where not even
+  the last part fits, it is cut at its end too, and a line with no room for a
+  character of that part shows "…" alone. `Elision::before(&[':'])` takes
+  separators of your own, and `Elision::END` is what `ElidedLine::new` does.
+  A shortened line runs in the direction of the whole text, so leaving out
+  its start does not turn the rest around.
 - `Paragraph::new(ctx, text, &style, align, max_width)` lays text out once, in
   `measure`, so `paint` draws exactly the lines whose size was reported:
 
@@ -580,6 +588,12 @@ Built-in widgets clip labels too wide for their space, as they always have.
 `SegmentedControl`, `BrowserTabBar`, and `ActionTilePaint` elide them instead
 with `.text_overflow(TextOverflow::Ellipsis)`; a `SegmentedControl` set that
 way also gives long labels the room short ones don't need before eliding any.
+A `TextInput` takes the same option for its value, and `.elision(Elision::PATH)`
+to keep the end of a path, while it does not have the focus; see
+[long values in a narrow field](input-and-editing.md#long-values-in-a-narrow-field).
+A `Breadcrumb` leaves out whole items with
+`.overflow(BreadcrumbOverflow::CollapseStart)`; see
+[a trail that fits its width](widgets-and-layout.md#a-trail-that-fits-its-width).
 To size an action tile or place a control in its trailing slot, build the
 `ActionTileGeometry` that `paint_action_tile` paints with:
 

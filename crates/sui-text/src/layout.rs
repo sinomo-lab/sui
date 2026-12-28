@@ -114,18 +114,69 @@ fn layout_prepared_paragraph(
     // Cosmic's scratch owns private spare vectors. Keep it transient rather than
     // retaining unaccountable allocations outside the prepared-cache byte budget.
     let mut scratch = cosmic_text::ShapeBuffer::default();
-    prepared.shape.layout_to_buffer(
-        &mut scratch,
-        prepared.metrics.font_size,
-        width,
-        map_wrap(style.wrap),
-        Ellipsize::None,
-        map_align(style.align, style.direction),
-        &mut prepared.lines,
-        None,
-        Hinting::Disabled,
-    );
+    let mut break_lines = |prepared: &mut PreparedParagraphState, width: Option<f32>, wrap| {
+        prepared.shape.layout_to_buffer(
+            &mut scratch,
+            prepared.metrics.font_size,
+            width,
+            wrap,
+            Ellipsize::None,
+            map_align(style.align, style.direction),
+            &mut prepared.lines,
+            None,
+            Hinting::Disabled,
+        );
+    };
+    if style.wrap == TextWrap::NoWrap && starts_against_its_direction(&prepared.shape) {
+        // Cosmic's unwrapped line gives a first run that reads against the
+        // paragraph an empty range, and so leaves it out: the digits of
+        // "2024" before a Hebrew word. Its line breaker keeps the run. With
+        // no width to break at it breaks nothing, where a width taken from a
+        // measured line can be a rounding step less than the breaker's own
+        // sum. So the line is laid out without a width and then moved to
+        // where cosmic puts an unwrapped line in the box.
+        break_lines(prepared, None, Wrap::WordOrGlyph);
+        if let Some(box_width) = width {
+            let rtl = prepared.shape.rtl;
+            let align = map_align(style.align, style.direction).unwrap_or(if rtl {
+                Align::Right
+            } else {
+                Align::Left
+            });
+            // Without a width a line starts at the edge of the widest one.
+            let widest = prepared.lines.iter().map(|line| line.w).fold(0.0, f32::max);
+            for line in &mut prepared.lines {
+                // A line wider than its box starts at the edge of the box and
+                // leaves it on the far side.
+                let spare = (box_width - line.w).max(0.0);
+                let inset = match (align, rtl) {
+                    (Align::Left, true) | (Align::Right, false) | (Align::End, _) => spare,
+                    (Align::Center, _) => spare / 2.0,
+                    (Align::Left, false) | (Align::Right, true) | (Align::Justified, _) => 0.0,
+                };
+                let shift = if rtl {
+                    box_width - inset - widest
+                } else {
+                    inset
+                };
+                for glyph in &mut line.glyphs {
+                    glyph.x += shift;
+                }
+            }
+        }
+    } else {
+        break_lines(prepared, width, map_wrap(style.wrap));
+    }
     prepared.layout_key = Some(key);
+}
+
+/// Whether the paragraph starts with a run that reads against it, as digits
+/// do before the Hebrew or Arabic letters that make it read right to left.
+fn starts_against_its_direction(shape: &cosmic_text::ShapeLine) -> bool {
+    shape
+        .spans
+        .first()
+        .is_some_and(|span| span.level.is_rtl() != shape.rtl)
 }
 
 /// A box dimension that constrains layout. Non-finite dimensions leave the

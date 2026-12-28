@@ -184,9 +184,9 @@ pub use controls::{
     paint_icon_button,
 };
 pub use data::{
-    Breadcrumb, BreadcrumbItem, LayerList, LayerListItem, LayerListReorderChange,
-    LeadingLabelCellPaint, ListAppearance, ListItem, ListView, Table, TableColumn,
-    TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
+    Breadcrumb, BreadcrumbItem, BreadcrumbOverflow, LayerList, LayerListItem,
+    LayerListReorderChange, LeadingLabelCellPaint, ListAppearance, ListItem, ListView, Table,
+    TableColumn, TableColumnAlignment, TableRow, TextBlockPaint, TextCellPaint, TreeItem, TreeView,
     VirtualTable, VirtualTableColumn, VirtualTableRowActivationKind, VirtualTableRowContext,
     VirtualTableSortDirection, VirtualTableState, paint_leading_label_cell, paint_text_block,
     paint_text_cell,
@@ -241,8 +241,8 @@ pub use selection::{
 };
 pub use shader_effect::ShaderEffect;
 pub use text_align::{
-    ElidedLine, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign, paint_text,
-    paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,
+    ElidedLine, Elision, Paragraph, TextOverflow, TextPlacement, TextShaper, VerticalAlign,
+    paint_text, paint_text_line, paint_text_line_elided, text_line_baseline, wrap_text_lines,
 };
 pub use text_command::{TEXT_COMMAND, TextCommand};
 pub use text_surface::{
