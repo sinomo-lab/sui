@@ -399,6 +399,7 @@ impl TextSystem {
 
     // Keep both measurement APIs on the same lookup. A hit needs neither
     // an owned drawing document nor a new layout version for the paint color.
+    #[inline]
     fn cached_plain_measurement(
         &self,
         text: &str,
