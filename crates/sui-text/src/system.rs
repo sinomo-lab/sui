@@ -1305,6 +1305,33 @@ mod cache_tests {
     }
 
     #[test]
+    fn held_labels_with_the_same_primary_family_keep_both_fallback_stacks() {
+        use crate::FontFamilyStack;
+
+        let system = system_with(limits(1, usize::MAX));
+        let fonts = FontRegistry::new();
+        let label = |fallbacks| {
+            let style = TextStyle {
+                font_families: Some(FontFamilyStack::new("Noto Sans", fallbacks)),
+                ..TextStyle::default()
+            };
+            system
+                .layout_plain_text("Series", &style, Default::default(), None, &fonts)
+                .unwrap()
+        };
+        let first = label(&["Noto Serif"]);
+        let second = label(&["Noto Sans Mono"]);
+        assert_ne!(first.id(), second.id());
+        // Force both layouts out of the cache's owned entries.
+        shape(&system, &fonts, "other");
+        let misses = system.layout_cache_snapshot().misses;
+        assert_eq!(held_keys(&system).0, 2);
+        assert!(first.shares_storage_with(&label(&["Noto Serif"])));
+        assert!(second.shares_storage_with(&label(&["Noto Sans Mono"])));
+        assert_eq!(system.layout_cache_snapshot().misses, misses);
+    }
+
+    #[test]
     fn a_held_layout_is_found_after_idle_frames() {
         let system = system_with(limits(1, usize::MAX));
         let fonts = FontRegistry::new();

@@ -470,7 +470,7 @@ pub(crate) struct TextLayoutCache {
     // the cache gives them up. They are indexed weakly, so that whoever
     // asks for one again finds it for as long as it is held, and the cache
     // keeps none of them alive. Their keys have a byte limit of their own.
-    pinned: lru::LruCache<u64, PinnedShape, FxBuildHasher>,
+    pinned: lru::LruCache<TextLayoutId, PinnedShape, FxBuildHasher>,
     pinned_bytes: usize,
     // Keys added since every key was last looked at for a dropped layout.
     pinned_unswept: usize,
@@ -789,7 +789,7 @@ impl TextLayoutCache {
     }
 
     fn evict_lru(&mut self) -> bool {
-        let Some((hash, bucket)) = self.entries.pop_lru() else {
+        let Some((_, bucket)) = self.entries.pop_lru() else {
             return false;
         };
         self.entry_count -= bucket.entries.len();
@@ -813,8 +813,9 @@ impl TextLayoutCache {
                 data: Arc::downgrade(&entry.data),
                 bytes,
             };
-            // One candidate per hash is sufficient. Lookups verify the whole key.
-            if let Some(old) = self.pinned.put(hash, pinned) {
+            // The fast bucket hash omits fallback families. Each held layout
+            // needs its own LRU position even if it shared a bucket.
+            if let Some(old) = self.pinned.put(entry.data.metadata.id, pinned) {
                 self.pinned_bytes -= old.bytes;
             }
             self.pinned_bytes += bytes;
@@ -968,8 +969,13 @@ impl TextLayoutCache {
                 Some(Arc::clone(&entry.data))
             })
             .or_else(|| {
-                // Asking for a key makes it the most recently used one.
-                let pinned = self.pinned.get_mut(&hash)?;
+                if self.pinned.is_empty() {
+                    return None;
+                }
+                // Hash the full stack only on the slow path. As in the owned
+                // cache, a hash match still requires the complete key.
+                let id = TextLayoutCacheKey::stable_layout_id(document, span_face_keys, box_size);
+                let pinned = self.pinned.get_mut(&id)?;
                 if !pinned
                     .key
                     .matches_document(document, span_face_keys, box_size)
@@ -978,7 +984,7 @@ impl TextLayoutCache {
                 }
                 let Some(data) = pinned.data.upgrade() else {
                     // The last holder dropped this layout. Reclaim its key.
-                    if let Some(dropped) = self.pinned.pop(&hash) {
+                    if let Some(dropped) = self.pinned.pop(&id) {
                         self.pinned_bytes -= dropped.bytes;
                     }
                     return None;
@@ -1013,7 +1019,7 @@ impl TextLayoutCache {
             self.evict_to_limits();
             return;
         }
-        if let Some(old) = self.pinned.pop(&hash) {
+        if let Some(old) = self.pinned.pop(&layout.id()) {
             self.pinned_bytes -= old.bytes;
         }
         let bucket = self
