@@ -820,6 +820,14 @@ impl ElidedLine {
         let line_end = text.find(['\n', '\r']);
         let line = &text[..line_end.unwrap_or(text.len())];
         let more_lines = line_end.is_some();
+        // A path followed by more lines ends in an ellipsis. Omit the
+        // whitespace before it from both the suffix estimates and the
+        // candidates. A single line keeps its trailing spaces.
+        let line = if more_lines && elision.separators.is_some() {
+            line.trim_end()
+        } else {
+            line
+        };
         let Some(full) = single_line_layout(shaper, line, style, TextDirection::Auto) else {
             // Without a layout nothing can be measured, so show the line.
             return Self {
@@ -1237,13 +1245,12 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
         let tail = if self.more_lines { ELLIPSIS } else { "" };
         if self.more_lines {
             // Where the first line fits, only the other lines are left out.
-            let start = line.trim_end();
-            let shown = format!("{start}{ELLIPSIS}");
-            if !start.is_empty()
-                && let Some(line) = self.drawn(&shown)
-                && self.fits(line.layout.measurement().width)
+            let shown = format!("{line}{ELLIPSIS}");
+            if !line.is_empty()
+                && let Some(drawn) = self.drawn(&shown)
+                && self.fits(drawn.layout.measurement().width)
             {
-                return self.shown(shown, Some(line), 0..start.len(), 0);
+                return self.shown(shown, Some(drawn), 0..line.len(), 0);
             }
         }
 
@@ -1266,11 +1273,7 @@ impl<'a, S: TextShaper + ?Sized> LineFitting<'a, S> {
             guess > self.max_width + self.ellipsis_width
         };
         for &cut in cuts.iter().skip_while(|&&cut| too_wide(cut)) {
-            let end = if self.more_lines {
-                line[cut..].trim_end()
-            } else {
-                &line[cut..]
-            };
+            let end = &line[cut..];
             let shown = format!("{ELLIPSIS}{end}{tail}");
             if let Some(line) = self.drawn(&shown)
                 && self.fits(line.layout.measurement().width)
@@ -2297,6 +2300,38 @@ mod tests {
             // A first line without text.
             assert_eq!(fit("\nsecond line", 200.0).text(), ELLIPSIS);
             assert_eq!(fit("/\nsecond line", 200.0).text(), "/…");
+        });
+    }
+
+    #[test]
+    fn whitespace_before_a_line_break_does_not_displace_a_fitting_path_component() {
+        with_shaper(|ctx| {
+            for last in [
+                "images",
+                "תמונות",
+                "2024 תמונות",
+                "٢٠٢٤ صور",
+                "ffi assets",
+                "a\u{301}b",
+                "files/",
+                "エントリ",
+            ] {
+                let expected = format!("…/assets/{last}…");
+                let room = line_width(ctx, &expected) + 0.5;
+                let fit =
+                    |path: &str| ElidedLine::with_elision(ctx, path, &style(), room, Elision::PATH);
+                for root in ["folder", "תיקייה"] {
+                    let path = format!("/{root}/with/enough/extra/path/content/assets/{last}");
+                    let clean = fit(&format!("{path}\nmore"));
+                    let padded = fit(&format!("{path}{}\r\nmore", " ".repeat(72)));
+                    if root == "folder" {
+                        assert_eq!(clean.text(), expected, "{path:?}");
+                    }
+                    assert_eq!(padded.text(), clean.text(), "{path:?}");
+                    assert_eq!(padded.width(), clean.width());
+                    assert_eq!(padded.kept, clean.kept);
+                }
+            }
         });
     }
 
