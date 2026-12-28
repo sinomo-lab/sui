@@ -15,7 +15,7 @@ use super::routes::{
 use super::*;
 
 fn page_app() -> Result<TestApp> {
-    TestApp::builder(build_command_application)
+    TestApp::builder(|| build_command_application(CommandDemoState::new()))
         .vsync(false)
         .launch()
 }
@@ -468,14 +468,35 @@ fn an_export_reports_progress_and_its_end_through_commands() -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_cancelled_export_stops_between_thumbnails() -> Result<()> {
-    let app = page_app()?;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    // A slow paint can keep the window busy until the export has finished.
+    // Hold this worker between thumbnails while the real buttons are clicked.
+    let (step, progress) = sync_channel(0);
+    let app = TestApp::new_no_vsync(move || {
+        let state = CommandDemoState::new();
+        state.export.after_thumbnail.set(Some(step));
+        build_command_application(state)
+    })?;
     let window = app.main_window()?;
     window.run_until_idle()?;
 
     click(&window, SemanticsRole::Button, EXPORT_LABEL)?;
+    let status = || text(&window, SemanticsRole::Text, EXPORT_STATUS_NAME);
+    wait_until(&window, || status() == "Exporting: 1 of 24 done.")?;
     click(&window, SemanticsRole::Button, CANCEL_LABEL)?;
-    wait_until(&window, || {
-        text(&window, SemanticsRole::Text, EXPORT_STATUS_NAME).starts_with("Cancelled after")
-    })?;
+
+    // Release the first step. Only the worker holds a sender, so a disconnect
+    // proves it exited without completing a second thumbnail.
+    let timeout = Duration::from_secs_f64(app.default_timeout());
+    assert_eq!(progress.recv_timeout(timeout), Ok(1));
+    assert_eq!(
+        progress.recv_timeout(timeout),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    wait_until(&window, || status().starts_with("Cancelled after"))?;
+    assert_eq!(status(), "Cancelled after 1 of 24.");
+    let meter = nodes(&window, SemanticsRole::ProgressBar, EXPORT_PROGRESS_NAME);
+    assert!(matches!(meter[0].value, Some(SemanticsValue::Range { value, .. }) if value == 1.0));
     Ok(())
 }

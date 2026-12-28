@@ -64,8 +64,7 @@ pub(crate) fn build_command_demo(state: CommandDemoState) -> impl Widget {
 
 /// The page on its own, with its listeners, for tests.
 #[cfg(test)]
-pub(crate) fn build_command_application() -> Application {
-    let state = CommandDemoState::new();
+fn build_command_application(state: CommandDemoState) -> Application {
     let page = build_command_demo(state.clone());
     install(
         App::new(),

@@ -81,6 +81,9 @@ pub(crate) struct ExportState {
     cancel: Rc<RefCell<Arc<AtomicBool>>>,
     /// The progress bar, which the worker reports to by id.
     meter: Rc<Cell<Option<WidgetId>>>,
+    // Taken by just the next worker of this demo instance.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) after_thumbnail: Rc<Cell<Option<std::sync::mpsc::SyncSender<u32>>>>,
 }
 
 impl ExportState {
@@ -89,6 +92,8 @@ impl ExportState {
             status: Signal::named(EXPORT_STATUS_NAME, Status::Idle),
             cancel: Rc::new(RefCell::new(Arc::new(AtomicBool::new(false)))),
             meter: Rc::new(Cell::new(None)),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            after_thumbnail: Rc::default(),
         }
     }
 
@@ -120,6 +125,8 @@ impl ExportState {
             meter,
             cancel,
             done: 0,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            after_thumbnail: self.after_thumbnail.take(),
         };
         run(job, ctx);
     }
@@ -137,6 +144,8 @@ struct ExportJob {
     meter: WidgetId,
     cancel: Arc<AtomicBool>,
     done: u32,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    after_thumbnail: Option<std::sync::mpsc::SyncSender<u32>>,
 }
 
 impl ExportJob {
@@ -184,6 +193,12 @@ fn run(mut job: ExportJob, _ctx: &mut EventCtx) {
         loop {
             std::thread::sleep(std::time::Duration::from_secs_f64(STEP_SECONDS));
             if !job.step() {
+                break;
+            }
+            #[cfg(test)]
+            if let Some(step) = &job.after_thumbnail
+                && step.send(job.done).is_err()
+            {
                 break;
             }
         }
