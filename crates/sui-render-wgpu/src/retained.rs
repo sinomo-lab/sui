@@ -20,7 +20,7 @@ use rustc_hash::FxHashSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 #[cfg(test)]
 use sui_core::Color;
 #[cfg(test)]
@@ -559,6 +559,9 @@ pub(crate) struct RetainedDirectPacket {
 struct RasterContext {
     viewport: Size,
     surface_size: Size,
+    // Glyph placement and stroke tessellation use the exact scale. Two
+    // distinct scales can round to the same physical surface dimensions.
+    scale_factor_bits: u32,
     feather_width_bits: u32,
     /// The window's text policy outside any scene-scoped override. Packets
     /// bake it into their glyphs, so a window whose options change (or that
@@ -572,6 +575,7 @@ impl RasterContext {
         Self {
             viewport: frame.viewport,
             surface_size: frame.surface_size,
+            scale_factor_bits: frame.scale_factor.to_bits(),
             feather_width_bits: feather_width.to_bits(),
             text_policy: engine.resolved_text_render_policy(None),
             lcd_blending_supported: engine.lcd_blending_supported,
@@ -927,6 +931,9 @@ pub(crate) struct RetainedCompositorState {
     pub(crate) root: RetainedRootNode,
     pub(crate) layers: FxHashMap<SceneLayerId, RetainedLayer>,
     pub(crate) packets: FxHashMap<RetainedPacketId, RetainedDirectPacket>,
+    // Weak so that a retained packet cannot prolong the lifetime of fonts.
+    // Empty registries are interchangeable, including across fresh frames.
+    fonts: Option<Weak<sui_text::FontRegistry>>,
     pub(crate) transforms: FxHashMap<TransformNodeId, TransformNode>,
     pub(crate) clips: FxHashMap<ClipNodeId, ClipNode>,
     pub(crate) effects: FxHashMap<EffectNodeId, EffectNode>,
@@ -959,6 +966,7 @@ impl Default for RetainedCompositorState {
             root: RetainedRootNode::default(),
             layers: FxHashMap::default(),
             packets: FxHashMap::default(),
+            fonts: None,
             transforms: FxHashMap::default(),
             clips: FxHashMap::default(),
             effects: FxHashMap::default(),
@@ -1046,6 +1054,22 @@ impl RetainedCompositorState {
     ) -> Result<RetainedCompositorFrameStats> {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.path_cache.begin_frame(self.frame_index);
+        // Raw text resolves its faces while building a packet. A new
+        // registry can change those choices even with identical commands.
+        // Inspect packets only on a change. Shaped text already identifies
+        // its resolved layout and stays reusable along with other geometry.
+        let fonts = (!frame.font_registry.is_empty()).then_some(&frame.font_registry);
+        if self.fonts.as_ref().map(Weak::as_ptr) != fonts.map(Arc::as_ptr) {
+            self.packets.retain(|_, packet| {
+                !packet.scene.commands().iter().any(|command| {
+                    matches!(
+                        command,
+                        SceneCommand::DrawText(_) | SceneCommand::Label { .. }
+                    )
+                })
+            });
+            self.fonts = fonts.map(Arc::downgrade);
+        }
         let mut frame_stats = RetainedCompositorFrameStats::default();
         let scene_traversal_started = self.diagnostics_enabled.then(Instant::now);
         let snapshot =

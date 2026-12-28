@@ -399,6 +399,145 @@ fn rounding_the_surface_size_does_not_stretch_pixel_aligned_text() {
 }
 
 #[test]
+fn retained_text_uses_the_exact_scale_even_when_surface_dimensions_match() {
+    use crate::tests::support::{assert_rgba_images_match, rgba_image_diff_count};
+    use sui_text::{ShapedText, TextSystem};
+
+    let font = FontHandle::new(9063);
+    let mut gpu = WgpuRenderer::new();
+    let mut cold = WgpuRenderer::new();
+    for shaped in [false, true] {
+        let id = WindowId::new(9063 + u64::from(shaped));
+        let mut f = frame(id, Size::new(162., 72.), font);
+        let run = TextRun {
+            rect: Rect::new(11., 2., 140., 50.),
+            text: "M@#".into(),
+            style: TextStyle {
+                font: Some(font),
+                font_size: 30.,
+                line_height: 40.,
+                ..TextStyle::default()
+            },
+        };
+        f.scene.push(SceneCommand::Clear(Color::BLACK));
+        if shaped {
+            let system = TextSystem::new();
+            let layout = system
+                .shape_text_run_persistent(None, &run, &f.font_registry)
+                .unwrap();
+            f.text_layout_registry = system.text_layout_registry();
+            f.scene.push(SceneCommand::DrawShapedText(ShapedText::new(
+                run.rect.origin,
+                &layout,
+            )));
+        } else {
+            f.scene.push(SceneCommand::DrawText(run));
+        }
+        gpu.render(&f).unwrap();
+        let original = gpu.capture_last_frame_rgba(id).unwrap();
+        f.scale_factor = 1.0028;
+        assert_eq!(
+            (f.viewport.width * f.scale_factor).round(),
+            f.surface_size.width
+        );
+        assert_eq!(
+            (f.viewport.height * f.scale_factor).round(),
+            f.surface_size.height
+        );
+        gpu.render(&f).unwrap();
+        cold.render(&f).unwrap();
+        let expected = cold.capture_last_frame_rgba(id).unwrap();
+        assert!(rgba_image_diff_count(&original, &expected) > 0);
+        assert_rgba_images_match(&gpu.capture_last_frame_rgba(id).unwrap(), &expected);
+        gpu.render(&f).unwrap();
+        assert_eq!(
+            gpu.last_frame_stats(id)
+                .unwrap()
+                .retained_packet_build_count,
+            0
+        );
+    }
+}
+
+#[test]
+fn a_font_registration_rebuilds_raw_text_packets_and_keeps_shaped_text() {
+    use crate::tests::support::{assert_rgba_images_match, rgba_image_diff_count};
+    use sui_core::WidgetId;
+    use sui_scene::SceneLayer;
+    use sui_text::{FontFamilyStack, RegisteredFont, ShapedText, TextSystem};
+
+    let id = WindowId::new(9065);
+    let mut f = frame(id, Size::new(240., 64.), FontHandle::new(1));
+    let run = TextRun {
+        rect: Rect::new(8., 4., 52., 48.),
+        text: "1".into(),
+        style: TextStyle {
+            font_families: Some(FontFamilyStack::new("SUI Test Emoji", &[])),
+            font_size: 32.,
+            line_height: 40.,
+            ..TextStyle::default()
+        },
+    };
+    // The first packet uses the same original layout on both frames.
+    let system = TextSystem::new();
+    let shaped = system
+        .shape_text_run_persistent(None, &run, &f.font_registry)
+        .unwrap();
+    f.text_layout_registry = system.text_layout_registry();
+    f.scene.push(SceneCommand::Clear(Color::BLACK));
+    f.scene.push(SceneCommand::DrawShapedText(ShapedText::new(
+        Point::new(160., 4.),
+        &shaped,
+    )));
+    let layer = |id, rect, command| {
+        SceneCommand::Layer(SceneLayer::new(
+            WidgetId::new(id),
+            rect,
+            [command].into_iter().collect(),
+        ))
+    };
+    f.scene
+        .push(layer(1, run.rect, SceneCommand::DrawText(run)));
+    let rect = Rect::new(72., 4., 72., 48.);
+    f.scene.push(layer(
+        2,
+        rect,
+        SceneCommand::Label {
+            rect,
+            text: "Label".into(),
+            color: Color::WHITE,
+        },
+    ));
+
+    let mut gpu = WgpuRenderer::new();
+    gpu.render(&f).unwrap();
+    let original = gpu.capture_last_frame_rgba(id).unwrap();
+    Arc::make_mut(&mut f.font_registry).insert(
+        FontHandle::new(2),
+        RegisteredFont::from_bytes(include_bytes!("fixtures/sui-colr-v1.ttc").to_vec()),
+    );
+    gpu.render(&f).unwrap();
+    assert_eq!(
+        gpu.last_frame_stats(id)
+            .unwrap()
+            .retained_packet_build_count,
+        2
+    );
+    let mut cold = WgpuRenderer::new();
+    cold.render(&f).unwrap();
+    let expected = cold.capture_last_frame_rgba(id).unwrap();
+    assert!(rgba_image_diff_count(&original, &expected) > 0);
+    assert_rgba_images_match(&gpu.capture_last_frame_rgba(id).unwrap(), &expected);
+    gpu.render(&f).unwrap();
+    assert_eq!(
+        gpu.last_frame_stats(id)
+            .unwrap()
+            .retained_packet_build_count,
+        0
+    );
+}
+
+#[test]
 fn gradient_rows_keep_the_same_backdrop_batches_across_pixel_positions() {
     use crate::{retained::RetainedCompositorState, tests::support::prepare_with_compositor};
     use sui_scene::{Brush, GradientStop};
